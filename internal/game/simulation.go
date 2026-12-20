@@ -1009,6 +1009,7 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 					world.ReleaseCivilianCaptives(nid, oid, -1)
 				}
 			}
+			world.CleanupCollapsedNation(nid)
 			msg := fmt.Sprintf("%s has fractured into scattered villages and vanished as a great power!", nation.Name)
 			world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, msg))
 			if nid == world.PlayerID {
@@ -1020,7 +1021,8 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 		}
 	}
 
-	// 6. Tick peace truces, alliance strain timers, and clear per-turn action limits
+	// 6. Reconcile remaining campaign forces after economy/events, tick truces & alliance strain, clear turn actions
+	world.ReconcileCampaignForces()
 	for tkey := range world.Truces {
 		world.Truces[tkey]--
 		if world.Truces[tkey] <= 0 {

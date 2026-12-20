@@ -925,3 +925,61 @@ func TestPrisonerExchangeModesPeaceReturnAndSiegeLiberation(t *testing.T) {
 		t.Fatalf("siege liberation state mismatch")
 	}
 }
+
+func TestReconcileCampaignForcesAndCollapsedNationCleanup(t *testing.T) {
+	w := mustNewWorld(t, "orestia", "roman", 42, 50)
+	w.Wars = append(w.Wars, MakePair("orestia", "kratos"), MakePair("orestia", "ardasha"))
+	w.Nations["orestia"].StandingTroops = 6000
+	w.Nations["orestia"].Fleet = 20
+	c1 := &Campaign{ID: "C1", AttackerID: "orestia", DefenderID: "kratos", Objective: "raid", TroopsCommitted: 3000, FleetCommitted: 10, DistanceYears: 1, Terrain: "pass", GeneralName: "Marcus"}
+	c2 := &Campaign{ID: "C2", AttackerID: "orestia", DefenderID: "ardasha", Objective: "raid", TroopsCommitted: 3000, FleetCommitted: 10, DistanceYears: 1, Terrain: "plain", GeneralName: "Marcus"}
+	w.Campaigns = []*Campaign{c1, c2}
+
+	// Simulate plague / desertion shrinking standing troops & fleet below combined campaign totals
+	w.Nations["orestia"].StandingTroops = 3000
+	w.Nations["orestia"].Fleet = 8
+	w.ReconcileCampaignForces()
+
+	if c1.TroopsCommitted+c2.TroopsCommitted > 3000 {
+		t.Fatalf("combined troops %d exceeded standing 3000", c1.TroopsCommitted+c2.TroopsCommitted)
+	}
+	if c1.FleetCommitted+c2.FleetCommitted > 8 {
+		t.Fatalf("combined fleet %d exceeded total 8", c1.FleetCommitted+c2.FleetCommitted)
+	}
+
+	// Collapsed nation cleans up wars, trade pacts, alliances, tributes, and campaigns
+	w.Nations["kratos"].Alive = false
+	w.Tributes["kratos"] = Tribute{Overlord: "orestia", Amount: 25.0}
+	w.CleanupCollapsedNation("kratos")
+	if w.AtWar("orestia", "kratos") {
+		t.Fatalf("war with collapsed nation should be cleaned up")
+	}
+	if _, ok := w.Tributes["kratos"]; ok {
+		t.Fatalf("tribute involving collapsed nation should be cleaned up")
+	}
+	for _, c := range w.Campaigns {
+		if c.AttackerID == "kratos" || c.DefenderID == "kratos" {
+			t.Fatalf("campaign involving collapsed nation remained: %+v", c)
+		}
+	}
+}
+
+func TestRulerLocationNotOrphanedWhenCapitalHumbled(t *testing.T) {
+	w := mustNewWorld(t, "orestia", "roman", 42, 50)
+	w.Wars = append(w.Wars, MakePair("orestia", "ardasha"))
+	// Player is away marching on Ardasha while Ardasha finishes besieging Orestium
+	playerCamp := &Campaign{ID: "C1", AttackerID: "orestia", DefenderID: "ardasha", Objective: "conquer_border", TroopsCommitted: 4000, DistanceYears: 1, Terrain: "plain", GeneralName: "Marcus", RulerPresent: true}
+	enemySiege := &Campaign{ID: "C2", AttackerID: "ardasha", DefenderID: "orestia", Objective: "besiege_capital", TroopsCommitted: 7000, DistanceYears: 1, Terrain: "siege", GeneralName: "Artaphernes", Progress: 50.0}
+	w.Nations["orestia"].RulerLocation = "C1"
+	w.Campaigns = []*Campaign{playerCamp, enemySiege}
+
+	fakeRes := BattleResult{AttackerID: "ardasha", DefenderID: "orestia", Terrain: "siege", WinnerSide: "attacker", RoundsFought: 1}
+	ApplyBattleAndCampaignOutcome(w, enemySiege, fakeRes, NewRNG(1))
+
+	if w.Nations["orestia"].RulerLocation != "capital" {
+		t.Fatalf("expected player ruler_location reset to capital when war ended, got %q", w.Nations["orestia"].RulerLocation)
+	}
+	if len(w.Campaigns) != 0 {
+		t.Fatalf("expected all war campaigns cleared, got %d", len(w.Campaigns))
+	}
+}

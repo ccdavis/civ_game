@@ -627,3 +627,133 @@ func (w *WorldState) SetRelation(a, b string, val int) int {
 func (w *WorldState) AdjustRelation(a, b string, delta int) int {
 	return w.SetRelation(a, b, w.Relations[a][b]+delta)
 }
+
+// ReconcileCampaignForces ensures active campaigns never involve dead/non-warring realms,
+// never commit more total troops or ships than a realm actually possesses (e.g. after plagues,
+// uprisings, storms, desertion, sabotage, or simultaneous battles), and never leave any
+// ruler_location orphaned pointing to a removed campaign.
+func (w *WorldState) ReconcileCampaignForces() {
+	// 1. Remove campaigns whose realms are dead or no longer at war.
+	kept := make([]*Campaign, 0, len(w.Campaigns))
+	for _, c := range w.Campaigns {
+		atk := w.Nations[c.AttackerID]
+		dfn := w.Nations[c.DefenderID]
+		if atk == nil || dfn == nil || !atk.Alive || !dfn.Alive || !w.AtWar(atk.ID, dfn.ID) {
+			if atk != nil && atk.RulerLocation == c.ID {
+				atk.RulerLocation = "capital"
+			}
+			continue
+		}
+		kept = append(kept, c)
+	}
+	w.Campaigns = kept
+
+	// 2. Cap combined committed troops and fleet per attacker to actual StandingTroops and Fleet.
+	for nid, atk := range w.AllNations() {
+		var camps []*Campaign
+		totalTroops := 0
+		totalFleet := 0
+		for _, c := range w.Campaigns {
+			if c.AttackerID == nid {
+				camps = append(camps, c)
+				totalTroops += c.TroopsCommitted
+				totalFleet += c.FleetCommitted
+			}
+		}
+		if len(camps) == 0 {
+			continue
+		}
+
+		if totalTroops > atk.StandingTroops {
+			remaining := max(0, atk.StandingTroops)
+			for i, c := range camps {
+				if remaining <= 0 || totalTroops <= 0 {
+					c.TroopsCommitted = 0
+					continue
+				}
+				if i == len(camps)-1 {
+					c.TroopsCommitted = min(c.TroopsCommitted, remaining)
+				} else {
+					scaled := int(float64(c.TroopsCommitted) * float64(atk.StandingTroops) / float64(totalTroops))
+					c.TroopsCommitted = min(scaled, remaining)
+				}
+				remaining -= c.TroopsCommitted
+			}
+		}
+
+		if totalFleet > atk.Fleet {
+			remaining := max(0, atk.Fleet)
+			for i, c := range camps {
+				if remaining <= 0 || totalFleet <= 0 {
+					c.FleetCommitted = 0
+					continue
+				}
+				if i == len(camps)-1 {
+					c.FleetCommitted = min(c.FleetCommitted, remaining)
+				} else {
+					scaled := int(float64(c.FleetCommitted) * float64(atk.Fleet) / float64(totalFleet))
+					c.FleetCommitted = min(scaled, remaining)
+				}
+				remaining -= c.FleetCommitted
+			}
+		}
+	}
+
+	// 3. Dissolve campaigns that fell below minimum viable strength (< 500 troops).
+	kept = w.Campaigns[:0]
+	for _, c := range w.Campaigns {
+		if c.TroopsCommitted < 500 {
+			if atk := w.Nations[c.AttackerID]; atk != nil && atk.RulerLocation == c.ID {
+				if c.DistanceYears <= 1 || c.ReturningHome {
+					atk.RulerLocation = "capital"
+				} else {
+					atk.RulerLocation = "returning"
+				}
+			}
+			continue
+		}
+		kept = append(kept, c)
+	}
+	w.Campaigns = kept
+
+	// 4. Safety check: never leave any nation's RulerLocation pointing at a nonexistent campaign.
+	for nid, n := range w.AllNations() {
+		if n.RulerLocation == "capital" || n.RulerLocation == "returning" {
+			continue
+		}
+		found := false
+		for _, c := range w.Campaigns {
+			if c.ID == n.RulerLocation && c.AttackerID == nid {
+				found = true
+				break
+			}
+		}
+		if !found {
+			n.RulerLocation = "capital"
+		}
+	}
+}
+
+// CleanupCollapsedNation removes all diplomatic ties, wars, truces, tributes, and campaigns
+// referencing a realm that has collapsed, and resets any affected ruler locations.
+func (w *WorldState) CleanupCollapsedNation(nid string) {
+	containsNID := func(p NationPair) bool { return p[0] == nid || p[1] == nid }
+	w.Wars = slices.DeleteFunc(w.Wars, containsNID)
+	w.TradePacts = slices.DeleteFunc(w.TradePacts, containsNID)
+	w.Alliances = slices.DeleteFunc(w.Alliances, containsNID)
+
+	for tribID, info := range w.Tributes {
+		if tribID == nid || info.Overlord == nid {
+			delete(w.Tributes, tribID)
+		}
+	}
+	for _, otherID := range w.OrderedNationIDs() {
+		if otherID == nid {
+			continue
+		}
+		key := w.TruceKey(nid, otherID)
+		delete(w.Truces, key)
+		delete(w.UnderminedAlliances, key)
+	}
+	w.ReconcileCampaignForces()
+}

@@ -278,6 +278,7 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 			lost := min(target.Fleet, min(14, max(2, int(math.Round(float64(target.Fleet)*rng.Uniform(0.15, 0.28))))))
 			target.Fleet = max(0, target.Fleet-lost)
 			target.Greer.Forests = math.Max(12.0, target.Greer.Forests-2.0)
+			world.ReconcileCampaignForces()
 			parts = append(parts, fmt.Sprintf(
 				"DOCKYARD FIRE SUCCEEDED! Arsonists burned %d of %s's warships at anchor (%d ships left) and scorched timber yards.",
 				lost, target.ShortName, target.Fleet,
@@ -290,6 +291,7 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 			target.StandingTroops = max(0, target.StandingTroops-troopLoss)
 			grainLoss := math.Min(target.GrainStores, rng.Uniform(10.0, 22.0))
 			target.GrainStores = math.Max(0.0, target.GrainStores-grainLoss)
+			world.ReconcileCampaignForces()
 			parts = append(parts, fmt.Sprintf(
 				"BARRACKS SABOTAGE SUCCEEDED! Tainted stores and bribed deserters cost %s %s soldiers, -%.0f Training (now %.0f), and -%.0fk grain!",
 				target.ShortName, FormatComma(troopLoss), trainLoss, target.ArmyTraining, grainLoss,

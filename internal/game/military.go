@@ -1413,7 +1413,13 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 			world.RemoveWar(atk.ID, dfn.ID)
 			world.SetTruce(atk.ID, dfn.ID, 4)
 			world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool {
-				return c != campaign && MakePair(c.AttackerID, c.DefenderID) == MakePair(atk.ID, dfn.ID)
+				if c != campaign && MakePair(c.AttackerID, c.DefenderID) == MakePair(atk.ID, dfn.ID) {
+					if owner := world.Nations[c.AttackerID]; owner != nil && owner.RulerLocation == c.ID {
+						owner.RulerLocation = "capital"
+					}
+					return true
+				}
+				return false
 			})
 		}
 		campaignEnded = true
@@ -1438,7 +1444,13 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 		world.RemoveWar(atk.ID, dfn.ID)
 		world.SetTruce(atk.ID, dfn.ID, 4)
 		world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool {
-			return c != campaign && MakePair(c.AttackerID, c.DefenderID) == MakePair(atk.ID, dfn.ID)
+			if c != campaign && MakePair(c.AttackerID, c.DefenderID) == MakePair(atk.ID, dfn.ID) {
+				if owner := world.Nations[c.AttackerID]; owner != nil && owner.RulerLocation == c.ID {
+					owner.RulerLocation = "capital"
+				}
+				return true
+			}
+			return false
 		})
 		campaignEnded = true
 	} else {
@@ -1466,6 +1478,7 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 		notes = append(notes, fmt.Sprintf("With the campaign ongoing in %s, %s's ruler winters in the field camp!", dfn.ShortName, atk.ShortName))
 	}
 
+	world.ReconcileCampaignForces()
 	return notes
 }
 
@@ -1477,22 +1490,13 @@ type CampaignBattlePair struct {
 
 // BuildBattleEvents builds battle events for all active campaigns this year.
 func BuildBattleEvents(world *WorldState) []CampaignBattlePair {
+	world.ReconcileCampaignForces()
 	var events []CampaignBattlePair
 	snapshot := slices.Clone(world.Campaigns)
 	for _, camp := range snapshot {
 		atk := world.Nations[camp.AttackerID]
 		dfn := world.Nations[camp.DefenderID]
 		if !atk.Alive || !dfn.Alive || !world.AtWar(atk.ID, dfn.ID) {
-			world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool { return c == camp })
-			if atk.RulerLocation == camp.ID {
-				atk.RulerLocation = "capital"
-			}
-			continue
-		}
-
-		camp.TroopsCommitted = min(camp.TroopsCommitted, atk.StandingTroops)
-		camp.FleetCommitted = min(camp.FleetCommitted, atk.Fleet)
-		if camp.TroopsCommitted < 500 {
 			world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool { return c == camp })
 			if atk.RulerLocation == camp.ID {
 				atk.RulerLocation = "capital"

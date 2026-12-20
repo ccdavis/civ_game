@@ -110,10 +110,14 @@ func Clamp[T cmp.Ordered](val, lo, hi T) T {
 	return val
 }
 
-// RoundTo rounds val to the given number of decimal places.
+// RoundTo rounds val to the given number of decimal places and normalizes -0.0 to 0.0.
 func RoundTo(val float64, decimals int) float64 {
 	pow := math.Pow(10, float64(decimals))
-	return math.Round(val*pow) / pow
+	r := math.Round(val*pow) / pow
+	if r == 0 {
+		return 0
+	}
+	return r
 }
 
 // FormatComma formats an integer with thousands separators (e.g. 12500 -> "12,500").

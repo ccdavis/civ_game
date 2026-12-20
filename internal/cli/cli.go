@@ -383,18 +383,30 @@ func (c *CLI) printBanner(w *game.WorldState, p *game.Nation) {
 		c.Style.Gold(fmt.Sprintf("YEAR %d", w.Year)), c.Style.Bold(p.Name), c.Style.Cyan(w.ClimatePhase), p.LastWeather)
 	c.printf("  Ruler: %s\n", locTxt)
 
-	grainStr := fmt.Sprintf("%.0f/%.0fk (%+.0f/yr)", p.GrainStores, p.GranaryCapacity(), p.LastGrainNet)
+	displayGrainNet := p.LastGrainNet
+	if math.Abs(displayGrainNet) < 0.5 {
+		displayGrainNet = 0
+	}
+	displayCoinNet := p.LastCoinNet
+	if math.Abs(displayCoinNet) < 0.5 {
+		displayCoinNet = 0
+	}
+	grainStr := fmt.Sprintf("%.0f/%.0fk (%+.0f/yr)", p.GrainStores, p.GranaryCapacity(), displayGrainNet)
 	if p.GrainStores < 25.0 || p.LastGrainNet < -5.0 {
 		grainStr = c.Style.Red(grainStr)
 	} else if p.LastGrainNet < 0 {
 		grainStr = c.Style.Gold(grainStr)
 	}
 	c.printf("  Treasury: %s (%+.0f/yr, Purity %.0f%%) | Grain: %s\n",
-		c.Style.Gold(fmt.Sprintf("%.0f %s", p.Treasury, p.CurrencyName)), p.LastCoinNet, p.CoinPurity*100, grainStr)
+		c.Style.Gold(fmt.Sprintf("%.0f %s", p.Treasury, p.CurrencyName)), displayCoinNet, p.CoinPurity*100, grainStr)
 	c.printf("  Pop: %.0fk [Farmers %.0fk | Urban %.0fk | Slaves %.0fk (%.0f%%)] | Estates: %.0f%% | Monetized: %.0f%%\n",
 		p.TotalPopulation(), p.Smallholders, p.UrbanFree, p.Slaves, p.SlaveRatio()*100, p.EstateShare*100, p.Monetization*100)
+	displaySurplus := g.LastSurplus
+	if math.Abs(displaySurplus) < 0.05 {
+		displaySurplus = 0
+	}
 	c.printf("  Civic Balance: Capital %.1f | Output %.1f vs Maint %.1f (%+.1f) -> %s\n",
-		g.Capital, g.LastProduction, g.LastMaintenance, g.LastSurplus, stageTxt)
+		g.Capital, g.LastProduction, g.LastMaintenance, displaySurplus, stageTxt)
 	c.printf("  Ecology: Soil %.0f | Forests %.0f | Mines %.0f | Stability %.0f | Slave Unrest %.0f | Prestige %.0f\n",
 		g.SoilFertility, g.Forests, g.MineReserves, p.Stability, p.SlaveUnrest, p.Prestige)
 
@@ -438,7 +450,7 @@ func (c *CLI) fieldCampMenu(w *game.WorldState, p *game.Nation) bool {
 		c.println("  [0] Continue March Home & Advance Year")
 		c.println("  [q] Save & Quit")
 		for {
-			switch strings.ToLower(c.Ask("Camp choice: ")) {
+			switch strings.ToLower(c.Ask("Return march choice: ")) {
 			case "0", "":
 				return true
 			case "1":
@@ -1393,7 +1405,7 @@ func (c *CLI) PromptBattleTactic(me, enemy game.BattleSideState, terrain string,
 		if k == recTac {
 			recTag = c.Style.Cyan(" [advised]")
 		}
-		c.printf("  [%d] %-30s — %s%s\n", i+1, c.Style.Bold(meta.Name), meta.Desc, recTag)
+		c.printf("  [%d] %s — %s%s\n", i+1, c.Style.Bold(fmt.Sprintf("%-30s", meta.Name)), meta.Desc, recTag)
 		if meta.Hint != "" {
 			c.println(c.Style.Dim(fmt.Sprintf("      (%s)", meta.Hint)))
 		}
@@ -1495,6 +1507,14 @@ func (c *CLI) showLedger(w *game.WorldState, p *game.Nation) {
 	c.hr("=", 78)
 	c.println(c.Style.Gold(fmt.Sprintf("  REALM & ECONOMIC LEDGER — %s (Year %d)", strings.ToUpper(p.Name), w.Year)))
 	c.hr("-", 78)
+	displayLedgerSurplus := g.LastSurplus
+	if math.Abs(displayLedgerSurplus) < 0.05 {
+		displayLedgerSurplus = 0
+	}
+	displayGrainEstNet := gb.Net
+	if math.Abs(displayGrainEstNet) < 0.05 {
+		displayGrainEstNet = 0
+	}
 	c.printf(
 		"  Ecological Base:\n"+
 			"    Soil Fertility: %5.1f/120  (regenerates slowly; eroded by large estates & overpopulation)\n"+
@@ -1518,11 +1538,11 @@ func (c *CLI) showLedger(w *game.WorldState, p *game.Nation) {
 		gb.Harvest, g.SoilFertility, p.Tech.Agronomy, gb.WarDisruptionPct,
 		gb.TradeInflow, gb.TradePactsGrain, p.CoinPurity*100, gb.Fisheries,
 		gb.TotalNeed, gb.PopNeed, gb.ArmyNeed,
-		gb.Net, p.GrainStores, p.GranaryCapacity(),
+		displayGrainEstNet, p.GrainStores, p.GranaryCapacity(),
 		g.Capital, g.Waste,
 		greerBD.Production, greerBD.OutAgrarian, greerBD.OutCraft, greerBD.OutCapital, greerBD.OutTrade, greerBD.StabMult,
 		greerBD.Maintenance, greerBD.MaintBase, greerBD.MaintComplexity, greerBD.MaintMilitary, greerBD.DepletionOverheadPct,
-		g.LastProduction, g.LastMaintenance, g.LastSurplus, g.CrisisStreak, g.CollapseStage,
+		g.LastProduction, g.LastMaintenance, displayLedgerSurplus, g.CrisisStreak, g.CollapseStage,
 		p.Smallholders, p.UrbanFree, p.Slaves, p.SlaveRatio()*100,
 		p.EstateShare*100, p.Monetization*100, p.CoinPurity*100,
 	)

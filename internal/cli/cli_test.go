@@ -257,3 +257,39 @@ func TestCLIBattleAdviceAndTransitAndPrisonerPrompts(t *testing.T) {
 		t.Fatalf("expected prisoners cleared after exchange")
 	}
 }
+
+func TestCLIColorAlignmentAndZeroNetFormatting(t *testing.T) {
+	var buf bytes.Buffer
+	app := New(Config{
+		UseColor: false,
+		Out:      &buf,
+		PromptFn: scriptedPrompt([]string{"4"}, "4"),
+	})
+	app.Style.On = true // force ANSI styling on non-TTY buffer to verify padding!
+
+	me := game.BattleSideState{NationID: "orestia", Name: "Orestia", DoctrineID: "roman", Troops: 5000, InitialTroops: 5000, Morale: 70, Training: 80, CommanderSkill: 8, CommanderTrait: "Siegecraft", CommanderName: "Marcus"}
+	foe := game.BattleSideState{NationID: "kratos", Name: "Kratos", DoctrineID: "spartan", Troops: 5000, InitialTroops: 5000, Morale: 70, Training: 80, CommanderSkill: 8, CommanderTrait: "Inspirational", CommanderName: "Leonydas"}
+	app.PromptBattleTactic(me, foe, "plain", 1, nil)
+
+	// Verify ANSI bold wraps the padded 30-char tactic name so "—" aligns across every tactic line
+	out := buf.String()
+	expected := "\033[1m" + "Advance Heavy Line            " + "\033[0m —"
+	if !strings.Contains(out, expected) {
+		t.Fatalf("expected ANSI bold to wrap padded 30-char tactic name, got:\n%s", out)
+	}
+
+	// Verify tiny negative nets (-0.2) do not render as "-0/yr" in the banner
+	buf.Reset()
+	app.Style.On = false
+	w, err := game.CreateNewWorld("orestia", "roman", 42, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Nations["orestia"].LastCoinNet = -0.2
+	w.Nations["orestia"].LastGrainNet = -0.3
+	app.printBanner(w, w.Nations["orestia"])
+	banner := buf.String()
+	if strings.Contains(banner, "-0/yr") {
+		t.Fatalf("banner should not render negative zero (-0/yr):\n%s", banner)
+	}
+}
