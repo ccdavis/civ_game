@@ -983,3 +983,194 @@ func TestRulerLocationNotOrphanedWhenCapitalHumbled(t *testing.T) {
 		t.Fatalf("expected all war campaigns cleared, got %d", len(w.Campaigns))
 	}
 }
+
+func TestSubordinateCommanderAssignmentAndSkillPenalty(t *testing.T) {
+	w := mustNewWorld(t, "orestia", "macedonian", 42, 50)
+	p := w.Nations["orestia"]
+	p.StandingTroops = 12000
+	w.Nations["ardasha"].StandingTroops = 6000
+
+	ok1, _ := LaunchPlayerCampaign(w, "kratos", "raid", 3000, 0, false, "", false)
+	if !ok1 {
+		t.Fatalf("first campaign failed")
+	}
+	ok2, _ := LaunchPlayerCampaign(w, "ardasha", "raid", 6000, 0, false, "", false)
+	if !ok2 {
+		t.Fatalf("second campaign failed")
+	}
+	if len(w.Campaigns) != 2 {
+		t.Fatalf("expected 2 campaigns, got %d", len(w.Campaigns))
+	}
+	if w.Campaigns[0].GeneralName != p.General.Name {
+		t.Fatalf("first campaign should use main general %q, got %q", p.General.Name, w.Campaigns[0].GeneralName)
+	}
+	if w.Campaigns[1].GeneralName == p.General.Name {
+		t.Fatalf("second simultaneous campaign should assign a distinct subordinate commander, got duplicate %q", w.Campaigns[1].GeneralName)
+	}
+
+	// Verify subordinate uses reduced skill in ResolveBattle
+	events := BuildBattleEvents(w)
+	var subEv *BattleEvent
+	for i := range events {
+		if events[i].Campaign.ID == w.Campaigns[1].ID {
+			subEv = &events[i].Event
+			break
+		}
+	}
+	if subEv == nil {
+		t.Fatalf("missing battle event for subordinate campaign")
+	}
+	var seenName string
+	var seenSkill int
+	ResolveBattle(w, *subEv, NewRNG(7), true, func(me, enemy BattleSideState, terrain string, rnd int, prev []BattleRoundReport) string {
+		seenName = me.CommanderName
+		seenSkill = me.CommanderSkill
+		return "phalanx_push"
+	}, nil)
+	if seenName != w.Campaigns[1].GeneralName {
+		t.Fatalf("expected subordinate commander %q in battle, got %q", w.Campaigns[1].GeneralName, seenName)
+	}
+	wantSkill := max(4, p.General.Competence-2)
+	if seenSkill != wantSkill {
+		t.Fatalf("expected subordinate skill %d, got %d", wantSkill, seenSkill)
+	}
+}
+
+func TestOffensiveNumericalSuperiorityAdvisesAttackOverShieldWall(t *testing.T) {
+	// Reproduces Helium's 8,500 Macedonian Orestia vs 1,943 Ardasha on open plains
+	me := BattleSideState{
+		NationID:        "orestia",
+		Name:            "Orestia",
+		DoctrineID:      "macedonian",
+		Troops:          8500,
+		InitialTroops:   8500,
+		Morale:          75.0,
+		Training:        82.0,
+		CommanderSkill:  8,
+		CommanderTrait:  "Siegecraft",
+		CommanderName:   "Marcus Valerios",
+		RulerCommanding: true,
+		Fortifications:  0.0,
+	}
+	enemy := BattleSideState{
+		NationID:       "ardasha",
+		Name:           "Ardasha",
+		DoctrineID:     "persian",
+		Troops:         1943,
+		InitialTroops:  1943,
+		Morale:         64.0,
+		Training:       62.0,
+		CommanderSkill: 7,
+		CommanderTrait: "Aggressive",
+		CommanderName:  "Artaphernes",
+	}
+	tacticID, adviceText := AdviseBattleTactic(me, enemy, "plain", 1, nil)
+	if tacticID == "shield_wall" {
+		t.Fatalf("general with 4.4:1 superiority on open plains should not advise shield_wall: %q (%s)", tacticID, adviceText)
+	}
+	if tacticID != "flank_cavalry" && tacticID != "phalanx_push" {
+		t.Fatalf("expected aggressive tactic (flank_cavalry/phalanx_push), got %q (%s)", tacticID, adviceText)
+	}
+}
+
+func TestPostBattleWoundedRecoveryNoteAndDrillArmyDeployedScaling(t *testing.T) {
+	// 1. Post-battle recovery note when >= 100 lightly wounded/scattered player troops rejoin
+	w := mustNewWorld(t, "orestia", "roman", 42, 50)
+	w.Wars = append(w.Wars, MakePair("orestia", "ardasha"))
+	camp := &Campaign{
+		ID:              "C1",
+		AttackerID:      "orestia",
+		DefenderID:      "ardasha",
+		Objective:       "raid",
+		TroopsCommitted: 5000,
+		DistanceYears:   1,
+		Terrain:         "plain",
+		GeneralName:     "Marcus Valerios",
+	}
+	w.Campaigns = []*Campaign{camp}
+	res := BattleResult{
+		AttackerID:     "orestia",
+		DefenderID:     "ardasha",
+		Terrain:        "plain",
+		WinnerSide:     "attacker",
+		AttackerLosses: 1200, // ~264 lightly wounded recover (> 100)
+		DefenderLosses: 1500,
+		RoundsFought:   3,
+	}
+	notes := ApplyBattleAndCampaignOutcome(w, camp, res, NewRNG(42))
+	if !strings.Contains(strings.Join(notes, "\n"), "lightly wounded and scattered") {
+		t.Fatalf("expected post-battle wounded recovery note, got: %v", notes)
+	}
+
+	// 2. DrillArmy scales gain when troops are deployed on campaign and reports deployed count
+	wHome := mustNewWorld(t, "orestia", "roman", 42, 50)
+	wAway := mustNewWorld(t, "orestia", "roman", 42, 50)
+	wHome.Nations["orestia"].ArmyTraining = 50.0
+	wAway.Nations["orestia"].ArmyTraining = 50.0
+	wAway.Nations["orestia"].StandingTroops = 6000
+	wAway.Campaigns = []*Campaign{{
+		ID:              "C1",
+		AttackerID:      "orestia",
+		DefenderID:      "kratos",
+		Objective:       "raid",
+		TroopsCommitted: 4500,
+		DistanceYears:   1,
+		Terrain:         "pass",
+		GeneralName:     "Marcus",
+	}}
+
+	okH, _ := DrillArmy(wHome.Nations["orestia"], wHome)
+	okA, msgA := DrillArmy(wAway.Nations["orestia"], wAway)
+	if !okH || !okA {
+		t.Fatalf("DrillArmy failed: home=%v away=%v", okH, okA)
+	}
+	if !(wAway.Nations["orestia"].ArmyTraining < wHome.Nations["orestia"].ArmyTraining) {
+		t.Fatalf("expected smaller training gain when 75%% deployed: away=%.2f vs home=%.2f",
+			wAway.Nations["orestia"].ArmyTraining, wHome.Nations["orestia"].ArmyTraining)
+	}
+	if !strings.Contains(msgA, "deployed on campaign") {
+		t.Fatalf("expected DrillArmy message to mention deployed troops, got %q", msgA)
+	}
+}
+
+func TestAIDoesNotLaunchCampaignAndSignPeaceSameTurn(t *testing.T) {
+	for seed := int64(1); seed <= 40; seed++ {
+		w := mustNewWorld(t, "orestia", "roman", seed, 50)
+		// Put several AI realms at war and financially strained to stress both launch & peace logic
+		w.Wars = append(w.Wars, MakePair("ardasha", "kratos"), MakePair("solyma", "qart_melqart"))
+		w.Nations["kratos"].StandingTroops = 1200
+		w.Nations["ardasha"].StandingTroops = 7000
+		w.Nations["solyma"].StandingTroops = 3000
+		w.Nations["qart_melqart"].StandingTroops = 3000
+
+		news := RunAIDiplomacyAndCampaigns(w, NewRNG(seed), nil)
+		// If a pair launched a campaign this turn, it must still be at war (not peaced out same turn)
+		for _, line := range news {
+			if strings.Contains(line, "dispatched ") && strings.Contains(line, " against ") {
+				for _, c := range w.Campaigns {
+					if !w.AtWar(c.AttackerID, c.DefenderID) {
+						t.Fatalf("seed %d: active campaign for nations not at war", seed)
+					}
+				}
+				// Verify no PEACE TREATY in same turn mentions the same two nations
+				for _, pLine := range news {
+					if !strings.Contains(pLine, "PEACE TREATY:") {
+						continue
+					}
+					for _, a := range NationOrder {
+						for _, b := range NationOrder {
+							if a >= b {
+								continue
+							}
+							na, nb := w.Nations[a].ShortName, w.Nations[b].ShortName
+							if strings.Contains(line, na) && strings.Contains(line, nb) &&
+								strings.Contains(pLine, na) && strings.Contains(pLine, nb) {
+								t.Fatalf("seed %d: AI both dispatched campaign (%q) and signed peace (%q) same turn", seed, line, pLine)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}

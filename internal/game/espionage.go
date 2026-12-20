@@ -280,8 +280,8 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 			target.Greer.Forests = math.Max(12.0, target.Greer.Forests-2.0)
 			world.ReconcileCampaignForces()
 			parts = append(parts, fmt.Sprintf(
-				"DOCKYARD FIRE SUCCEEDED! Arsonists burned %d of %s's warships at anchor (%d ships left) and scorched timber yards.",
-				lost, target.ShortName, target.Fleet,
+				"DOCKYARD FIRE SUCCEEDED! Arsonists burned %d of %s's %s at anchor (%d %s left) and scorched timber yards.",
+				lost, target.ShortName, Pluralize(lost, "warship", "warships"), target.Fleet, Pluralize(target.Fleet, "ship", "ships"),
 			))
 
 		case "sabotage_barracks":
@@ -393,7 +393,7 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 				target.Treasury += seized
 				player.Stability = Clamp(player.Stability-4.0, 5.0, 100.0)
 				blowbackNotes = append(blowbackNotes, fmt.Sprintf(
-					"BLOW-BACK: Captured agents confessed—%s seized %.0f in bribe coin and domestic scandal shook your council (-4 Stability)!",
+					"BLOW-BACK: Captured agents confessed—%s seized %.0f of your bribe coin and domestic scandal shook your council (-4 Stability)!",
 					target.ShortName, seized,
 				))
 				if opID == "undermine_alliance" && thirdPartyID != "" {
@@ -435,7 +435,7 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 				target.Treasury += seized
 				player.Stability = Clamp(player.Stability-3.0, 5.0, 100.0)
 				parts = append(parts, fmt.Sprintf(
-					"CAPTURED & BLOW-BACK! Wartime guards caught your agents, seized %.0f coin, and paraded captives (-%.0f Prestige, -3 Stability).",
+					"CAPTURED & BLOW-BACK! Wartime guards caught your agents, seized %.0f of your bribe coin, and paraded captives (-%.0f Prestige, -3 Stability).",
 					seized, presPen,
 				))
 			} else {

@@ -293,3 +293,116 @@ func TestCLIColorAlignmentAndZeroNetFormatting(t *testing.T) {
 		t.Fatalf("banner should not render negative zero (-0/yr):\n%s", banner)
 	}
 }
+
+func TestCLIPolishFixesMenusChronicleAndRansom(t *testing.T) {
+	// 1. Quiet year summary prints calm message instead of empty block
+	var buf bytes.Buffer
+	app := New(Config{
+		UseColor: false,
+		Out:      &buf,
+		PromptFn: scriptedPrompt(nil, ""),
+	})
+	w, err := game.CreateNewWorld("orestia", "macedonian", 42, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.World = w
+	app.printYearSummary(game.YearSummary{Year: 5})
+	if !strings.Contains(buf.String(), "A calm, uneventful year passed across Kalyria.") {
+		t.Fatalf("expected calm quiet-year line, got:\n%s", buf.String())
+	}
+
+	// 2. menuTech prints 0% (not -0%) when slave drag is zero
+	buf.Reset()
+	p := w.Nations["orestia"]
+	p.Slaves = 0.0
+	app.promptFn = scriptedPrompt([]string{"0"}, "0")
+	app.menuTech(p)
+	if strings.Contains(buf.String(), "-0%") {
+		t.Fatalf("menuTech should not print -0%%:\n%s", buf.String())
+	}
+
+	// 3. menuMilitary shows fractional recruit cost, (incl. mercs), "Ruler leading" (never ruler_present=),
+	//    and launchCampaignFlow displays [TRUCE Xy] and [ALLY]
+	buf.Reset()
+	p.StandingTroops = 6000
+	p.DoctrineID = "carthaginian" // has MercenaryReliance > 0
+	p.CoinPurity = 0.87
+	w.Alliances = append(w.Alliances, game.MakePair("orestia", "veldria"))
+	w.SetTruce("orestia", "solyma", 3)
+	game.LaunchPlayerCampaign(w, "kratos", "raid", 2500, 0, true, "", false)
+	// Enter menuMilitary -> [5] Launch Campaign -> [0] cancel -> [0] exit menuMilitary
+	app.promptFn = scriptedPrompt([]string{"5", "0", "0"}, "0")
+	app.menuMilitary(w, p)
+	milOut := buf.String()
+	if strings.Contains(milOut, "ruler_present=") {
+		t.Fatalf("menuMilitary leaked raw ruler_present=:\n%s", milOut)
+	}
+	for _, want := range []string{"Ruler leading", "(incl. mercs)", "[TRUCE 3y]", "[ALLY]"} {
+		if !strings.Contains(milOut, want) {
+			t.Fatalf("menuMilitary missing %q:\n%s", want, milOut)
+		}
+	}
+
+	// 4. menuDiplomacy shows [9] Demand Victor's Peace when dominating and executes it
+	buf.Reset()
+	w2, err := game.CreateNewWorld("orestia", "macedonian", 43, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2.Wars = append(w2.Wars, game.MakePair("orestia", "ardasha"))
+	w2.Nations["orestia"].StandingTroops = 9000
+	w2.Nations["ardasha"].StandingTroops = 900
+	w2.Nations["ardasha"].Treasury = 150.0
+	w2.Nations["ardasha"].Stability = 40.0
+	w2.AddMilitaryPrisoners("orestia", "ardasha", 1000)
+	// Select Ardasha ([3] in NationOrder excluding orestia: thalassos=1, kratos=2, ardasha=3)
+	app2 := New(Config{
+		UseColor: false,
+		Out:      &buf,
+		PromptFn: scriptedPrompt([]string{"3", "9", "0"}, "0"),
+	})
+	app2.World = w2
+	app2.menuDiplomacy(w2, w2.Nations["orestia"])
+	dipOut := buf.String()
+	if !strings.Contains(dipOut, "[9] Demand Victor's Peace") || !strings.Contains(dipOut, "VICTOR'S PEACE IMPOSED!") {
+		t.Fatalf("expected Demand Victor's Peace option and execution, got:\n%s", dipOut)
+	}
+	if w2.AtWar("orestia", "ardasha") {
+		t.Fatalf("expected war ended via CLI [9] Demand Victor's Peace")
+	}
+
+	// 5. PrisonerExchangeFlow shows and executes [6] Ransom Captives for Coin
+	buf.Reset()
+	w3, err := game.CreateNewWorld("orestia", "macedonian", 44, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w3.AddMilitaryPrisoners("orestia", "ardasha", 800)
+	w3.Nations["ardasha"].Treasury = 200.0
+	app3 := New(Config{
+		UseColor: false,
+		Out:      &buf,
+		PromptFn: scriptedPrompt([]string{"6"}, "0"),
+	})
+	app3.World = w3
+	app3.PrisonerExchangeFlow(w3, w3.Nations["orestia"], w3.Nations["ardasha"], game.NewRNG(1))
+	ranOut := buf.String()
+	if !strings.Contains(ranOut, "Ransom Captives for Coin") || !strings.Contains(ranOut, "CAPTIVES RANSOMED!") {
+		t.Fatalf("expected Ransom Captives for Coin flow, got:\n%s", ranOut)
+	}
+	if w3.GetMilitaryPrisoners("orestia", "ardasha") != 0 {
+		t.Fatalf("expected prisoners cleared after ransom")
+	}
+
+	// 6. showLedger does not emit "+ 24.3k" (extra space between + and digits) or "War hit -0%"
+	buf.Reset()
+	app3.showLedger(w3, w3.Nations["orestia"])
+	ledgerOut := buf.String()
+	if plusSpaceRe.MatchString(ledgerOut) {
+		t.Fatalf("showLedger should not have space after '+' sign:\n%s", ledgerOut)
+	}
+	if strings.Contains(ledgerOut, "-0%") {
+		t.Fatalf("showLedger should not print -0%%:\n%s", ledgerOut)
+	}
+}

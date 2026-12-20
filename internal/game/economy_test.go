@@ -267,6 +267,101 @@ func TestGreerBreakdownCivicFestivalAndPlagueCooldown(t *testing.T) {
 	}
 }
 
+func TestForeignPronounsClimateContinuationPluralizeAndGranaryClamp(t *testing.T) {
+	// 1. Foreign SEVERE DECLINE and MILITARY REFORM COMPLETE use nation's ShortName, not "your"/"Your"
+	world := mustNewWorld(t, "orestia", "", 101, 50)
+	ai := world.Nations["ardasha"]
+	ai.Greer.Capital = 125.0
+	ai.Greer.SoilFertility = 38.0
+	ai.Greer.Forests = 35.0
+	ai.Greer.MineReserves = 25.0
+	ai.Policy.CapitalStance = "expand"
+	targetDoc := "roman"
+	ai.ReformTargetID = &targetDoc
+	ai.ReformYearsLeft = 1
+
+	rng := NewRNG(101)
+	var aiNotes []string
+	for range 4 {
+		aiNotes = append(aiNotes, RunAnnualEconomy(ai, world, rng, 0.95, "Normal")...)
+	}
+	joinedAI := strings.Join(aiNotes, "\n")
+	if !strings.Contains(joinedAI, "Ardasha's infrastructure") {
+		t.Fatalf("expected foreign SEVERE DECLINE to name Ardasha's infrastructure, got:\n%s", joinedAI)
+	}
+	if strings.Contains(joinedAI, "your infrastructure") {
+		t.Fatalf("foreign SEVERE DECLINE must not say 'your infrastructure':\n%s", joinedAI)
+	}
+	if !strings.Contains(joinedAI, "Ardasha's forces") {
+		t.Fatalf("expected foreign MILITARY REFORM COMPLETE to name Ardasha's forces, got:\n%s", joinedAI)
+	}
+	if strings.Contains(joinedAI, "Your forces") {
+		t.Fatalf("foreign MILITARY REFORM COMPLETE must not say 'Your forces':\n%s", joinedAI)
+	}
+
+	// Player still gets "Your forces"
+	player := world.Nations["orestia"]
+	pDoc := "macedonian"
+	player.ReformTargetID = &pDoc
+	player.ReformYearsLeft = 1
+	pNotes := RunAnnualEconomy(player, world, NewRNG(7), 1.0, "Normal")
+	if !strings.Contains(strings.Join(pNotes, "\n"), "Your forces") {
+		t.Fatalf("player reform completion should say 'Your forces', got: %v", pNotes)
+	}
+
+	// 2. Climate continuation blurb when rolling the same phase vs new phase
+	sawContinuation := false
+	sawTransition := false
+	for seed := int64(1); seed < 200 && (!sawContinuation || !sawTransition); seed++ {
+		w := mustNewWorld(t, "orestia", "", seed, 50)
+		w.ClimatePhase = "Arid Drift"
+		w.ClimateYearsLeft = 1
+		msg := AdvanceClimate(w, NewRNG(seed))
+		if w.ClimatePhase == "Arid Drift" {
+			if strings.Contains(msg, "settles over Kalyria!") {
+				t.Fatalf("same climate phase should not re-announce 'settles over Kalyria!': %q", msg)
+			}
+			if strings.Contains(msg, "shows no sign of breaking") {
+				sawContinuation = true
+			}
+		} else if msg != "" {
+			sawTransition = true
+		}
+	}
+	if !sawContinuation || !sawTransition {
+		t.Fatalf("expected both climate continuation (%v) and transition (%v)", sawContinuation, sawTransition)
+	}
+
+	// 3. Singular/plural grammar helper & weather check
+	if got := Pluralize(1, "ship", "ships"); got != "ship" {
+		t.Fatalf("Pluralize(1) = %q, want ship", got)
+	}
+	if got := Pluralize(2, "ship", "ships"); got != "ships" {
+		t.Fatalf("Pluralize(2) = %q, want ships", got)
+	}
+
+	// 4. Earthquake granary clamping: if an earthquake reduces GranaryCapacity below GrainStores, clamp it
+	clampedSeen := false
+	for seed := int64(1); seed < 500 && !clampedSeen; seed++ {
+		w := mustNewWorld(t, "orestia", "", seed, 50)
+		n := w.Nations["orestia"]
+		n.GrainStores = n.GranaryCapacity()
+		notes := RollRandomEvents(n, w, NewRNG(seed))
+		for _, line := range notes {
+			if strings.Contains(line, "EARTHQUAKE") {
+				if n.GrainStores > n.GranaryCapacity()+0.001 {
+					t.Fatalf("earthquake left GrainStores (%.1f) above GranaryCapacity (%.1f)", n.GrainStores, n.GranaryCapacity())
+				}
+				clampedSeen = true
+				break
+			}
+		}
+	}
+	if !clampedSeen {
+		t.Fatalf("did not trigger an earthquake in 500 seeds to verify granary clamping")
+	}
+}
+
 // BenchmarkSimulate30Years uses Go's modern b.Loop() benchmark loop.
 func BenchmarkSimulate30Years(b *testing.B) {
 	for b.Loop() {

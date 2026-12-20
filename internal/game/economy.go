@@ -329,9 +329,13 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 			nation.Stability = Clamp(nation.Stability-stabHit, 0.0, 100.0)
 			nation.Fortifications = Clamp(nation.Fortifications-3.5, 10.0, 100.0)
 			nation.Prestige = Clamp(nation.Prestige-2.5, 0.0, 100.0)
+			infraOwner := "your infrastructure"
+			if nation.ID != world.PlayerID {
+				infraOwner = nation.ShortName + "'s infrastructure"
+			}
 			notes = append(notes, fmt.Sprintf(
-				"SEVERE DECLINE (Stage %d): Depleted resources cannot sustain your infrastructure (Output %.1f < Maint %.1f). %.1f infrastructure fell into ruin!",
-				g.CollapseStage, prod, maint, stepLoss,
+				"SEVERE DECLINE (Stage %d): Depleted resources cannot sustain %s (Output %.1f < Maint %.1f). %.1f infrastructure fell into ruin!",
+				g.CollapseStage, infraOwner, prod, maint, stepLoss,
 			))
 		}
 	}
@@ -644,7 +648,11 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 			nation.ReformTargetID = nil
 			nation.ArmyTraining = Clamp((nation.ArmyTraining+newDoc.TrainingBase)/2.0+4.0, 35.0, 100.0)
 			nation.Prestige = Clamp(nation.Prestige+5.0, 0.0, 100.0)
-			notes = append(notes, fmt.Sprintf("MILITARY REFORM COMPLETE! Your forces now fight under the %s doctrine.", newDoc.Name))
+			forcesOwner := "Your forces"
+			if nation.ID != world.PlayerID {
+				forcesOwner = nation.ShortName + "'s forces"
+			}
+			notes = append(notes, fmt.Sprintf("MILITARY REFORM COMPLETE! %s now fight under the %s doctrine.", forcesOwner, newDoc.Name))
 		}
 	}
 

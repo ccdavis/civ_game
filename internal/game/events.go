@@ -19,13 +19,22 @@ var climatePhases = []climatePhaseSpec{
 	{Name: "Volcanic Chill", Mult: 0.78, Weight: 0.05},
 }
 
-// AdvanceClimate ticks multi-year climate cycles; returns a chronicle announcement on phase change.
+// Pluralize returns singular when n == 1, otherwise plural.
+func Pluralize(n int, singular, plural string) string {
+	if n == 1 {
+		return singular
+	}
+	return plural
+}
+
+// AdvanceClimate ticks multi-year climate cycles; returns a chronicle announcement on phase change or renewal.
 func AdvanceClimate(world *WorldState, rng *RNG) string {
 	world.ClimateYearsLeft--
 	if world.ClimateYearsLeft > 0 {
 		return ""
 	}
 
+	oldPhase := world.ClimatePhase
 	names := make([]string, len(climatePhases))
 	weights := make([]float64, len(climatePhases))
 	for i, c := range climatePhases {
@@ -38,6 +47,17 @@ func AdvanceClimate(world *WorldState, rng *RNG) string {
 		world.ClimateYearsLeft = rng.Range(3, 6)
 	} else {
 		world.ClimateYearsLeft = rng.Range(2, 3)
+	}
+
+	if newPhase == oldPhase {
+		contBlurbs := map[string]string{
+			"Temperate":      "Mild, temperate seasons continue unbroken across Kalyria.",
+			"Bountiful Wet":  "The Bountiful Wet spell persists, blessing Kalyria with further generous rains.",
+			"Arid Drift":     "The Arid Drift shows no sign of breaking, parching Kalyria for another stretch of years.",
+			"Cool & Stormy":  "Bitter Cool & Stormy weather lingers across the Gulf of Saron.",
+			"Volcanic Chill": "Ash-veiled skies refuse to clear—the harsh Volcanic Chill endures across Kalyria!",
+		}
+		return contBlurbs[newPhase]
 	}
 
 	blurbs := map[string]string{
@@ -76,7 +96,7 @@ func RollRegionalWeather(nation *Nation, world *WorldState, rng *RNG) (string, f
 		if r < 0.22 && nation.IsCoastal && nation.Fleet > 4 {
 			lost := max(1, int(float64(nation.Fleet)*rng.Uniform(0.08, 0.18)))
 			nation.Fleet = max(0, nation.Fleet-lost)
-			note := fmt.Sprintf("Autumn gales wrecked %d warships off the coast of %s.", lost, nation.ShortName)
+			note := fmt.Sprintf("Autumn gales wrecked %d %s off the coast of %s.", lost, Pluralize(lost, "warship", "warships"), nation.ShortName)
 			return "Tempestuous Seas", 0.88 * climateBase, note
 		}
 		if r < 0.45 {
@@ -109,7 +129,7 @@ func RollRegionalWeather(nation *Nation, world *WorldState, rng *RNG) (string, f
 		if r < 0.32 && nation.IsCoastal && nation.Fleet > 6 {
 			lost := max(1, int(float64(nation.Fleet)*0.10))
 			nation.Fleet = max(0, nation.Fleet-lost)
-			note := fmt.Sprintf("Sudden squalls sank %d ships of %s.", lost, nation.ShortName)
+			note := fmt.Sprintf("Sudden squalls sank %d %s of %s.", lost, Pluralize(lost, "ship", "ships"), nation.ShortName)
 			return "Stormy", 0.93, note
 		}
 		return "Normal", 1.00, ""
@@ -191,9 +211,15 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 		nation.Greer.Waste += dmgCap
 		nation.Fortifications = math.Max(10.0, nation.Fortifications-rng.Uniform(6.0, 14.0))
 		nation.Stability = Clamp(nation.Stability-5.0, 0.0, 100.0)
+		spilledNote := ""
+		if capNow := nation.GranaryCapacity(); nation.GrainStores > capNow {
+			spilled := nation.GrainStores - capNow
+			nation.GrainStores = capNow
+			spilledNote = fmt.Sprintf(" Cracked granaries spilled %.0fk grain.", spilled)
+		}
 		notes = append(notes, fmt.Sprintf(
-			"EARTHQUAKE shook %s! City walls cracked and %.1f infrastructure collapsed into rubble.",
-			nation.ShortName, dmgCap,
+			"EARTHQUAKE shook %s! City walls cracked and %.1f infrastructure collapsed into rubble.%s",
+			nation.ShortName, dmgCap, spilledNote,
 		))
 		return notes
 	} else if disasterRoll < 0.090 {

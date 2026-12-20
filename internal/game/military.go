@@ -328,6 +328,36 @@ func RunDeputyCapitalTurn(nation *Nation, world *WorldState, rng *RNG) []string 
 	return actions
 }
 
+var subordinateCommanders = map[string][]string{
+	"thalassos":    {"Strategos Klearchos", "Navarch Phormion", "Strategos Nikias"},
+	"orestia":      {"Legate Quintus", "Tribune Cassius", "Legate Aurelius"},
+	"kratos":       {"Harmost Pausanias", "Polemarch Lysander", "Harmost Archidamus"},
+	"ardasha":      {"Satrap Datis", "Commander Hydarnes", "Satrap Tissaphernes"},
+	"qart_melqart": {"Boetharch Hasdrubal", "Admiral Maharbal", "Boetharch Gisgo"},
+	"veldria":      {"War-Chief Cael", "Hearth-Lord Torin", "War-Chief Corvus"},
+	"solyma":       {"Captain Amenem", "Templar-Guard Seti", "Captain Horus"},
+}
+
+// PickCampaignCommander assigns the realm's primary General if free, or a distinct subordinate officer
+// when the primary General is already leading another active campaign.
+func PickCampaignCommander(world *WorldState, nation *Nation) string {
+	used := make(map[string]bool)
+	for _, c := range world.Campaigns {
+		if c.AttackerID == nation.ID && c.GeneralName != "" {
+			used[c.GeneralName] = true
+		}
+	}
+	if !used[nation.General.Name] {
+		return nation.General.Name
+	}
+	for _, cand := range subordinateCommanders[nation.ID] {
+		if !used[cand] {
+			return cand
+		}
+	}
+	return fmt.Sprintf("Field Legate of %s", nation.Capital)
+}
+
 func doctrineTacticFit(docID, tactic string) float64 {
 	doc := Doctrines[docID]
 	switch tactic {
@@ -389,6 +419,13 @@ func scoreGeneralTactics(me, enemy BattleSideState, terrain string, prevReports 
 	if float64(me.Troops) < float64(enemy.Troops)*0.90 {
 		weights["shield_wall"] *= 1.30
 		weights["phalanx_push"] *= 0.85
+	} else if me.Fortifications == 0.0 && float64(me.Troops) >= float64(enemy.Troops)*1.35 {
+		// On offense with clear numerical superiority, press the attack rather than turtling
+		weights["phalanx_push"] *= 1.40
+		if doc.Cavalry >= 1.05 {
+			weights["flank_cavalry"] *= 1.45
+		}
+		weights["shield_wall"] *= 0.68
 	}
 
 	skillScale := math.Max(0.0, float64(me.CommanderSkill-5)/5.0)
@@ -705,6 +742,16 @@ func ResolveBattle(
 	atkRuler := event.PlayerSide == "attacker" && event.PlayerAlreadyPresent
 	defRuler := event.PlayerSide == "defender" && event.PlayerAlreadyPresent
 
+	atkCmdName := atkN.General.Name
+	atkCmdSkill := atkN.General.Competence
+	for _, c := range world.Campaigns {
+		if c.ID == event.CampaignID && c.GeneralName != "" && c.GeneralName != atkN.General.Name {
+			atkCmdName = c.GeneralName
+			atkCmdSkill = max(4, atkN.General.Competence-2)
+			break
+		}
+	}
+
 	atk := BattleSideState{
 		NationID:        atkN.ID,
 		Name:            atkN.ShortName,
@@ -714,9 +761,9 @@ func ResolveBattle(
 		Fleet:           event.AttackerFleet,
 		Morale:          initMorale(atkN, atkN.DoctrineID, atkRuler),
 		Training:        atkN.ArmyTraining,
-		CommanderSkill:  atkN.General.Competence,
+		CommanderSkill:  atkCmdSkill,
 		CommanderTrait:  atkN.General.Trait,
-		CommanderName:   atkN.General.Name,
+		CommanderName:   atkCmdName,
 		RulerCommanding: atkRuler,
 		Fortifications:  0.0,
 	}
@@ -753,8 +800,10 @@ func ResolveBattle(
 				atkFleetLoss = min(atk.Fleet, int(math.Round((defSea/math.Max(1.0, atkSea))*float64(min(atk.Fleet, dfn.Fleet))*0.28)))
 			}
 			navalReport = fmt.Sprintf(
-				"NAVAL CLASH: %s's fleet (%d ships) swept %s's squadron (%d ships) [ships lost: %s -%d, %s -%d], securing +%.0f%% coastal/supply combat edge!",
-				atk.Name, atk.Fleet, dfn.Name, dfn.Fleet, atk.Name, atkFleetLoss, dfn.Name, defFleetLoss, navalEdgeAtk*100,
+				"NAVAL CLASH: %s's fleet (%d %s) swept %s's squadron (%d %s) [ships lost: %s -%d, %s -%d], securing +%.0f%% coastal/supply combat edge!",
+				atk.Name, atk.Fleet, Pluralize(atk.Fleet, "ship", "ships"),
+				dfn.Name, dfn.Fleet, Pluralize(dfn.Fleet, "ship", "ships"),
+				atk.Name, atkFleetLoss, dfn.Name, defFleetLoss, navalEdgeAtk*100,
 			)
 		} else if defSea > atkSea*1.15 {
 			ratioSea := defSea / math.Max(1.0, atkSea)
@@ -773,8 +822,10 @@ func ResolveBattle(
 				landingNote = fmt.Sprintf(" and sank transports carrying %s troops before landing", FormatComma(sunkTroops))
 			}
 			navalReport = fmt.Sprintf(
-				"NAVAL CLASH: %s's fleet (%d ships) outfought %s's squadron (%d ships) [ships lost: %s -%d, %s -%d], giving %s +%.0f%% combat edge%s!",
-				dfn.Name, dfn.Fleet, atk.Name, atk.Fleet, dfn.Name, defFleetLoss, atk.Name, atkFleetLoss, dfn.Name, math.Abs(navalEdgeAtk)*100, landingNote,
+				"NAVAL CLASH: %s's fleet (%d %s) outfought %s's squadron (%d %s) [ships lost: %s -%d, %s -%d], giving %s +%.0f%% combat edge%s!",
+				dfn.Name, dfn.Fleet, Pluralize(dfn.Fleet, "ship", "ships"),
+				atk.Name, atk.Fleet, Pluralize(atk.Fleet, "ship", "ships"),
+				dfn.Name, defFleetLoss, atk.Name, atkFleetLoss, dfn.Name, math.Abs(navalEdgeAtk)*100, landingNote,
 			)
 		} else {
 			minFleet := max(atk.Fleet, dfn.Fleet)
@@ -788,8 +839,10 @@ func ResolveBattle(
 				defFleetLoss = min(dfn.Fleet, max(1, int(math.Round(float64(minFleet)*0.15))))
 			}
 			navalReport = fmt.Sprintf(
-				"NAVAL CLASH: %s (%d ships) and %s (%d ships) fought an indecisive sea skirmish [ships lost: %s -%d, %s -%d].",
-				atk.Name, atk.Fleet, dfn.Name, dfn.Fleet, atk.Name, atkFleetLoss, dfn.Name, defFleetLoss,
+				"NAVAL CLASH: %s (%d %s) and %s (%d %s) fought an indecisive sea skirmish [ships lost: %s -%d, %s -%d].",
+				atk.Name, atk.Fleet, Pluralize(atk.Fleet, "ship", "ships"),
+				dfn.Name, dfn.Fleet, Pluralize(dfn.Fleet, "ship", "ships"),
+				atk.Name, atkFleetLoss, dfn.Name, defFleetLoss,
 			)
 		}
 		atk.Fleet = max(0, atk.Fleet-atkFleetLoss)
@@ -807,7 +860,9 @@ func ResolveBattle(
 		atk.Name, atk.Training, atkTrainMult, dfn.Name, dfn.Training, defTrainMult, dfn.Name, defN.Fortifications, fortBonus*100,
 	)
 	if event.AttackerFleet > 0 || event.DefenderFleet > 0 {
-		modifiersSummary += fmt.Sprintf(" | Fleet: %d vs %d ships", event.AttackerFleet, event.DefenderFleet)
+		modifiersSummary += fmt.Sprintf(" | Fleet: %d %s vs %d %s",
+			event.AttackerFleet, Pluralize(event.AttackerFleet, "ship", "ships"),
+			event.DefenderFleet, Pluralize(event.DefenderFleet, "ship", "ships"))
 	}
 
 	willPlayerCommand := event.IsPlayerInvolved &&
@@ -1308,8 +1363,18 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 	}
 	atkNonCap := max(0, result.AttackerLosses-result.AttackerCaptured)
 	defNonCap := max(0, result.DefenderLosses-result.DefenderCaptured)
-	atk.StandingTroops = max(0, atk.StandingTroops-int(float64(atkNonCap)*atkPermFrac)-result.AttackerCaptured)
-	dfn.StandingTroops = max(0, dfn.StandingTroops-int(float64(defNonCap)*defPermFrac)-result.DefenderCaptured)
+	atkPermLoss := int(float64(atkNonCap) * atkPermFrac)
+	defPermLoss := int(float64(defNonCap) * defPermFrac)
+	atkRecovered := atkNonCap - atkPermLoss
+	defRecovered := defNonCap - defPermLoss
+	atk.StandingTroops = max(0, atk.StandingTroops-atkPermLoss-result.AttackerCaptured)
+	dfn.StandingTroops = max(0, dfn.StandingTroops-defPermLoss-result.DefenderCaptured)
+	if atk.ID == world.PlayerID && atkRecovered >= 100 {
+		notes = append(notes, fmt.Sprintf("After the battle, ~%s lightly wounded and scattered %s soldiers rejoined the ranks.", FormatComma(atkRecovered), atk.ShortName))
+	}
+	if dfn.ID == world.PlayerID && defRecovered >= 100 {
+		notes = append(notes, fmt.Sprintf("After the battle, ~%s lightly wounded and scattered %s soldiers rejoined the ranks.", FormatComma(defRecovered), dfn.ShortName))
+	}
 	atk.Smallholders = math.Max(6.0, atk.Smallholders-float64(atkNonCap)/1800.0)
 	dfn.Smallholders = math.Max(6.0, dfn.Smallholders-float64(defNonCap)/1800.0)
 	atk.Fleet = max(0, atk.Fleet-result.AttackerFleetLosses)
@@ -1842,6 +1907,7 @@ func LaunchPlayerCampaign(
 	if objective == "naval_raid" && target.IsCoastal {
 		terrain = "coastal"
 	}
+	cmdName := PickCampaignCommander(world, player)
 	camp := &Campaign{
 		ID:              fmt.Sprintf("C%d", world.NextCampaignNum),
 		AttackerID:      player.ID,
@@ -1851,7 +1917,7 @@ func LaunchPlayerCampaign(
 		FleetCommitted:  fleet,
 		DistanceYears:   route.Distance,
 		Terrain:         terrain,
-		GeneralName:     player.General.Name,
+		GeneralName:     cmdName,
 		RulerPresent:    rulerGoesWithArmy,
 		SupplyLevel:     100.0,
 	}
@@ -1864,7 +1930,7 @@ func LaunchPlayerCampaign(
 	if len(allyMsgs) > 0 {
 		allySuffix = " " + strings.Join(allyMsgs, " ")
 	}
-	garrisonNote := fmt.Sprintf(" (Leaving %s troops and %d ships to guard home.)", FormatComma(homeTroops), homeShips)
+	garrisonNote := fmt.Sprintf(" (Leaving %s troops and %d %s to guard home.)", FormatComma(homeTroops), homeShips, Pluralize(homeShips, "ship", "ships"))
 
 	if rulerGoesWithArmy {
 		player.RulerLocation = camp.ID
@@ -1875,8 +1941,8 @@ func LaunchPlayerCampaign(
 		)
 	}
 	return true, fmt.Sprintf(
-		"General %s departs with %s troops toward %s (%s).%s%s You remain in %s.%s",
-		player.General.Name, FormatComma(troops), target.ShortName, FormatObjective(objective),
+		"%s departs with %s troops toward %s (%s).%s%s You remain in %s.%s",
+		cmdName, FormatComma(troops), target.ShortName, FormatObjective(objective),
 		transitNote, garrisonNote, player.Capital, allySuffix,
 	)
 }

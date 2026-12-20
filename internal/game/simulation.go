@@ -185,7 +185,7 @@ func BuildWarships(nation *Nation, count int) (bool, string) {
 	costCoin := float64(count) * 16.0
 	timberCost := float64(count) * 0.55
 	if nation.Treasury < costCoin {
-		return false, fmt.Sprintf("Need %.0f %s to build %d warships.", costCoin, nation.CurrencyName, count)
+		return false, fmt.Sprintf("Need %.0f %s to build %d %s.", costCoin, nation.CurrencyName, count, Pluralize(count, "warship", "warships"))
 	}
 	if nation.Greer.Forests < 16.0+timberCost {
 		return false, "Your forests are too depleted to fell enough ship timber!"
@@ -193,7 +193,7 @@ func BuildWarships(nation *Nation, count int) (bool, string) {
 	nation.Treasury -= costCoin
 	nation.Greer.Forests = math.Max(12.0, nation.Greer.Forests-timberCost)
 	nation.Fleet += count
-	return true, fmt.Sprintf("Launched %d triremes/warships (-%.0f %s, -%.1f forests).", count, costCoin, nation.CurrencyName, timberCost)
+	return true, fmt.Sprintf("Launched %d %s (-%.0f %s, -%.1f forests).", count, Pluralize(count, "trireme/warship", "triremes/warships"), costCoin, nation.CurrencyName, timberCost)
 }
 
 func StrengthenFortifications(nation *Nation, world *WorldState) (bool, string) {
@@ -233,9 +233,22 @@ func DrillArmy(nation *Nation, world *WorldState) (bool, string) {
 		return false, fmt.Sprintf("Army training is already near doctrinal peak (%.0f).", capTrain)
 	}
 	nation.Treasury -= costCoin
-	nation.ArmyTraining = Clamp(nation.ArmyTraining+6.5, 20.0, capTrain)
+	deployed := 0
+	if world != nil {
+		for _, c := range world.Campaigns {
+			if c.AttackerID == nation.ID {
+				deployed += c.TroopsCommitted
+			}
+		}
+	}
+	homeFrac := Clamp(float64(max(0, nation.StandingTroops-deployed))/float64(max(1, nation.StandingTroops)), 0.0, 1.0)
+	gain := 6.5 * (0.40 + 0.60*homeFrac)
+	nation.ArmyTraining = Clamp(nation.ArmyTraining+gain, 20.0, capTrain)
 	if world != nil {
 		world.TurnActionsUsed = append(world.TurnActionsUsed, "drill")
+	}
+	if deployed > 0 {
+		return true, fmt.Sprintf("Drilled home garrisons (%s deployed on campaign, +%.1f gain)! Army training rose to %.0f/100.", FormatComma(deployed), gain, nation.ArmyTraining)
 	}
 	return true, fmt.Sprintf("Conducted seasonal maneuvers! Army training rose to %.0f/100.", nation.ArmyTraining)
 }
@@ -334,7 +347,7 @@ func AppointNewGeneral(nation *Nation, idx int) (bool, string) {
 // Diplomacy & Prisoner Exchange
 // ---------------------------------------------------------------------------
 
-// PeaceEvaluation summarizes peace willingness factors and required war indemnity.
+// PeaceEvaluation summarizes peace willingness factors, required indemnity, and victor demands.
 type PeaceEvaluation struct {
 	Score             float64
 	WhiteScore        float64
@@ -344,6 +357,8 @@ type PeaceEvaluation struct {
 	RelationFactor    float64
 	IndemnityBonus    float64
 	RequiredIndemnity float64
+	DemandIndemnity   float64
+	DemandTribute     float64
 	Reasons           []string
 }
 
@@ -384,6 +399,15 @@ func EvaluatePeaceWillingness(world *WorldState, playerID, targetID string, inde
 		requiredIndemnity = math.Min(400.0, math.Round(math.Max(60.0, (-whiteScore+3.0)*5.0)))
 	}
 
+	demandIndemnity := 0.0
+	demandTribute := 0.0
+	if whiteScore >= 12.0 {
+		demandIndemnity = math.Round(math.Min(target.Treasury*0.50, math.Max(45.0, whiteScore*2.2)))
+		if whiteScore >= 30.0 {
+			demandTribute = math.Round(math.Max(20.0, 15.0+float64(target.Provinces)*5.0))
+		}
+	}
+
 	return PeaceEvaluation{
 		Score:             RoundTo(totalScore, 1),
 		WhiteScore:        RoundTo(whiteScore, 1),
@@ -393,6 +417,8 @@ func EvaluatePeaceWillingness(world *WorldState, playerID, targetID string, inde
 		RelationFactor:    RoundTo(relationFactor, 1),
 		IndemnityBonus:    RoundTo(indemnityBonus, 1),
 		RequiredIndemnity: requiredIndemnity,
+		DemandIndemnity:   demandIndemnity,
+		DemandTribute:     demandTribute,
 		Reasons:           reasons,
 	}
 }
@@ -410,6 +436,7 @@ var PrisonerExchangeOrder = []string{
 	"all_military",
 	"all_civilian",
 	"all_both",
+	"ransom_to_them",
 }
 
 var PrisonerExchangeModes = map[string]PrisonerExchangeModeMeta{
@@ -438,6 +465,11 @@ var PrisonerExchangeModes = map[string]PrisonerExchangeModeMeta{
 		Name: "All-for-All Exchange (Military & Civilian)",
 		Desc: "Both sides release all captured soldiers AND all raided civilians together.",
 	},
+	"ransom_to_them": {
+		ID:   "ransom_to_them",
+		Name: "Ransom Captives for Coin",
+		Desc: "Sell back enemy soldiers and raided civilians you hold in exchange for silver/gold ransom.",
+	},
 }
 
 // PrisonerExchangeEval summarizes whether an exchange is possible and accepted.
@@ -448,6 +480,7 @@ type PrisonerExchangeEval struct {
 	MilToTarget int
 	CivToPlayer float64
 	CivToTarget float64
+	RansomCoin  float64
 	Reason      string
 }
 
@@ -457,6 +490,54 @@ func EvaluatePrisonerExchange(world *WorldState, playerID, targetID, mode string
 	tHoldsMil := world.GetMilitaryPrisoners(targetID, playerID)
 	pHoldsCiv := world.GetCivilianCaptives(playerID, targetID)
 	tHoldsCiv := world.GetCivilianCaptives(targetID, playerID)
+
+	if mode == "ransom_to_them" {
+		if pHoldsMil == 0 && pHoldsCiv <= 0.01 {
+			return PrisonerExchangeEval{
+				Possible: false,
+				Accepted: false,
+				Reason:   "you hold no captives of theirs to ransom",
+			}
+		}
+		fullValue := float64(pHoldsMil)*0.08 + pHoldsCiv*12.0
+		affordable := target.Treasury * 0.70
+		if affordable < 10.0 || fullValue < 1.0 {
+			return PrisonerExchangeEval{
+				Possible: false,
+				Accepted: false,
+				Reason:   "their treasury is too empty to pay a ransom",
+			}
+		}
+		frac := math.Min(1.0, affordable/fullValue)
+		milRel := int(math.Round(float64(pHoldsMil) * frac))
+		if pHoldsMil > 0 && milRel == 0 {
+			milRel = min(pHoldsMil, max(1, int(affordable/0.08)))
+		}
+		civRel := RoundTo(pHoldsCiv*frac, 2)
+		ransomCoin := RoundTo(math.Min(fullValue, affordable), 1)
+		if ransomCoin < 1.0 {
+			return PrisonerExchangeEval{
+				Possible: false,
+				Accepted: false,
+				Reason:   "captive ransom value is negligible",
+			}
+		}
+		// Target readily ransoms captives at peace, or during war if low on troops or many captives held
+		rel := world.Relations[playerID][targetID]
+		accepted := !world.AtWar(playerID, targetID) || target.StandingTroops < 5000 || pHoldsMil >= 500 || rel >= -70
+		reason := "willing to pay coin to bring their people home"
+		if !accepted {
+			reason = "refuses to enrich an active wartime foe right now"
+		}
+		return PrisonerExchangeEval{
+			Possible:    true,
+			Accepted:    accepted,
+			MilToTarget: milRel,
+			CivToTarget: civRel,
+			RansomCoin:  ransomCoin,
+			Reason:      reason,
+		}
+	}
 
 	var milToPlayer, milToTarget int
 	var civToPlayer, civToTarget float64
@@ -566,6 +647,35 @@ func PrisonerExchangeAction(world *WorldState, targetID, mode string, rng *RNG) 
 	}
 
 	world.TurnActionsUsed = append(world.TurnActionsUsed, exchKey)
+
+	if mode == "ransom_to_them" {
+		paid := math.Min(target.Treasury, info.RansomCoin)
+		target.Treasury -= paid
+		player.Treasury += paid
+		relMil := 0
+		if info.MilToTarget > 0 {
+			relMil = world.ReleaseMilitaryPrisoners(player.ID, targetID, info.MilToTarget)
+		}
+		relCiv := 0.0
+		if info.CivToTarget > 0 {
+			relCiv = world.ReleaseCivilianCaptives(player.ID, targetID, info.CivToTarget)
+		}
+		world.AdjustRelation(player.ID, targetID, 5)
+		var relParts []string
+		if relMil > 0 {
+			relParts = append(relParts, fmt.Sprintf("%s soldiers", FormatComma(relMil)))
+		}
+		if relCiv > 0 {
+			relParts = append(relParts, fmt.Sprintf("%.1fk civilians", relCiv))
+		}
+		summary := fmt.Sprintf(
+			"CAPTIVES RANSOMED! %s paid %.0f %s to recover %s (relations +5).",
+			target.ShortName, paid, player.CurrencyName, strings.Join(relParts, " and "),
+		)
+		world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, summary))
+		return true, summary
+	}
+
 	allMil := mode == "all_military" || mode == "all_both"
 	allCiv := mode == "all_civilian" || mode == "all_both"
 
@@ -828,6 +938,42 @@ func DiplomacyAction(world *WorldState, targetID, action string, rng *RNG) (bool
 		))
 		return true, fmt.Sprintf("PEACE BOUGHT WITH INDEMNITY! Paid %.0f %s to %s (4-year truce); armies stand down.%s",
 			cost, player.CurrencyName, target.Name, prisonerNote)
+
+	case "peace_demand":
+		if !world.AtWar(player.ID, targetID) {
+			return false, "You are not at war with them."
+		}
+		info := EvaluatePeaceWillingness(world, player.ID, targetID, 0.0)
+		if info.WhiteScore < 12.0 {
+			return false, fmt.Sprintf("%s is not beaten enough to accept victor's terms (peace score %+.1f, need >= +12.0).", target.ShortName, info.WhiteScore)
+		}
+		accepted := info.WhiteScore >= 18.0 || rng.Float64() < (info.WhiteScore-8.0)/14.0
+		if !accepted {
+			return false, fmt.Sprintf("%s defied your peace demands (peace score %+.1f); press another campaign or settle for white peace.", target.ShortName, info.WhiteScore)
+		}
+		paid := math.Min(target.Treasury, info.DemandIndemnity)
+		target.Treasury -= paid
+		player.Treasury += paid
+		player.Prestige = Clamp(player.Prestige+6.0, 0.0, 100.0)
+		var termParts []string
+		if paid > 0 {
+			termParts = append(termParts, fmt.Sprintf("%.0f %s war indemnity", paid, player.CurrencyName))
+		}
+		if info.DemandTribute > 0 {
+			world.Tributes[target.ID] = Tribute{Overlord: player.ID, Amount: info.DemandTribute}
+			termParts = append(termParts, fmt.Sprintf("%.0f/yr tribute", info.DemandTribute))
+		}
+		termStr := "submission"
+		if len(termParts) > 0 {
+			termStr = strings.Join(termParts, " and ")
+		}
+		prisonerNote := concludePeace(world, player, target)
+		world.Chronicle = append(world.Chronicle, fmt.Sprintf(
+			"Year %d: %s forced peace terms upon %s (%s; 4-yr truce).%s",
+			world.Year, player.ShortName, target.ShortName, termStr, prisonerNote,
+		))
+		return true, fmt.Sprintf("VICTOR'S PEACE IMPOSED! %s yielded %s (4-year truce); armies stand down.%s",
+			target.Name, termStr, prisonerNote)
 
 	default:
 		return false, "Unknown diplomatic action."

@@ -182,9 +182,10 @@ func checkWorldInvariants(t *testing.T, context string, w *game.WorldState) {
 }
 
 var (
-	badFmtRe  = regexp.MustCompile(`%!|NaN|\+Inf|-Inf|<nil>`)
-	negZeroRe = regexp.MustCompile(`\(-0(?:\.0+)?/yr\)|\(-0\.0\)|(?:^|[\s])\-0\.0(?:[\s,)]|$)`)
-	advisedRe = regexp.MustCompile(`advises \[(\d+)\]`)
+	badFmtRe    = regexp.MustCompile(`%!|NaN|\+Inf|-Inf|<nil>|ruler_present=|\b1 ships\b|\b1 warships\b|-0%`)
+	negZeroRe   = regexp.MustCompile(`\(-0(?:\.0+)?/yr\)|\(-0\.0\)|(?:^|[\s])\-0\.0(?:[\s,)]|$)`)
+	plusSpaceRe = regexp.MustCompile(`(?:Harvest:|Sea Food:|Estimated Net:)\s+\+\s+\d`)
+	advisedRe   = regexp.MustCompile(`advises \[(\d+)\]`)
 )
 
 func checkOutputQuality(t *testing.T, nationID, out string) {
@@ -195,6 +196,10 @@ func checkOutputQuality(t *testing.T, nationID, out string) {
 	for line := range strings.SplitSeq(out, "\n") {
 		if negZeroRe.MatchString(line) {
 			t.Errorf("[%s] ugly negative-zero display in output: %q", nationID, strings.TrimSpace(line))
+			break
+		}
+		if plusSpaceRe.MatchString(line) {
+			t.Errorf("[%s] space after '+' sign in output: %q", nationID, strings.TrimSpace(line))
 			break
 		}
 	}

@@ -359,6 +359,7 @@ func ResolveAITransit(
 func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt TransitPromptFn) []string {
 	var chronicleNotes []string
 	newlyDeclared := make(map[NationPair]bool)
+	newlyLaunched := make(map[NationPair]bool)
 
 	for nid, nation := range world.AliveNations() {
 		if nid == world.PlayerID {
@@ -490,6 +491,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 						if objective == "naval_raid" && world.Nations[targetID].IsCoastal {
 							terrain = "coastal"
 						}
+						cmdName := PickCampaignCommander(world, nation)
 						camp := &Campaign{
 							ID:              fmt.Sprintf("C%d", world.NextCampaignNum),
 							AttackerID:      nid,
@@ -499,15 +501,16 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 							FleetCommitted:  fleetCommit,
 							DistanceYears:   route.Distance,
 							Terrain:         terrain,
-							GeneralName:     nation.General.Name,
+							GeneralName:     cmdName,
 							SupplyLevel:     100.0,
 							SurpriseAttack:  true,
 						}
 						world.NextCampaignNum++
 						world.Campaigns = append(world.Campaigns, camp)
+						newlyLaunched[pair] = true
 						chronicleNotes = append(chronicleNotes, fmt.Sprintf(
 							"SURPRISE ATTACK! %s broke the peace without warning and struck %s with %s troops under %s (%s)!",
-							nation.Name, world.Nations[targetID].Name, FormatComma(commit), nation.General.Name, FormatObjective(objective),
+							nation.Name, world.Nations[targetID].Name, FormatComma(commit), cmdName, FormatObjective(objective),
 						))
 					} else {
 						chronicleNotes = append(chronicleNotes, fmt.Sprintf(
@@ -525,7 +528,59 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 			}
 		}
 
-		// 3. Launch campaigns against existing enemies if none active
+		// 3. Consider suing for peace with AI enemies BEFORE dispatching new campaigns (avoids same-turn dispatch+peace)
+		for _, enemyID := range world.EnemiesOf(nid) {
+			if enemyID == world.PlayerID {
+				continue
+			}
+			pair := MakePair(nid, enemyID)
+			if newlyDeclared[pair] || newlyLaunched[pair] {
+				continue
+			}
+			enemy := world.Nations[enemyID]
+			exhausted := nation.Stability < 42.0 || nation.GrainStores < 20.0 || nation.StandingTroops < 2500 || nation.Greer.CollapseStage >= 3
+			blockedDistant := false
+			if !IsDirectNeighbor(nid, enemyID) {
+				candRoutes := FindTransitRoutes(nid, enemyID, nation.Fleet >= 8)
+				hasOpen := false
+				for _, r := range candRoutes {
+					okRoute := true
+					for _, m := range r.TransitIDs {
+						if m == world.PlayerID {
+							okRoute = false
+							break
+						}
+						if allowed, _ := EvaluateTransitPermission(world, nid, enemyID, m); !allowed {
+							okRoute = false
+							break
+						}
+					}
+					if okRoute {
+						hasOpen = true
+						break
+					}
+				}
+				blockedDistant = !hasOpen
+			}
+			if (exhausted && rng.Float64() < 0.40) || (blockedDistant && rng.Float64() < 0.35) {
+				world.RemoveWar(nid, enemyID)
+				world.SetTruce(nid, enemyID, 4)
+				world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool {
+					return MakePair(c.AttackerID, c.DefenderID) == pair
+				})
+				world.ReturnAllPrisonersBetween(nid, enemyID)
+				reasonTxt := "Exhausted by strife"
+				if blockedDistant && !exhausted {
+					reasonTxt = "Unable to reach each other across neutral borders"
+				}
+				chronicleNotes = append(chronicleNotes, fmt.Sprintf(
+					"PEACE TREATY: %s, %s and %s agreed to lay down arms and return all prisoners (4-yr truce).",
+					reasonTxt, nation.ShortName, enemy.ShortName,
+				))
+			}
+		}
+
+		// 4. Launch campaigns against existing enemies if none active
 		for _, enemyID := range world.EnemiesOf(nid) {
 			if newlyDeclared[MakePair(nid, enemyID)] {
 				continue
@@ -593,6 +648,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 				if objective == "naval_raid" && world.Nations[effTargetID].IsCoastal {
 					terrain = "coastal"
 				}
+				cmdName := PickCampaignCommander(world, nation)
 				camp := &Campaign{
 					ID:              fmt.Sprintf("C%d", world.NextCampaignNum),
 					AttackerID:      nid,
@@ -602,68 +658,18 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 					FleetCommitted:  fleetCommit,
 					DistanceYears:   route.Distance,
 					Terrain:         terrain,
-					GeneralName:     nation.General.Name,
+					GeneralName:     cmdName,
 					SupplyLevel:     100.0,
 				}
 				world.NextCampaignNum++
 				world.Campaigns = append(world.Campaigns, camp)
+				newlyLaunched[MakePair(nid, effTargetID)] = true
 				if len(transitNotes) == 0 {
 					chronicleNotes = append(chronicleNotes, fmt.Sprintf(
 						"%s dispatched %s troops under %s to %s against %s.",
-						nation.ShortName, FormatComma(commit), nation.General.Name, FormatObjective(objective), world.Nations[effTargetID].ShortName,
+						nation.ShortName, FormatComma(commit), cmdName, FormatObjective(objective), world.Nations[effTargetID].ShortName,
 					))
 				}
-			}
-		}
-
-		// 4. Consider suing for peace with AI enemies if exhausted or blocked
-		for _, enemyID := range world.EnemiesOf(nid) {
-			if enemyID == world.PlayerID {
-				continue
-			}
-			if newlyDeclared[MakePair(nid, enemyID)] {
-				continue
-			}
-			enemy := world.Nations[enemyID]
-			exhausted := nation.Stability < 42.0 || nation.GrainStores < 20.0 || nation.StandingTroops < 2500 || nation.Greer.CollapseStage >= 3
-			blockedDistant := false
-			if !IsDirectNeighbor(nid, enemyID) {
-				candRoutes := FindTransitRoutes(nid, enemyID, nation.Fleet >= 8)
-				hasOpen := false
-				for _, r := range candRoutes {
-					okRoute := true
-					for _, m := range r.TransitIDs {
-						if m == world.PlayerID {
-							okRoute = false
-							break
-						}
-						if allowed, _ := EvaluateTransitPermission(world, nid, enemyID, m); !allowed {
-							okRoute = false
-							break
-						}
-					}
-					if okRoute {
-						hasOpen = true
-						break
-					}
-				}
-				blockedDistant = !hasOpen
-			}
-			if (exhausted && rng.Float64() < 0.40) || (blockedDistant && rng.Float64() < 0.35) {
-				world.RemoveWar(nid, enemyID)
-				world.SetTruce(nid, enemyID, 4)
-				world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool {
-					return MakePair(c.AttackerID, c.DefenderID) == MakePair(nid, enemyID)
-				})
-				world.ReturnAllPrisonersBetween(nid, enemyID)
-				reasonTxt := "Exhausted by strife"
-				if blockedDistant && !exhausted {
-					reasonTxt = "Unable to reach each other across neutral borders"
-				}
-				chronicleNotes = append(chronicleNotes, fmt.Sprintf(
-					"PEACE TREATY: %s, %s and %s agreed to lay down arms and return all prisoners (4-yr truce).",
-					reasonTxt, nation.ShortName, enemy.ShortName,
-				))
 			}
 		}
 	}
