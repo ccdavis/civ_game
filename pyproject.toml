@@ -1,0 +1,22 @@
+[project]
+name = "kalyria"
+version = "0.1.0"
+description = "Kalyria: An Ancient Civilization Strategy Simulation of Growth and Decline"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+kalyria = "kalyria.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatchling.build.targets.wheel]
+packages = ["src/kalyria"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
