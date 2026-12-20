@@ -45,16 +45,47 @@ def test_save_and_load_roundtrip(tmp_path: Path) -> None:
 
 
 def test_ascii_and_svg_maps(tmp_path: Path) -> None:
+    import xml.etree.ElementTree as ET
+    from kalyria.models import Campaign
+
     world = create_new_world("veldria", seed=7)
+    world.climate_phase = "Cool & Stormy"
+    world.wars.append(world.pair_key("orestia", "kratos"))
+    world.alliances.append(world.pair_key("veldria", "orestia"))
+    world.campaigns.append(
+        Campaign(
+            id="C1",
+            attacker_id="orestia",
+            defender_id="kratos",
+            objective="conquer_border",
+            troops_committed=4000,
+            fleet_committed=0,
+            distance_years=1,
+            terrain="pass",
+            general_name="Marcus Valerios",
+        )
+    )
+
     ascii_out = render_ascii_map(world)
     assert "KALYRIA" in ascii_out
     assert "[YOU] Veldria" in ascii_out
+    assert "Iron Pass" in ascii_out
+    assert "Halyx" in ascii_out
 
     svg_path = generate_svg_map(tmp_path / "map.svg", world)
     svg_text = svg_path.read_text(encoding="utf-8")
-    assert "<svg" in svg_text
-    assert "League of Thalassos" in svg_text
-    assert "Suffetate of Qart-Melqart" in svg_text
+    # Must parse as strictly valid XML (e.g. '&' in 'Cool & Stormy' properly escaped)
+    root = ET.fromstring(svg_text)
+    assert root.tag.endswith("svg")
+    for expected in (
+        "League of Thalassos",
+        "Suffetate of Qart-Melqart",
+        "Realm Border",
+        "Iron Pass",
+        "Halyx Delta",
+        "Cool &amp; Stormy",
+    ):
+        assert expected in svg_text
 
 
 def test_scripted_cli_session(tmp_path: Path, monkeypatch) -> None:
