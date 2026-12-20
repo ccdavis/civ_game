@@ -157,16 +157,44 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 	plagueChance := 0.012 + urbanShare*0.028 + tradeCnt*0.006 + atWarBonus - float64(nation.Tech.Philosophy)*0.009
 	if nation.PlagueCooldown == 0 && rng.Float64() < math.Max(0.005, plagueChance) {
 		medMitigation := 1.0 - float64(nation.Tech.Philosophy)*0.12
+		relSpec := Religions[nation.Religion.StateReligionID]
+		if relSpec.ScholarRelation == "unified" && nation.Religion.PriesthoodSatisfaction >= 60.0 {
+			// Unified temple-physicians (e.g. Sun-Scribes) aid plague care
+			medMitigation *= 0.88
+		}
 		loss := rng.Uniform(0.05, 0.12) * medMitigation
-		nation.UrbanFree *= 1.0 - loss*1.25
-		nation.Smallholders *= 1.0 - loss*0.75
-		nation.Slaves *= 1.0 - loss*1.15
-		nation.StandingTroops = max(0, int(float64(nation.StandingTroops)*(1.0-loss*0.7)))
-		nation.Stability = Clamp(nation.Stability-8.0*medMitigation, 0.0, 100.0)
+		lostUrban := nation.UrbanFree * (loss * 1.25)
+		lostSmall := nation.Smallholders * (loss * 0.75)
+		lostSlaves := nation.Slaves * (loss * 1.15)
+		nation.UrbanFree -= lostUrban
+		nation.Smallholders -= lostSmall
+		nation.Slaves -= lostSlaves
+		troopsLost := min(nation.StandingTroops, int(float64(nation.StandingTroops)*(loss*0.7)))
+		nation.StandingTroops = max(0, nation.StandingTroops-troopsLost)
+		nation.RemoveTroopsProportionally(troopsLost)
+		nation.ScaleCaptives("", 1.0-loss)
+		world.SyncCaptiveMaps()
+		nation.LastDeathsK = RoundTo(nation.LastDeathsK+lostUrban+lostSmall+lostSlaves+float64(troopsLost)/1000.0, 2)
+		stabLoss := 8.0 * medMitigation
+		relPlagueNote := ""
+		if relSpec.SeasonalBelief >= 0.50 && nation.Religion.PriesthoodInfluence >= 40.0 {
+			nation.Religion.TempleWealth += 18.0
+			nation.Religion.PriesthoodInfluence = Clamp(nation.Religion.PriesthoodInfluence+1.5, 5.0, 100.0)
+			if nation.Religion.RitesHeldThisYear {
+				stabLoss = math.Max(2.0, stabLoss-2.0)
+				relPlagueNote = fmt.Sprintf(" Temple purification rites of %s steadied the stricken populace.", relSpec.ShortName)
+			} else if nation.Religion.PriesthoodSatisfaction < 45.0 {
+				stabLoss += 2.0
+				relPlagueNote = fmt.Sprintf(" Disgruntled priests of %s blamed royal impiety for the pestilence!", nation.Religion.PriesthoodName)
+			} else {
+				relPlagueNote = fmt.Sprintf(" Frightened citizens brought healing offerings to %s.", nation.Religion.PriesthoodName)
+			}
+		}
+		nation.Stability = Clamp(nation.Stability-stabLoss, 0.0, 100.0)
 		nation.PlagueCooldown = 3
 		notes = append(notes, fmt.Sprintf(
-			"PLAGUE in %s! Pestilence swept crowded quarters, claiming ~%.1f%% of the populace and shaking civic morale.",
-			nation.Capital, loss*100,
+			"PLAGUE in %s! Pestilence swept crowded quarters, claiming ~%.1f%% of the populace and shaking civic morale.%s",
+			nation.Capital, loss*100, relPlagueNote,
 		))
 		return notes
 	}
@@ -189,7 +217,12 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 	if rng.Float64() < revoltChance {
 		troopLoss := min(nation.StandingTroops, max(0, int(nation.Slaves*28.0)))
 		nation.StandingTroops = max(0, nation.StandingTroops-troopLoss)
-		nation.Slaves *= 0.90
+		nation.RemoveTroopsProportionally(troopLoss)
+		lostSlaves := nation.Slaves * 0.10
+		nation.Slaves -= lostSlaves
+		nation.ScaleCaptives("slave", 0.90)
+		world.SyncCaptiveMaps()
+		nation.LastDeathsK = RoundTo(nation.LastDeathsK+lostSlaves+float64(troopLoss)/1000.0, 2)
 		nation.GrainStores = math.Max(0.0, nation.GrainStores-28.0)
 		capLoss := math.Min(3.5, math.Max(0.0, nation.Greer.Capital-12.0))
 		nation.Greer.Capital -= capLoss
@@ -217,9 +250,21 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 			nation.GrainStores = capNow
 			spilledNote = fmt.Sprintf(" Cracked granaries spilled %.0fk grain.", spilled)
 		}
+		relQuakeNote := ""
+		if relSpec := Religions[nation.Religion.StateReligionID]; relSpec.SeasonalBelief >= 0.50 && nation.Religion.PriesthoodInfluence >= 40.0 {
+			nation.Religion.TempleWealth += 14.0
+			if nation.Religion.RitesHeldThisYear {
+				relQuakeNote = fmt.Sprintf(" Devout citizens took heart from your Sacred Rites of %s.", relSpec.ShortName)
+			} else if nation.Religion.PriesthoodSatisfaction < 45.0 {
+				nation.Stability = Clamp(nation.Stability-2.0, 0.0, 100.0)
+				relQuakeNote = fmt.Sprintf(" Priests of %s declared the tremor an omen of royal impiety (-2 Stability).", nation.Religion.PriesthoodName)
+			} else {
+				relQuakeNote = fmt.Sprintf(" Shaken folk brought propitiation offerings to %s.", thePriesthood(nation.Religion.PriesthoodName))
+			}
+		}
 		notes = append(notes, fmt.Sprintf(
-			"EARTHQUAKE shook %s! City walls cracked and %.1f infrastructure collapsed into rubble.%s",
-			nation.ShortName, dmgCap, spilledNote,
+			"EARTHQUAKE shook %s! City walls cracked and %.1f infrastructure collapsed into rubble.%s%s",
+			nation.ShortName, dmgCap, spilledNote, relQuakeNote,
 		))
 		return notes
 	} else if disasterRoll < 0.090 {
@@ -237,9 +282,14 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 		nation.Greer.Capital -= floodLoss
 		nation.Greer.Waste += floodLoss
 		nation.Greer.SoilFertility = Clamp(nation.Greer.SoilFertility+8.5, 15.0, 120.0)
+		relFloodNote := ""
+		if relSpec := Religions[nation.Religion.StateReligionID]; relSpec.SeasonalBelief >= 0.55 && nation.Religion.PriesthoodInfluence >= 40.0 {
+			nation.Religion.PriesthoodSatisfaction = Clamp(nation.Religion.PriesthoodSatisfaction+2.5, 0.0, 100.0)
+			relFloodNote = fmt.Sprintf(" Priests hailed the fertile silt as a blessing of %s.", relSpec.ShortName)
+		}
 		notes = append(notes, fmt.Sprintf(
-			"GREAT FLOOD inundated %s's valleys—damaging dikes and stores, yet depositing rich silt (+8.5 soil fertility)!",
-			nation.ShortName,
+			"GREAT FLOOD inundated %s's valleys—damaging dikes and stores, yet depositing rich silt (+8.5 soil fertility)!%s",
+			nation.ShortName, relFloodNote,
 		))
 		return notes
 	}
@@ -263,6 +313,43 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 			"Artisans and scholars migrated to renowned %s (+%.1fk urban craftsmen).",
 			nation.Capital, migrants,
 		))
+	} else if windfallRoll < 0.110 {
+		// Rare organic religious revival or foreign missionary conversion (2-5% of populace)
+		if rng.Float64() < 0.55 {
+			// Domestic religious revival
+			shifted := nation.Religion.ConvertToward(nation.Religion.StateReligionID, rng.Uniform(0.02, 0.045))
+			nation.Religion.TempleWealth += 20.0
+			nation.Religion.PriesthoodInfluence = Clamp(nation.Religion.PriesthoodInfluence+2.5, 5.0, 100.0)
+			if shifted >= 0.01 {
+				notes = append(notes, fmt.Sprintf(
+					"RELIGIOUS REVIVAL! Charismatic preachers of %s won over %.1f%% of %s's populace and filled temple coffers.",
+					Religions[nation.Religion.StateReligionID].ShortName, shifted*100, nation.ShortName,
+				))
+			}
+		} else {
+			// Rare spread of a prestigious neighbor's faith into border towns / ports
+			var cands []string
+			for _, nb := range OrderedNeighbors(nation.ID) {
+				if other := world.Nations[nb]; other != nil && other.Alive &&
+					other.Religion.StateReligionID != nation.Religion.StateReligionID &&
+					other.Prestige >= 55.0 {
+					cands = append(cands, nb)
+				}
+			}
+			if len(cands) > 0 {
+				src := world.Nations[rng.Pick(cands)]
+				srcFaith := src.Religion.StateReligionID
+				shift := rng.Uniform(0.02, 0.045)
+				if Religions[nation.Religion.StateReligionID].Intolerant {
+					shift *= 0.65
+				}
+				nation.Religion.BlendForeignPopulation(srcFaith, nation.TotalPopulation()*shift, nation.TotalPopulation()*(1.0+shift))
+				notes = append(notes, fmt.Sprintf(
+					"FOREIGN FAITH SPREADS: Traveling mystics from %s drew ~%.1f%% of %s's townsfolk toward %s.",
+					src.ShortName, shift*100, nation.ShortName, Religions[srcFaith].ShortName,
+				))
+			}
+		}
 	}
 
 	return notes

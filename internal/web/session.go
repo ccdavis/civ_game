@@ -1,0 +1,1479 @@
+package web
+
+import (
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+
+	"kalyria/internal/game"
+)
+
+type promptReply struct {
+	BoolVal   bool
+	IntVal    int
+	StringVal string
+	Aborted   bool
+}
+
+type activeSim struct {
+	promptCh chan *PromptPayload
+	replyCh  chan promptReply
+	doneCh   chan game.YearSummary
+}
+
+// GameSession manages a single interactive Kalyria web game session safely across HTTP calls.
+type GameSession struct {
+	mu           sync.Mutex
+	SaveDir      string
+	MapDir       string
+	DefaultSeed  *int64
+	World        *game.WorldState
+	Phase        string // title, council, field_camp, prompt, summary, gameover
+	DeputyRanYr  int
+	DeputyReport []string
+	LastSummary  *SummaryDTO
+	Pending      *PromptPayload
+	Feedback     *Feedback
+	MapVersion   int
+
+	sim *activeSim
+}
+
+// NewGameSession initializes a web game session, optionally pre-loading a save file.
+func NewGameSession(saveDir, mapDir, loadPath string, seed *int64) (*GameSession, error) {
+	if saveDir == "" {
+		saveDir = "saves"
+	}
+	if mapDir == "" {
+		mapDir = "maps"
+	}
+	s := &GameSession{
+		SaveDir:     saveDir,
+		MapDir:      mapDir,
+		DefaultSeed: seed,
+		Phase:       "title",
+		MapVersion:  1,
+	}
+	if loadPath != "" {
+		w, err := game.LoadWorld(loadPath)
+		if err != nil {
+			return nil, err
+		}
+		s.attachWorld(w, fmt.Sprintf("Loaded chronicle from %s (Year %d).", filepath.Base(loadPath), w.Year))
+	}
+	return s, nil
+}
+
+func (s *GameSession) abortActiveSimLocked() {
+	if s.sim != nil {
+		sim := s.sim
+		s.sim = nil
+		// Because s.mu is held across waitForSimStepLocked, any active sim is guaranteed
+		// to be paused waiting on sim.replyCh. Drain until the goroutine exits cleanly.
+		sim.replyCh <- promptReply{Aborted: true}
+		for {
+			select {
+			case <-sim.promptCh:
+				sim.replyCh <- promptReply{Aborted: true}
+			case <-sim.doneCh:
+				s.Pending = nil
+				return
+			}
+		}
+	}
+	s.Pending = nil
+}
+
+func (s *GameSession) attachWorld(w *game.WorldState, msg string) {
+	s.abortActiveSimLocked()
+	w.Normalize()
+	s.World = w
+	s.LastSummary = nil
+	s.DeputyReport = nil
+	s.DeputyRanYr = 0
+	s.MapVersion++
+	if msg != "" {
+		s.Feedback = &Feedback{OK: true, Message: msg}
+	} else {
+		s.Feedback = nil
+	}
+	s.enterTurnPhaseLocked()
+}
+
+func (s *GameSession) enterTurnPhaseLocked() {
+	if s.World == nil {
+		s.Phase = "title"
+		return
+	}
+	if s.World.GameOver {
+		s.Phase = "gameover"
+		return
+	}
+	p := s.World.Nations[s.World.PlayerID]
+	if p.RulerLocation != "capital" {
+		if s.DeputyRanYr != s.World.Year {
+			rng := game.NewRNG(s.World.RNGSeed + int64(s.World.Year)*7919)
+			s.DeputyReport = game.RunDeputyCapitalTurn(p, s.World, rng)
+			s.DeputyRanYr = s.World.Year
+		}
+		s.Phase = "field_camp"
+	} else {
+		s.DeputyReport = nil
+		s.Phase = "council"
+	}
+}
+
+func (s *GameSession) setFeedbackLocked(ok bool, msg string) {
+	s.Feedback = &Feedback{OK: ok, Message: msg}
+}
+
+func (s *GameSession) listSaveFilesLocked() []string {
+	entries, err := os.ReadDir(s.SaveDir)
+	if err != nil {
+		return []string{}
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+			out = append(out, e.Name())
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// RenderMapSVG renders the live province-shaded SVG map for the current world (or baseline map on title).
+func (s *GameSession) RenderMapSVG() string {
+	s.mu.Lock()
+	w := s.World
+	s.mu.Unlock()
+	return game.RenderSVGMap(w)
+}
+
+// State builds the complete UIState payload for the frontend.
+func (s *GameSession) State(includeCatalogs bool) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buildStateLocked(includeCatalogs)
+}
+
+func (s *GameSession) buildStateLocked(includeCatalogs bool) UIState {
+	st := UIState{
+		Phase:         s.Phase,
+		DeputyReport:  slices.Clone(s.DeputyReport),
+		PendingPrompt: s.Pending,
+		LastSummary:   s.LastSummary,
+		Feedback:      s.Feedback,
+		SaveFiles:     s.listSaveFilesLocked(),
+	}
+	if includeCatalogs || s.World == nil {
+		cat := buildCatalogs()
+		cat.DefaultSeed = s.DefaultSeed
+		st.Catalogs = cat
+	}
+	if s.World == nil {
+		return st
+	}
+
+	w := s.World
+	p := w.Nations[w.PlayerID]
+	st.WorldMeta = &WorldMeta{
+		Year:          w.Year,
+		MaxYears:      w.MaxYears,
+		PlayerID:      w.PlayerID,
+		ClimatePhase:  w.ClimatePhase,
+		RulerLocation: p.RulerLocation,
+		GameOver:      w.GameOver,
+		EndlessMode:   w.EndlessMode,
+		MapVersion:    s.MapVersion,
+	}
+	st.Player = buildPlayerSnapshot(w, p)
+	st.Nations = buildNationReports(w, p)
+	st.Chronicle = slices.Clone(w.Chronicle)
+	return st
+}
+
+// StartNewGame creates a fresh Kalyria world with the chosen nation and doctrine.
+func (s *GameSession) StartNewGame(nationID, doctrineID string, seed *int64) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var gameSeed int64
+	if seed != nil && *seed != 0 {
+		gameSeed = *seed
+	} else if s.DefaultSeed != nil && *s.DefaultSeed != 0 {
+		gameSeed = *s.DefaultSeed
+	} else {
+		gameSeed = int64(100 + rand.N(999900))
+	}
+	w, err := game.CreateNewWorld(nationID, doctrineID, gameSeed, 50)
+	if err != nil {
+		s.setFeedbackLocked(false, err.Error())
+		return s.buildStateLocked(true)
+	}
+	msg := fmt.Sprintf("You now rule %s under the %s tradition! (Seed %d)",
+		w.Nations[nationID].Name, game.Doctrines[w.Nations[nationID].DoctrineID].Name, gameSeed)
+	s.attachWorld(w, msg)
+	return s.buildStateLocked(true)
+}
+
+// ReturnToTitle clears the active world view and returns to the title/setup menu.
+func (s *GameSession) ReturnToTitle() UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.abortActiveSimLocked()
+	s.World = nil
+	s.LastSummary = nil
+	s.DeputyReport = nil
+	s.Phase = "title"
+	s.Feedback = nil
+	s.MapVersion++
+	return s.buildStateLocked(true)
+}
+
+// LoadSave loads a JSON save file from SaveDir.
+func (s *GameSession) LoadSave(filename string) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	clean := filepath.Base(strings.TrimSpace(filename))
+	if clean == "" || clean == "." || clean == ".." {
+		s.setFeedbackLocked(false, "Please select a valid save file.")
+		return s.buildStateLocked(true)
+	}
+	if !strings.HasSuffix(clean, ".json") {
+		clean += ".json"
+	}
+	fullPath := filepath.Join(s.SaveDir, clean)
+	w, err := game.LoadWorld(fullPath)
+	if err != nil {
+		s.setFeedbackLocked(false, fmt.Sprintf("Failed to load '%s': %v", clean, err))
+		return s.buildStateLocked(true)
+	}
+	s.attachWorld(w, fmt.Sprintf("Loaded chronicle '%s' (Year %d — %s).", clean, w.Year, w.Nations[w.PlayerID].Name))
+	return s.buildStateLocked(true)
+}
+
+// SaveGame writes the current world state to SaveDir.
+func (s *GameSession) SaveGame(filename string) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.World == nil {
+		s.setFeedbackLocked(false, "No active chronicle to save.")
+		return s.buildStateLocked(false)
+	}
+	clean := filepath.Base(strings.TrimSpace(filename))
+	if clean == "" || clean == "." || clean == ".." {
+		clean = fmt.Sprintf("%s_yr%d.json", s.World.PlayerID, s.World.Year)
+	}
+	if !strings.HasSuffix(clean, ".json") {
+		clean += ".json"
+	}
+	if err := os.MkdirAll(s.SaveDir, 0o755); err != nil {
+		s.setFeedbackLocked(false, fmt.Sprintf("Failed to create save directory: %v", err))
+		return s.buildStateLocked(false)
+	}
+	path := filepath.Join(s.SaveDir, clean)
+	if _, err := game.SaveWorld(s.World, path); err != nil {
+		s.setFeedbackLocked(false, fmt.Sprintf("Save failed: %v", err))
+		return s.buildStateLocked(false)
+	}
+	s.setFeedbackLocked(true, fmt.Sprintf("Chronicle saved to %s.", clean))
+	return s.buildStateLocked(false)
+}
+
+// SetDomesticPolicy updates a domestic or captive policy setting.
+func (s *GameSession) SetDomesticPolicy(field, value string) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.inCouncilLocked() {
+		return s.buildStateLocked(false)
+	}
+	p := s.World.Nations[s.World.PlayerID]
+	switch field {
+	case "tax_level":
+		if slices.Contains([]string{"low", "moderate", "heavy", "punitive"}, value) {
+			p.Policy.TaxLevel = value
+			s.setFeedbackLocked(true, fmt.Sprintf("Tax Level set to %s.", value))
+		} else {
+			s.setFeedbackLocked(false, "Invalid tax level.")
+		}
+	case "land_policy":
+		if slices.Contains([]string{"favor_smallholders", "balanced", "favor_estates", "fallow_restoration"}, value) {
+			p.Policy.LandPolicy = value
+			s.setFeedbackLocked(true, fmt.Sprintf("Land & Agriculture Policy set to %s.", value))
+		} else {
+			s.setFeedbackLocked(false, "Invalid land policy.")
+		}
+	case "capital_stance":
+		if slices.Contains([]string{"expand", "maintain", "retrench"}, value) {
+			p.Policy.CapitalStance = value
+			s.setFeedbackLocked(true, fmt.Sprintf("Civic Infrastructure Stance set to %s.", value))
+		} else {
+			s.setFeedbackLocked(false, "Invalid capital stance.")
+		}
+	case "slavery_policy":
+		if slices.Contains([]string{"expand_slavery", "status_quo", "restrict_manumit"}, value) {
+			p.Policy.SlaveryPolicy = value
+			s.setFeedbackLocked(true, fmt.Sprintf("Slavery Policy set to %s.", value))
+		} else {
+			s.setFeedbackLocked(false, "Invalid slavery policy.")
+		}
+	case "coin_policy":
+		if slices.Contains([]string{"sound_coin", "mild_debase", "heavy_debase"}, value) {
+			p.Policy.CoinPolicy = value
+			s.setFeedbackLocked(true, fmt.Sprintf("Coinage Standard set to %s.", value))
+		} else {
+			s.setFeedbackLocked(false, "Invalid coinage standard.")
+		}
+	case "captive_policy":
+		if slices.Contains([]string{"enslave", "hold_prisoners"}, value) {
+			p.Policy.CaptivePolicy = value
+			s.setFeedbackLocked(true, fmt.Sprintf("Captive Disposition Policy set to %s.", value))
+		} else {
+			s.setFeedbackLocked(false, "Invalid captive policy.")
+		}
+	default:
+		s.setFeedbackLocked(false, "Unknown policy field.")
+	}
+	return s.buildStateLocked(false)
+}
+
+// BuyGrain purchases grain shipments on the market.
+func (s *GameSession) BuyGrain(amountK float64) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.inCouncilLocked() {
+		return s.buildStateLocked(false)
+	}
+	p := s.World.Nations[s.World.PlayerID]
+	ok, msg := game.BuyGrain(p, s.World, amountK)
+	s.setFeedbackLocked(ok, msg)
+	return s.buildStateLocked(false)
+}
+
+// DomesticAction runs one of the discrete domestic/captive actions.
+func (s *GameSession) DomesticAction(action string) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.inCouncilLocked() {
+		return s.buildStateLocked(false)
+	}
+	p := s.World.Nations[s.World.PlayerID]
+	var ok bool
+	var msg string
+	switch action {
+	case "ag_invest":
+		ok, msg = game.InvestInAgriculture(p, s.World)
+	case "festival":
+		ok, msg = game.HoldCivicFestival(p, s.World)
+	case "enslave_prisoners":
+		ok, msg = game.EnslavePrisonersAction(s.World, p.ID)
+	case "free_prisoners":
+		ok, msg = game.FreeEligiblePrisonersAction(s.World, p.ID)
+	case "manumit_slaves":
+		ok, msg = game.ManumitForeignSlavesAction(s.World, p.ID)
+	default:
+		ok, msg = false, "Unknown domestic action."
+	}
+	s.setFeedbackLocked(ok, msg)
+	return s.buildStateLocked(false)
+}
+
+// SetTech updates research focus and/or patronage level.
+func (s *GameSession) SetTech(focus, patronage string) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.inCouncilLocked() {
+		return s.buildStateLocked(false)
+	}
+	p := s.World.Nations[s.World.PlayerID]
+	var msgs []string
+	if focus != "" {
+		if slices.Contains([]string{"agronomy", "mechanics", "civic", "philosophy", "none"}, focus) {
+			p.Tech.Focus = focus
+			msgs = append(msgs, fmt.Sprintf("Research focus set to %s.", focus))
+		} else {
+			s.setFeedbackLocked(false, "Invalid research focus.")
+			return s.buildStateLocked(false)
+		}
+	}
+	if patronage != "" {
+		if slices.Contains([]string{"none", "modest", "generous"}, patronage) {
+			p.Policy.TechPatronage = patronage
+			msgs = append(msgs, fmt.Sprintf("Tech patronage set to %s.", patronage))
+		} else {
+			s.setFeedbackLocked(false, "Invalid patronage level.")
+			return s.buildStateLocked(false)
+		}
+	}
+	if len(msgs) > 0 {
+		s.setFeedbackLocked(true, strings.Join(msgs, " "))
+	}
+	return s.buildStateLocked(false)
+}
+
+// MilitaryAction runs recruitment, disbanding, shipbuilding, drill, fortify, service term, militia, reform, appointments, or recall.
+func (s *GameSession) MilitaryAction(action string, amount int, strVal string) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.inCouncilLocked() {
+		return s.buildStateLocked(false)
+	}
+	w := s.World
+	p := w.Nations[w.PlayerID]
+	var ok bool
+	var msg string
+	switch action {
+	case "recruit":
+		ok, msg = game.RecruitTroops(p, amount)
+	case "disband":
+		ok, msg = game.DisbandTroops(p, w, amount)
+	case "build_ships":
+		ok, msg = game.BuildWarships(p, amount)
+	case "drill":
+		ok, msg = game.DrillArmy(p, w)
+	case "fortify":
+		ok, msg = game.StrengthenFortifications(p, w)
+	case "service_term":
+		ok, msg = game.SetServiceTerm(p, w, strVal)
+	case "raise_militia":
+		obj := strVal
+		if obj == "" {
+			obj = findMilitiaThreatObjective(w, p.ID)
+		}
+		if obj == "" {
+			ok, msg = false, "No incoming province conquest or capital siege requires home militia."
+		} else {
+			ok, msg = game.RaiseMilitia(p, w, obj, amount)
+		}
+	case "reform":
+		ok, msg = game.StartMilitaryReform(p, strVal)
+	case "appoint_deputy":
+		ok, msg = game.AppointNewDeputy(p, amount)
+	case "appoint_general":
+		ok, msg = game.AppointNewGeneral(p, amount)
+	case "recall_campaign":
+		var target *game.Campaign
+		for _, cp := range w.Campaigns {
+			if cp.ID == strVal && cp.AttackerID == p.ID {
+				target = cp
+				break
+			}
+		}
+		if target == nil {
+			ok, msg = false, "Campaign not found."
+		} else {
+			w.Campaigns = slices.DeleteFunc(w.Campaigns, func(x *game.Campaign) bool { return x == target })
+			if p.RulerLocation == target.ID {
+				p.RulerLocation = "capital"
+			}
+			s.MapVersion++
+			ok, msg = true, fmt.Sprintf("Campaign %s recalled home.", target.ID)
+		}
+	default:
+		ok, msg = false, "Unknown military action."
+	}
+	s.setFeedbackLocked(ok, msg)
+	return s.buildStateLocked(false)
+}
+
+// LaunchCampaign dispatches a player offensive campaign.
+func (s *GameSession) LaunchCampaign(targetID, objective string, troops, fleet int, rulerLeads bool, transitID string, forceTransit bool) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.inCouncilLocked() {
+		return s.buildStateLocked(false)
+	}
+	ok, msg := game.LaunchPlayerCampaign(s.World, targetID, objective, troops, fleet, rulerLeads, transitID, forceTransit)
+	if ok {
+		s.MapVersion++
+	}
+	s.setFeedbackLocked(ok, msg)
+	return s.buildStateLocked(false)
+}
+
+// DiplomacyAction runs standard diplomacy actions (gift, trade, alliance, declare_war, peace, peace_indemnity, peace_demand).
+func (s *GameSession) DiplomacyAction(targetID, action string) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.inCouncilLocked() {
+		return s.buildStateLocked(false)
+	}
+	w := s.World
+	p := w.Nations[w.PlayerID]
+	rng := game.NewRNG(w.RNGSeed + int64(w.Year)*31 + int64(p.Treasury) + int64(len(w.TurnActionsUsed)*13))
+	ok, msg := game.DiplomacyAction(w, targetID, action, rng)
+	if ok {
+		s.MapVersion++
+	}
+	s.setFeedbackLocked(ok, msg)
+	return s.buildStateLocked(false)
+}
+
+// CovertAction executes a covert operation against targetID.
+func (s *GameSession) CovertAction(targetID, opID, thirdPartyID string) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.inCouncilLocked() {
+		return s.buildStateLocked(false)
+	}
+	w := s.World
+	p := w.Nations[w.PlayerID]
+	rng := game.NewRNG(w.RNGSeed + int64(w.Year)*43 + int64(p.Treasury) + int64(len(w.TurnActionsUsed)*19))
+	ok, msg := game.RunCovertOperation(w, targetID, opID, rng, thirdPartyID)
+	s.setFeedbackLocked(ok, msg)
+	return s.buildStateLocked(false)
+}
+
+// PrisonerExchange executes a prisoner/priest exchange or ransom proposal.
+func (s *GameSession) PrisonerExchange(targetID, modeID string) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.inCouncilLocked() {
+		return s.buildStateLocked(false)
+	}
+	w := s.World
+	p := w.Nations[w.PlayerID]
+	rng := game.NewRNG(w.RNGSeed + int64(w.Year)*59 + int64(p.Treasury) + int64(len(w.TurnActionsUsed)*23))
+	ok, msg := game.PrisonerExchangeAction(w, targetID, modeID, rng)
+	s.setFeedbackLocked(ok, msg)
+	return s.buildStateLocked(false)
+}
+
+// ReligionAction executes priesthood, temple, rites, missionary, or state-religion actions.
+func (s *GameSession) ReligionAction(action, strVal string, accept bool) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.inCouncilLocked() {
+		return s.buildStateLocked(false)
+	}
+	w := s.World
+	p := w.Nations[w.PlayerID]
+	rng := game.NewRNG(w.RNGSeed + int64(w.Year)*53 + int64(p.Religion.TempleWealth) + int64(len(w.TurnActionsUsed)*17))
+	var ok bool
+	var msg string
+	switch action {
+	case "policy":
+		ok, msg = game.SetReligiousPolicyAction(p, strVal)
+	case "answer_request":
+		ok, msg = game.AnswerReligiousRequestAction(p, w, accept)
+	case "donate":
+		ok, msg = game.DonateToTemplesAction(p, w)
+	case "project":
+		ok, msg = game.SponsorTempleProjectAction(p, w)
+	case "rites":
+		ok, msg = game.HoldSacredRitesAction(p, w)
+	case "missionary":
+		ok, msg = game.MissionaryEffortAction(p, w, rng)
+	case "adopt":
+		ok, msg = game.AdoptStateReligionAction(p, w, strVal)
+	default:
+		ok, msg = false, "Unknown religion action."
+	}
+	s.setFeedbackLocked(ok, msg)
+	return s.buildStateLocked(false)
+}
+
+// FieldCampChoice applies the ruler's field-camp order and then advances the year.
+func (s *GameSession) FieldCampChoice(choice string) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.World == nil || s.Phase != "field_camp" {
+		return s.buildStateLocked(false)
+	}
+	w := s.World
+	p := w.Nations[w.PlayerID]
+	var camp *game.Campaign
+	for _, cp := range w.Campaigns {
+		if cp.ID == p.RulerLocation {
+			camp = cp
+			break
+		}
+	}
+	switch choice {
+	case "ride_home":
+		if camp != nil {
+			camp.RulerPresent = false
+			if camp.DistanceYears <= 1 {
+				p.RulerLocation = "capital"
+			} else {
+				p.RulerLocation = "returning"
+			}
+			s.setFeedbackLocked(true, fmt.Sprintf("You hand field command to %s and ride for %s.", camp.GeneralName, p.Capital))
+		}
+	case "recall":
+		if camp != nil {
+			w.Campaigns = slices.DeleteFunc(w.Campaigns, func(x *game.Campaign) bool { return x == camp })
+			if camp.DistanceYears <= 1 {
+				p.RulerLocation = "capital"
+			} else {
+				p.RulerLocation = "returning"
+			}
+			s.setFeedbackLocked(true, "Bugles sound the recall! The host turns homeward.")
+		}
+	case "stay", "continue_return":
+		// Proceed into year simulation
+	default:
+		s.setFeedbackLocked(false, "Unknown field camp order.")
+		return s.buildStateLocked(false)
+	}
+	return s.endYearLocked()
+}
+
+// EndYear starts SimulateYear in a background goroutine and waits for either the first interactive prompt or YearSummary.
+func (s *GameSession) EndYear() UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.endYearLocked()
+}
+
+func (s *GameSession) endYearLocked() UIState {
+	if s.World == nil || (s.Phase != "council" && s.Phase != "field_camp") {
+		return s.buildStateLocked(false)
+	}
+
+	w := s.World
+	p := w.Nations[w.PlayerID]
+	deputyAlreadyRan := s.DeputyRanYr == w.Year || p.RulerLocation == "capital"
+	deputyLinesCopy := slices.Clone(s.DeputyReport)
+
+	sim := &activeSim{
+		promptCh: make(chan *PromptPayload, 1),
+		replyCh:  make(chan promptReply, 1),
+		doneCh:   make(chan game.YearSummary, 1),
+	}
+	s.sim = sim
+	s.Feedback = nil
+
+	// Track per-battle announcements and pre-battle briefings to attach to upcoming prompts.
+	var battleAlerts []string
+	var battleBrief []string
+
+	askPrompt := func(payload *PromptPayload) promptReply {
+		if len(battleAlerts) > 0 {
+			payload.Alerts = slices.Clone(battleAlerts)
+		}
+		if len(battleBrief) > 0 {
+			payload.Briefing = slices.Clone(battleBrief)
+		}
+		sim.promptCh <- payload
+		return <-sim.replyCh
+	}
+
+	opts := game.SimulateOptions{
+		DeputyAlreadyRan: deputyAlreadyRan,
+		TransitPrompt: func(attackerID, targetID string, troops int, canGoAround bool) bool {
+			atk := w.Nations[attackerID]
+			tgt := w.Nations[targetID]
+			relAtk := w.Relations[p.ID][attackerID]
+			relTgt := w.Relations[p.ID][targetID]
+			var tags []string
+			if w.IsAllied(p.ID, targetID) {
+				tags = append(tags, "YOUR ALLY")
+			}
+			if w.HasTradePact(p.ID, targetID) {
+				tags = append(tags, "TRADE PARTNER")
+			}
+			if w.AtWar(p.ID, targetID) {
+				tags = append(tags, "YOUR ENEMY")
+			}
+			tagStr := ""
+			if len(tags) > 0 {
+				tagStr = " [" + strings.Join(tags, ", ") + "]"
+			}
+			consequence := fmt.Sprintf("Denying cools ties with %s (-10); with no other open route, they may back down—or force passage and spark war!", atk.ShortName)
+			if canGoAround {
+				consequence = fmt.Sprintf("Denying cools ties with %s (-10); they have an alternate route and will likely go around.", atk.ShortName)
+			}
+			desc := fmt.Sprintf(
+				"%s (%s troops, Warlike %d/10, Rel %+d) requests permission to march through %s to invade %s (Rel %+d)%s. Granting passage warms ties with %s (+8) but angers %s (-12). %s",
+				atk.Name, game.FormatComma(troops), atk.Warlikeness, relAtk, p.ShortName, tgt.Name, relTgt, tagStr,
+				atk.ShortName, tgt.ShortName, consequence,
+			)
+			rep := askPrompt(&PromptPayload{
+				Kind:         "transit",
+				Title:        "Foreign Military Passage Request",
+				Description:  desc,
+				AttackerName: atk.ShortName,
+				TargetName:   tgt.ShortName,
+				Troops:       troops,
+				CanGoAround:  canGoAround,
+			})
+			if rep.Aborted {
+				return false
+			}
+			return rep.BoolVal
+		},
+		BattleAnnounce: func(ev game.BattleEvent, camp *game.Campaign) {
+			battleAlerts = nil
+			battleBrief = nil
+			atk := w.Nations[ev.AttackerID]
+			dfn := w.Nations[ev.DefenderID]
+			if ev.IsMeetingEngagement {
+				battleAlerts = append(battleAlerts, fmt.Sprintf(
+					"FIELD INTERCEPTION — MEETING ENGAGEMENT! Advancing armies of %s (%s troops) and %s (%s troops) crossed paths on the %s route!",
+					atk.Name, game.FormatComma(ev.AttackerTroops), dfn.Name, game.FormatComma(ev.DefenderTroops), ev.Terrain,
+				))
+			} else if ev.IsSurpriseAttack {
+				battleAlerts = append(battleAlerts, fmt.Sprintf(
+					"SURPRISE ATTACK! Without warning, %s broke the peace and struck your realm with %s troops (%s)!",
+					atk.Name, game.FormatComma(ev.AttackerTroops), game.FormatObjective(camp.Objective),
+				))
+			} else {
+				battleAlerts = append(battleAlerts, fmt.Sprintf(
+					"ENEMY INVASION REPORT: %s has marched %s troops against your realm (%s on %s terrain).",
+					atk.Name, game.FormatComma(ev.AttackerTroops), game.FormatObjective(camp.Objective), ev.Terrain,
+				))
+			}
+		},
+		PreBattleBrief: func(modifiersSummary, navalReport string) {
+			battleBrief = nil
+			if modifiersSummary != "" {
+				battleBrief = append(battleBrief, modifiersSummary)
+			}
+			if navalReport != "" {
+				battleBrief = append(battleBrief, navalReport)
+			}
+		},
+		MilitiaPrompt: func(ev game.BattleEvent, camp *game.Campaign, cap game.MilitiaCapability) int {
+			atk := w.Nations[ev.AttackerID]
+			desc := fmt.Sprintf(
+				"%s (%s troops) is attempting to %s (your regular home garrison: %s troops). Emergency militia serve for 1 year only, fight with high morale but lower skill/irregular tactics, and losses come directly from your free civilian population.",
+				atk.Name, game.FormatComma(ev.AttackerTroops), game.FormatObjective(camp.Objective), game.FormatComma(ev.DefenderTroops),
+			)
+			rep := askPrompt(&PromptPayload{
+				Kind:            "militia",
+				Title:           "Emergency Home-Defense Militia Call-Up",
+				Description:     desc,
+				AttackerName:    atk.ShortName,
+				Troops:          ev.AttackerTroops,
+				MilitiaMax:      cap.MaxTroops,
+				MilitiaSummary:  cap.Summary,
+				RegularGarrison: ev.DefenderTroops,
+				ObjectiveLabel:  game.FormatObjective(camp.Objective),
+			})
+			if rep.Aborted || rep.IntVal < 200 {
+				return 0
+			}
+			return min(rep.IntVal, cap.MaxTroops)
+		},
+		VisitPrompt: func(ev game.BattleEvent, camp *game.Campaign) bool {
+			title := "Urgent Military Dispatch — Complicated Confrontation"
+			if ev.IsSurpriseAttack {
+				title = "Surprise Attack — Complicated Confrontation"
+			}
+			warn := ""
+			if camp.DistanceYears >= 2 && ev.PlayerSide == "attacker" {
+				warn = fmt.Sprintf("This front is distant (%d yrs). Visiting means %s %s will govern %s next spring while you travel home.",
+					camp.DistanceYears, p.Deputy.Title, p.Deputy.Name, p.Capital)
+			}
+			desc := fmt.Sprintf("%s You are currently in %s. Riding out means Gen. %s directs Round 1 while you take personal command from Round 2 onward.",
+				ev.Description, p.Capital, p.General.Name)
+			rep := askPrompt(&PromptPayload{
+				Kind:           "visit",
+				Title:          title,
+				Description:    desc,
+				IsSurprise:     ev.IsSurpriseAttack,
+				DistantWarning: warn,
+			})
+			if rep.Aborted {
+				return false
+			}
+			return rep.BoolVal
+		},
+		TacticChooser: func(me, enemy game.BattleSideState, terrain string, roundNum int, prevReports []game.BattleRoundReport) string {
+			tacKeys := game.AllowedTacticsForSide(me)
+			recTac, adviceText := game.AdviseBattleTactic(me, enemy, terrain, roundNum, prevReports)
+			tactics := make([]TacticOptionDTO, 0, len(tacKeys))
+			for _, k := range tacKeys {
+				meta := game.Tactics[k]
+				tactics = append(tactics, TacticOptionDTO{
+					ID:      k,
+					Name:    meta.Name,
+					Desc:    meta.Desc,
+					Hint:    meta.Hint,
+					Advised: k == recTac,
+				})
+			}
+			meCopy := me
+			enemyCopy := enemy
+			adviceHdr := fmt.Sprintf("Gen. %s (%s, Skill %d/10) advises %s:",
+				me.CommanderName, me.CommanderTrait, me.CommanderSkill, game.Tactics[recTac].Name)
+			rep := askPrompt(&PromptPayload{
+				Kind:           "tactic",
+				Title:          fmt.Sprintf("Battle Command — Round %d (%s)", roundNum, strings.ToUpper(terrain)),
+				RoundNum:       roundNum,
+				Terrain:        terrain,
+				Me:             &meCopy,
+				Enemy:          &enemyCopy,
+				IsMilitiaForce: me.IsMilitiaForce(),
+				PrevReports:    slices.Clone(prevReports),
+				AdviceHeader:   adviceHdr,
+				AdviceText:     adviceText,
+				AdvisedTactic:  recTac,
+				Tactics:        tactics,
+			})
+			if rep.Aborted || !slices.Contains(tacKeys, rep.StringVal) {
+				return recTac
+			}
+			return rep.StringVal
+		},
+		PostVisitStay: func(camp *game.Campaign) bool {
+			dfn := w.Nations[camp.DefenderID]
+			rep := askPrompt(&PromptPayload{
+				Kind:        "post_visit",
+				Title:       "Campaign Command Decision",
+				Description: fmt.Sprintf("The battle against %s has concluded. Will you remain in the field with the army into next season (leaving %s %s to govern %s), or begin your journey home?", dfn.ShortName, p.Deputy.Title, p.Deputy.Name, p.Capital),
+			})
+			if rep.Aborted {
+				return false
+			}
+			return rep.BoolVal
+		},
+	}
+
+	go func() {
+		summary := game.SimulateYear(w, opts)
+		if len(deputyLinesCopy) > 0 && len(summary.DeputyReport) == 0 {
+			summary.DeputyReport = deputyLinesCopy
+		}
+		sim.doneCh <- summary
+	}()
+
+	return s.waitForSimStepLocked(sim)
+}
+
+// RespondPrompt sends the user's answer to the currently pending interactive prompt and waits for the next step.
+func (s *GameSession) RespondPrompt(boolVal bool, intVal int, strVal string) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sim := s.sim
+	if sim == nil || s.Phase != "prompt" {
+		return s.buildStateLocked(false)
+	}
+	s.Pending = nil
+	sim.replyCh <- promptReply{
+		BoolVal:   boolVal,
+		IntVal:    intVal,
+		StringVal: strVal,
+	}
+	return s.waitForSimStepLocked(sim)
+}
+
+// waitForSimStepLocked holds s.mu while SimulateYear advances to the next interactive prompt
+// or year summary, guaranteeing no concurrent HTTP request can race with world mutation.
+func (s *GameSession) waitForSimStepLocked(sim *activeSim) UIState {
+	select {
+	case prompt := <-sim.promptCh:
+		s.Pending = prompt
+		s.Phase = "prompt"
+		return s.buildStateLocked(false)
+	case summary := <-sim.doneCh:
+		s.sim = nil
+		s.Pending = nil
+		s.MapVersion++
+		s.LastSummary = &SummaryDTO{
+			Year:                summary.Year,
+			ClimateAnnouncement: summary.ClimateAnnouncement,
+			DeputyReport:        summary.DeputyReport,
+			BattleResults:       summary.BattleResults,
+			BattleNotes:         summary.BattleNotes,
+			PlayerNotes:         summary.PlayerNotes,
+			WorldNews:           summary.WorldNews,
+		}
+		s.Phase = "summary"
+		return s.buildStateLocked(false)
+	}
+}
+
+// ContinueAfterSummary dismisses the Year Consequences Chronicle and enters the next year (or game over).
+func (s *GameSession) ContinueAfterSummary() UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.World == nil {
+		s.Phase = "title"
+		return s.buildStateLocked(true)
+	}
+	s.LastSummary = nil
+	s.Feedback = nil
+	s.enterTurnPhaseLocked()
+	return s.buildStateLocked(false)
+}
+
+// EnableEndlessMode lets a surviving realm continue past Year 50.
+func (s *GameSession) EnableEndlessMode() UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.World == nil {
+		return s.buildStateLocked(true)
+	}
+	p := s.World.Nations[s.World.PlayerID]
+	if !p.Alive {
+		s.setFeedbackLocked(false, "A collapsed realm cannot continue in Endless Mode.")
+		return s.buildStateLocked(false)
+	}
+	s.World.EndlessMode = true
+	s.World.GameOver = false
+	s.setFeedbackLocked(true, "Endless Mode enabled — your chronicle continues!")
+	s.enterTurnPhaseLocked()
+	return s.buildStateLocked(false)
+}
+
+func (s *GameSession) inCouncilLocked() bool {
+	if s.World == nil || s.Phase != "council" {
+		s.setFeedbackLocked(false, "That action is only available during the Capital Council phase.")
+		return false
+	}
+	return true
+}
+
+// ---------------------------------------------------------------------------
+// State & Report Builders
+// ---------------------------------------------------------------------------
+
+var collapseStageNames = []string{
+	"Prosperous / Stable",
+	"Overextended",
+	"Maintenance Crisis",
+	"Imperial Decline I",
+	"Imperial Decline II",
+	"Deep Contraction",
+}
+
+func stageLabel(stage int) string {
+	return collapseStageNames[min(max(stage, 0), len(collapseStageNames)-1)]
+}
+
+func findMilitiaThreatObjective(w *game.WorldState, nationID string) string {
+	obj := ""
+	for _, cp := range w.Campaigns {
+		if cp.DefenderID == nationID {
+			if cp.Objective == "besiege_capital" {
+				return "besiege_capital"
+			}
+			if cp.Objective == "conquer_border" && obj == "" {
+				obj = "conquer_border"
+			}
+		}
+	}
+	return obj
+}
+
+func campaignToDTO(w *game.WorldState, cp *game.Campaign) CampaignDTO {
+	return CampaignDTO{
+		ID:              cp.ID,
+		AttackerID:      cp.AttackerID,
+		AttackerName:    w.Nations[cp.AttackerID].ShortName,
+		DefenderID:      cp.DefenderID,
+		DefenderName:    w.Nations[cp.DefenderID].ShortName,
+		Objective:       cp.Objective,
+		ObjectiveLabel:  game.FormatObjective(cp.Objective),
+		TroopsCommitted: cp.TroopsCommitted,
+		FleetCommitted:  cp.FleetCommitted,
+		Progress:        cp.Progress,
+		DistanceYears:   cp.DistanceYears,
+		Terrain:         cp.Terrain,
+		RulerPresent:    cp.RulerPresent,
+		GeneralName:     cp.GeneralName,
+	}
+}
+
+func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
+	gb := game.EstimateGrainBalance(p, w, 1.0, -1.0)
+	greerBD := game.EstimateGreerBreakdown(p, w, 1.0, -1.0)
+	doc := game.Doctrines[p.DoctrineID]
+	heldMil, heldCiv := p.HeldPrisonerCounts()
+	eligMil, eligCiv := p.EligiblePrisonerCounts()
+	pCoin, pGrain := p.PrisonerUpkeep()
+	forSlaves, restiveSlaves, eligSlaves := p.ForeignSlaveCounts()
+	recCoin, recGrain := p.QuoteRecruitCost(1000, p.ServiceTerm)
+
+	partners := w.TradePartnersOf(p.ID)
+	basePrice := 1.6
+	if len(partners) >= 2 {
+		basePrice = 1.4
+	}
+	grainPrice := game.RoundTo(basePrice/math.Max(0.55, p.CoinPurity), 2)
+
+	var deployed, deployedFleet int
+	var myCamps, incoming []CampaignDTO
+	var rulerCamp *CampaignDTO
+	for _, cp := range w.Campaigns {
+		dto := campaignToDTO(w, cp)
+		if cp.AttackerID == p.ID {
+			deployed += cp.TroopsCommitted
+			deployedFleet += cp.FleetCommitted
+			myCamps = append(myCamps, dto)
+			if cp.ID == p.RulerLocation {
+				copyDTO := dto
+				rulerCamp = &copyDTO
+			}
+		}
+		if cp.DefenderID == p.ID {
+			incoming = append(incoming, dto)
+		}
+	}
+
+	locLabel := fmt.Sprintf("In Capital (%s)", p.Capital)
+	if p.RulerLocation == "returning" {
+		locLabel = "Returning to Capital (Deputy Governing)"
+	} else if p.RulerLocation != "capital" {
+		locLabel = fmt.Sprintf("On Campaign [%s] (Deputy Governing %s)", p.RulerLocation, p.Capital)
+	}
+
+	reformID, reformName := "", ""
+	if p.ReformTargetID != nil {
+		reformID = *p.ReformTargetID
+		reformName = game.Doctrines[reformID].Name
+	}
+
+	relSpec := game.Religions[p.Religion.StateReligionID]
+	relMult, relNote := game.ReligiousTechModifier(p, p.Tech.Focus)
+	faithShares := make([]FaithShareDTO, 0, len(p.Religion.FaithShares))
+	for _, rid := range p.Religion.OrderedFaithIDs() {
+		sh := p.Religion.FaithShares[rid]
+		if sh < 0.005 {
+			continue
+		}
+		rs := game.Religions[rid]
+		faithShares = append(faithShares, FaithShareDTO{
+			ReligionID: rid,
+			Name:       rs.Name,
+			ShortName:  rs.ShortName,
+			SharePct:   game.RoundTo(sh*100.0, 1),
+			IsState:    rid == p.Religion.StateReligionID,
+			Adoptable:  rid != p.Religion.StateReligionID && sh >= 0.30,
+		})
+	}
+
+	var priestHolders []CaptivePriestHolderDTO
+	for _, nid := range w.OrderedNationIDs() {
+		if cnt := w.GetCapturedPriests(nid, p.ID); cnt > 0 {
+			priestHolders = append(priestHolders, CaptivePriestHolderDTO{
+				NationID:   nid,
+				NationName: w.Nations[nid].ShortName,
+				Count:      cnt,
+			})
+		}
+	}
+
+	slaveDrag := game.Clamp((p.SlaveRatio()-0.15)*95.0, 0.0, 52.0)
+
+	return &PlayerSnapshot{
+		ID:                     p.ID,
+		Name:                   p.Name,
+		ShortName:              p.ShortName,
+		Capital:                p.Capital,
+		CurrencyName:           p.CurrencyName,
+		RegionDesc:             p.RegionDesc,
+		SocietyDesc:            p.SocietyDesc,
+		Color:                  game.GetNationMapColor(p.ID),
+		Alive:                  p.Alive,
+		IsCoastal:              p.IsCoastal,
+		Provinces:              p.Provinces,
+		ProvinceNames:          w.ProvincesControlledBy(p.ID),
+		LastWeather:            p.LastWeather,
+		RulerLocation:          p.RulerLocation,
+		RulerLocationLabel:     locLabel,
+		RulerCampaign:          rulerCamp,
+		Treasury:               game.RoundTo(p.Treasury, 1),
+		LastCoinNet:            game.RoundTo(p.LastCoinNet, 1),
+		CoinPurity:             game.RoundTo(p.CoinPurity*100.0, 1),
+		GrainPriceK:            grainPrice,
+		GrainStores:            game.RoundTo(p.GrainStores, 1),
+		GranaryCapacity:        game.RoundTo(p.GranaryCapacity(), 1),
+		LastGrainNet:           game.RoundTo(p.LastGrainNet, 1),
+		GrainHarvest:           game.RoundTo(gb.Harvest, 1),
+		GrainTradeSea:          game.RoundTo(gb.TradeInflow, 1),
+		GrainTradePacts:        game.RoundTo(gb.TradePactsGrain, 1),
+		GrainFisheries:         game.RoundTo(gb.Fisheries, 1),
+		GrainPopNeed:           game.RoundTo(gb.PopNeed, 1),
+		GrainArmyNeed:          game.RoundTo(gb.ArmyNeed, 1),
+		GrainPrisNeed:          game.RoundTo(gb.PrisonerNeed, 1),
+		GrainTotalNeed:         game.RoundTo(gb.TotalNeed, 1),
+		GrainEstNet:            game.RoundTo(gb.Net, 1),
+		WarDisruptPct:          game.RoundTo(gb.WarDisruptionPct, 0),
+		SoilFertility:          game.RoundTo(p.Greer.SoilFertility, 1),
+		Forests:                game.RoundTo(p.Greer.Forests, 1),
+		MineReserves:           game.RoundTo(p.Greer.MineReserves, 1),
+		VirginLand:             game.RoundTo(p.Greer.VirginLand, 1),
+		CapitalLevel:           game.RoundTo(p.Greer.Capital, 1),
+		Waste:                  game.RoundTo(p.Greer.Waste, 1),
+		LastProduction:         game.RoundTo(p.Greer.LastProduction, 1),
+		LastMaintenance:        game.RoundTo(p.Greer.LastMaintenance, 1),
+		LastSurplus:            game.RoundTo(p.Greer.LastSurplus, 1),
+		EstProduction:          game.RoundTo(greerBD.Production, 1),
+		EstMaintenance:         game.RoundTo(greerBD.Maintenance, 1),
+		EstSurplus:             game.RoundTo(greerBD.Surplus, 1),
+		OutAgrarian:            game.RoundTo(greerBD.OutAgrarian, 1),
+		OutCraft:               game.RoundTo(greerBD.OutCraft, 1),
+		OutCapital:             game.RoundTo(greerBD.OutCapital, 1),
+		OutTrade:               game.RoundTo(greerBD.OutTrade, 1),
+		StabMult:               game.RoundTo(greerBD.StabMult, 2),
+		MaintBase:              game.RoundTo(greerBD.MaintBase, 1),
+		MaintComplexity:        game.RoundTo(greerBD.MaintComplexity, 1),
+		MaintMilitary:          game.RoundTo(greerBD.MaintMilitary, 1),
+		DepletionOverheadPc:    game.RoundTo(greerBD.DepletionOverheadPct, 0),
+		CrisisStreak:           p.Greer.CrisisStreak,
+		CollapseStage:          p.Greer.CollapseStage,
+		CollapseStageLabel:     stageLabel(p.Greer.CollapseStage),
+		TotalPop:               game.RoundTo(p.TotalPopulation(), 1),
+		Smallholders:           game.RoundTo(p.Smallholders, 1),
+		UrbanFree:              game.RoundTo(p.UrbanFree, 1),
+		Slaves:                 game.RoundTo(p.Slaves, 1),
+		SlaveRatioPct:          game.RoundTo(p.SlaveRatio()*100.0, 1),
+		EstateSharePct:         game.RoundTo(p.EstateShare*100.0, 1),
+		MonetizationPct:        game.RoundTo(p.Monetization*100.0, 1),
+		Stability:              game.RoundTo(p.Stability, 1),
+		SlaveUnrest:            game.RoundTo(p.SlaveUnrest, 1),
+		AssimilationUnrest:     game.RoundTo(p.AssimilationUnrest, 1),
+		Prestige:               game.RoundTo(p.Prestige, 1),
+		LastBirthsK:            game.RoundTo(p.LastBirthsK, 1),
+		LastDeathsK:            game.RoundTo(p.LastDeathsK, 1),
+		HeldMilPrisoners:       heldMil,
+		HeldCivPrisonersK:      game.RoundTo(heldCiv, 1),
+		EligMilPrisoners:       eligMil,
+		EligCivPrisonersK:      game.RoundTo(eligCiv, 1),
+		PrisonerCoinUpkeep:     game.RoundTo(pCoin, 1),
+		PrisonerGrainUpk:       game.RoundTo(pGrain, 1),
+		ForeignSlavesK:         game.RoundTo(forSlaves, 1),
+		RestiveSlavesK:         game.RoundTo(restiveSlaves, 1),
+		EligSlavesFreeK:        game.RoundTo(eligSlaves, 1),
+		Policy:                 p.Policy,
+		Tech:                   p.Tech,
+		SlaveTechDragPct:       game.RoundTo(slaveDrag, 0),
+		RelTechNote:            relNote,
+		RelTechMult:            game.RoundTo(relMult, 2),
+		DoctrineID:             p.DoctrineID,
+		DoctrineName:           doc.Name,
+		ReformTargetID:         reformID,
+		ReformTargetName:       reformName,
+		ReformYearsLeft:        p.ReformYearsLeft,
+		StandingTroops:         p.StandingTroops,
+		MaxLevyPool:            p.MaxLevyPool(doc),
+		SustainableTroops:      p.SustainableTroops(w),
+		DeployedTroops:         deployed,
+		HomeTroops:             max(0, p.StandingTroops-deployed),
+		DeployedFleet:          deployedFleet,
+		HomeFleet:              max(0, p.Fleet-deployedFleet),
+		ArmyTraining:           game.RoundTo(p.ArmyTraining, 1),
+		Fleet:                  p.Fleet,
+		Fortifications:         game.RoundTo(p.Fortifications, 1),
+		ServiceTerm:            p.ServiceTerm,
+		ShortTermTroops:        p.ShortTermTroopCount(),
+		CareerTroops:           p.CareerTroopCount(),
+		AvgServiceYears:        game.RoundTo(p.AverageServiceYears(), 1),
+		VeteranBonusPct:        game.RoundTo(p.VeteranCombatBonus()*100.0, 0),
+		LastShortTermMuster:    p.LastShortTermMustered,
+		LastCareerRetired:      p.LastCareerRetired,
+		RecruitCoinPer1K:       game.RoundTo(recCoin, 1),
+		RecruitGrainPer1K:      game.RoundTo(recGrain, 1),
+		UpkeepCoinPer1K:        doc.UpkeepCoinPerK,
+		UpkeepGrainPer1K:       doc.UpkeepGrainPerK,
+		MilitiaTroops:          p.MilitiaTroops,
+		MilitiaRaised:          p.MilitiaRaisedThisYear,
+		MilitiaThreatObj:       findMilitiaThreatObjective(w, p.ID),
+		MilitiaCapProvince:     p.EstimateMilitiaCapability("conquer_border"),
+		MilitiaCapCapital:      p.EstimateMilitiaCapability("besiege_capital"),
+		General:                p.General,
+		Deputy:                 p.Deputy,
+		MyCampaigns:            myCamps,
+		IncomingCampaigns:      incoming,
+		StateReligionID:        p.Religion.StateReligionID,
+		StateReligionName:      relSpec.Name,
+		StateReligionShort:     relSpec.ShortName,
+		StateReligionDesc:      relSpec.Description,
+		Monotheistic:           relSpec.Monotheistic,
+		Intolerant:             relSpec.Intolerant,
+		ScholarRelation:        relSpec.ScholarRelation,
+		BattleFervorPct:        game.RoundTo(relSpec.BattleFervor*100.0, 0),
+		SeasonalBeliefPct:      game.RoundTo(relSpec.SeasonalBelief*100.0, 0),
+		PriesthoodName:         p.Religion.PriesthoodName,
+		ReligiousPolicy:        p.Religion.Policy,
+		PatronizeCost:          game.RoundTo(p.Religion.PatronizeAnnualCost(), 0),
+		PriesthoodInfluence:    game.RoundTo(p.Religion.PriesthoodInfluence, 1),
+		PriesthoodSatisfaction: game.RoundTo(p.Religion.PriesthoodSatisfaction, 1),
+		TempleNetwork:          game.RoundTo(p.Religion.TempleNetwork, 1),
+		TempleWealth:           game.RoundTo(p.Religion.TempleWealth, 1),
+		LastPopularOfferings:   game.RoundTo(p.Religion.LastPopularOfferings, 1),
+		RitesHeldThisYear:      p.Religion.RitesHeldThisYear,
+		PendingRequest:         p.Religion.PendingRequest,
+		FaithShares:            faithShares,
+		CaptivePriestsTotal:    w.TotalCapturedPriestsOf(p.ID),
+		CaptivePriestsHolders:  priestHolders,
+		TurnActionsUsed:        slices.Clone(w.TurnActionsUsed),
+	}
+}
+
+func buildNationReports(w *game.WorldState, p *game.Nation) []NationReport {
+	out := make([]NationReport, 0, len(w.Nations))
+	for _, nid := range w.OrderedNationIDs() {
+		n := w.Nations[nid]
+		gb := game.EstimateGrainBalance(n, w, 1.0, -1.0)
+		doc := game.Doctrines[n.DoctrineID]
+		relSpec := game.Religions[n.Religion.StateReligionID]
+		faithRel := "Rival Faith"
+		if n.Religion.StateReligionID == p.Religion.StateReligionID {
+			faithRel = "Same Faith"
+		} else if game.ReligionsShareParent(n.Religion.StateReligionID, p.Religion.StateReligionID) {
+			faithRel = "Sister Branch"
+		}
+
+		var warsWith, alliesWith []string
+		for _, e := range w.EnemiesOf(nid) {
+			warsWith = append(warsWith, w.Nations[e].ShortName)
+		}
+		for _, a := range w.AlliesOf(nid) {
+			if st := w.AllianceStrain(nid, a); st > 0 {
+				alliesWith = append(alliesWith, fmt.Sprintf("%s (Undermined %dy)", w.Nations[a].ShortName, st))
+			} else {
+				alliesWith = append(alliesWith, w.Nations[a].ShortName)
+			}
+		}
+
+		isTrib := false
+		tribAmt := 0.0
+		if info, ok := w.Tributes[nid]; ok && info.Overlord == p.ID {
+			isTrib = true
+			tribAmt = info.Amount
+		}
+
+		rep := NationReport{
+			ID:                     n.ID,
+			Name:                   n.Name,
+			ShortName:              n.ShortName,
+			Capital:                n.Capital,
+			CurrencyName:           n.CurrencyName,
+			RegionDesc:             n.RegionDesc,
+			SocietyDesc:            n.SocietyDesc,
+			Color:                  game.GetNationMapColor(n.ID),
+			IsPlayer:               nid == p.ID,
+			Alive:                  n.Alive,
+			IsCoastal:              n.IsCoastal,
+			Provinces:              n.Provinces,
+			ProvinceNames:          w.ProvincesControlledBy(n.ID),
+			TotalPop:               game.RoundTo(n.TotalPopulation(), 1),
+			Smallholders:           game.RoundTo(n.Smallholders, 1),
+			UrbanFree:              game.RoundTo(n.UrbanFree, 1),
+			Slaves:                 game.RoundTo(n.Slaves, 1),
+			SlaveRatioPct:          game.RoundTo(n.SlaveRatio()*100.0, 1),
+			Treasury:               game.RoundTo(n.Treasury, 1),
+			LastCoinNet:            game.RoundTo(n.LastCoinNet, 1),
+			GrainStores:            game.RoundTo(n.GrainStores, 1),
+			GranaryCapacity:        game.RoundTo(n.GranaryCapacity(), 1),
+			GrainEstNet:            game.RoundTo(gb.Net, 1),
+			CapitalLevel:           game.RoundTo(n.Greer.Capital, 1),
+			LastProduction:         game.RoundTo(n.Greer.LastProduction, 1),
+			LastMaintenance:        game.RoundTo(n.Greer.LastMaintenance, 1),
+			LastSurplus:            game.RoundTo(n.Greer.LastSurplus, 1),
+			SoilFertility:          game.RoundTo(n.Greer.SoilFertility, 1),
+			Forests:                game.RoundTo(n.Greer.Forests, 1),
+			MineReserves:           game.RoundTo(n.Greer.MineReserves, 1),
+			CollapseStage:          n.Greer.CollapseStage,
+			CollapseLabel:          stageLabel(n.Greer.CollapseStage),
+			Stability:              game.RoundTo(n.Stability, 1),
+			SlaveUnrest:            game.RoundTo(n.SlaveUnrest, 1),
+			Prestige:               game.RoundTo(n.Prestige, 1),
+			StandingTroops:         n.StandingTroops,
+			Fleet:                  n.Fleet,
+			Fortifications:         game.RoundTo(n.Fortifications, 1),
+			ArmyTraining:           game.RoundTo(n.ArmyTraining, 1),
+			DoctrineID:             n.DoctrineID,
+			DoctrineName:           doc.Name,
+			Friendliness:           n.Friendliness,
+			Warlikeness:            n.Warlikeness,
+			Industriousness:        n.Industriousness,
+			Attractiveness:         n.Attractiveness,
+			FaithName:              relSpec.Name,
+			FaithShortName:         relSpec.ShortName,
+			FaithRelation:          faithRel,
+			PriesthoodName:         n.Religion.PriesthoodName,
+			PriesthoodInfluence:    game.RoundTo(n.Religion.PriesthoodInfluence, 1),
+			PriesthoodSatisfaction: game.RoundTo(n.Religion.PriesthoodSatisfaction, 1),
+			TempleNetwork:          game.RoundTo(n.Religion.TempleNetwork, 1),
+			TempleWealth:           game.RoundTo(n.Religion.TempleWealth, 1),
+			WarsWith:               warsWith,
+			AlliesWith:             alliesWith,
+			IsTributary:            isTrib,
+			TributeAmount:          tribAmt,
+		}
+
+		if nid != p.ID {
+			rep.Relation = w.Relations[p.ID][nid]
+			rep.AtWar = w.AtWar(p.ID, nid)
+			rep.HasTrade = w.HasTradePact(p.ID, nid)
+			rep.IsAllied = w.IsAllied(p.ID, nid)
+			rep.TruceYears = w.TruceYears(p.ID, nid)
+			rep.GiftUsed = slices.Contains(w.TurnActionsUsed, "gift:"+nid)
+			rep.CovertUsed = slices.Contains(w.TurnActionsUsed, "covert:"+nid)
+			rep.ExchangeUsed = slices.Contains(w.TurnActionsUsed, "exchange:"+nid)
+
+			// Route & transit info
+			route := game.GetRouteInfo(p.ID, nid)
+			rep.IsDirectNeighbor = game.IsDirectNeighbor(p.ID, nid)
+			rep.RouteKind = route.Route
+			rep.RouteTerrain = route.Terrain
+			rep.RouteDistance = route.Distance
+			rep.RouteNeedsSea = route.NeedsSea
+			if rep.IsDirectNeighbor {
+				rep.RouteDesc = fmt.Sprintf("%s (%d yr, %s)", route.Route, route.Distance, route.Terrain)
+			} else {
+				tRoutes := game.FindTransitRoutes(p.ID, nid, true)
+				var via []string
+				for _, r := range tRoutes {
+					if len(r.TransitIDs) > 0 {
+						midID := r.TransitIDs[0]
+						mid := w.Nations[midID]
+						allowed, reason := game.EvaluateTransitPermission(w, p.ID, nid, midID)
+						via = append(via, mid.ShortName)
+						rep.TransitOptions = append(rep.TransitOptions, TransitOptionDTO{
+							TransitID:   midID,
+							TransitName: mid.ShortName,
+							Route:       r.Route,
+							Terrain:     r.Terrain,
+							Distance:    r.Distance,
+							NeedsSea:    r.NeedsSea,
+							WillAllow:   allowed,
+							Reason:      reason,
+						})
+					}
+				}
+				rep.RouteDesc = fmt.Sprintf("via %s (%d yr, %s)", strings.Join(via, "/"), route.Distance, route.Terrain)
+			}
+
+			// Captives
+			rep.PlayerHoldsMil = w.GetMilitaryPrisoners(p.ID, nid)
+			rep.TargetHoldsMil = w.GetMilitaryPrisoners(nid, p.ID)
+			rep.PlayerHoldsCiv = game.RoundTo(w.GetCivilianCaptives(p.ID, nid), 1)
+			rep.TargetHoldsCiv = game.RoundTo(w.GetCivilianCaptives(nid, p.ID), 1)
+			rep.PlayerHoldsPriests = w.GetCapturedPriests(p.ID, nid)
+			rep.TargetHoldsPriests = w.GetCapturedPriests(nid, p.ID)
+			rep.HasCaptives = (rep.PlayerHoldsMil+rep.TargetHoldsMil+rep.PlayerHoldsPriests+rep.TargetHoldsPriests) > 0 ||
+				(rep.PlayerHoldsCiv+rep.TargetHoldsCiv) > 0.01
+
+			if n.Alive {
+				if rep.AtWar {
+					pe := game.EvaluatePeaceWillingness(w, p.ID, nid, 0.0)
+					rep.PeaceEval = &pe
+				}
+
+				thirds := game.EligibleThirdParties(w, p.ID, nid)
+				for _, tp := range thirds {
+					tn := w.Nations[tp.NationID]
+					rep.ThirdParties = append(rep.ThirdParties, ThirdPartyDTO{
+						NationID:   tp.NationID,
+						NationName: tn.ShortName,
+						TieLabel:   tp.TieLabel,
+						MutualRel:  w.Relations[nid][tp.NationID],
+						Stability:  game.RoundTo(tn.Stability, 0),
+						StrainYrs:  w.AllianceStrain(nid, tp.NationID),
+					})
+				}
+
+				for _, opID := range game.CovertOpOrder {
+					odds := game.EstimateCovertOdds(w, p.ID, nid, opID)
+					spec := game.CovertOps[opID]
+					avail := true
+					unavail := ""
+					if opID == "sabotage_fleet" && (!n.IsCoastal || n.Fleet <= 0) {
+						avail = false
+						unavail = "No target fleet"
+					} else if opID == "undermine_alliance" && len(thirds) == 0 {
+						avail = false
+						unavail = "No foreign alliances or warm ties"
+					}
+					rep.CovertOps = append(rep.CovertOps, CovertOpEvalDTO{
+						ID:              opID,
+						Name:            spec.Name,
+						Desc:            spec.Desc,
+						Cost:            odds.Cost,
+						SuccessPct:      game.RoundTo(odds.SuccessChance*100.0, 0),
+						DetectSuccessPc: game.RoundTo(odds.DetectOnSuccess*100.0, 0),
+						DetectFailPct:   game.RoundTo(odds.DetectOnFail*100.0, 0),
+						Available:       avail,
+						UnavailableNote: unavail,
+						Factors:         odds.Factors,
+					})
+				}
+
+				if rep.HasCaptives {
+					for _, mID := range game.PrisonerExchangeOrder {
+						ev := game.EvaluatePrisonerExchange(w, p.ID, nid, mID)
+						meta := game.PrisonerExchangeModes[mID]
+						rep.PrisonerModes = append(rep.PrisonerModes, PrisonerModeEvalDTO{
+							ID:              mID,
+							Name:            meta.Name,
+							Desc:            meta.Desc,
+							Possible:        ev.Possible,
+							Accepted:        ev.Accepted,
+							RansomCoin:      ev.RansomCoin,
+							PlayerPaysCoin:  ev.PlayerPaysCoin,
+							MilToPlayer:     ev.MilToPlayer,
+							MilToTarget:     ev.MilToTarget,
+							CivToPlayer:     ev.CivToPlayer,
+							CivToTarget:     ev.CivToTarget,
+							PriestsToPlayer: ev.PriestsToPlayer,
+							PriestsToTarget: ev.PriestsToTarget,
+						})
+					}
+				}
+			}
+		}
+		out = append(out, rep)
+	}
+	return out
+}
+
+func buildCatalogs() *CatalogsDTO {
+	initNations := game.CreateInitialNations()
+	setupNations := make([]SetupNationDTO, 0, len(game.NationOrder))
+	for _, nid := range game.NationOrder {
+		n := initNations[nid]
+		doc := game.Doctrines[n.DoctrineID]
+		defRel := game.InitDefaultReligion(nid)
+		relSpec := game.Religions[defRel.StateReligionID]
+		setupNations = append(setupNations, SetupNationDTO{
+			ID:              nid,
+			Name:            n.Name,
+			ShortName:       n.ShortName,
+			Capital:         n.Capital,
+			CurrencyName:    n.CurrencyName,
+			RegionDesc:      n.RegionDesc,
+			SocietyDesc:     n.SocietyDesc,
+			Color:           game.GetNationMapColor(nid),
+			TotalPop:        game.RoundTo(n.TotalPopulation(), 0),
+			SlavePct:        game.RoundTo(n.SlaveRatio()*100.0, 0),
+			MonetizedPct:    game.RoundTo(n.Monetization*100.0, 0),
+			Soil:            game.RoundTo(n.Greer.SoilFertility, 0),
+			CapitalLevel:    game.RoundTo(n.Greer.Capital, 0),
+			Provinces:       n.Provinces,
+			NativeDoctrine:  n.DoctrineID,
+			DoctrineName:    doc.Name,
+			FaithName:       relSpec.ShortName,
+			FaithInfluence:  game.RoundTo(defRel.PriesthoodInfluence, 0),
+			Attractiveness:  n.Attractiveness,
+			Friendliness:    n.Friendliness,
+			Warlikeness:     n.Warlikeness,
+			Industriousness: n.Industriousness,
+		})
+	}
+	doctrines := make([]game.MilitaryDoctrine, 0, len(game.DoctrineOrder))
+	for _, did := range game.DoctrineOrder {
+		doctrines = append(doctrines, game.Doctrines[did])
+	}
+	return &CatalogsDTO{
+		WorldOverview:  game.WorldOverview,
+		SetupNations:   setupNations,
+		Doctrines:      doctrines,
+		DeputyPool:     slices.Clone(game.DeputyCandidatePool),
+		GeneralPool:    slices.Clone(game.GeneralCandidatePool),
+		PatronageCosts: game.PatronageCosts,
+	}
+}

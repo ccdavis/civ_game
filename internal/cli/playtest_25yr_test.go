@@ -53,6 +53,36 @@ func checkWorldInvariants(t *testing.T, context string, w *game.WorldState) {
 		if n.StandingTroops < 0 {
 			t.Errorf("[%s] %s negative standing_troops: %d", context, nid, n.StandingTroops)
 		}
+		if n.MilitiaTroops < 0 {
+			t.Errorf("[%s] %s negative militia_troops: %d", context, nid, n.MilitiaTroops)
+		}
+		cohortSum := 0
+		for _, tc := range n.TroopCohorts {
+			if tc.Count <= 0 {
+				t.Errorf("[%s] %s non-positive troop cohort count: %+v", context, nid, tc)
+			}
+			cohortSum += tc.Count
+		}
+		if cohortSum != n.StandingTroops {
+			t.Errorf("[%s] %s troop cohorts sum (%d) != standing_troops (%d)", context, nid, cohortSum, n.StandingTroops)
+		}
+		if n.AssimilationUnrest < -0.001 || n.LastBirthsK < -0.001 || n.LastDeathsK < -0.001 {
+			t.Errorf("[%s] %s negative demographics/assimilation: assim=%.2f births=%.2f deaths=%.2f", context, nid, n.AssimilationUnrest, n.LastBirthsK, n.LastDeathsK)
+		}
+		if _, ok := game.Religions[n.Religion.StateReligionID]; !ok {
+			t.Errorf("[%s] %s invalid state religion: %q", context, nid, n.Religion.StateReligionID)
+		}
+		faithSum := 0.0
+		for _, sh := range n.Religion.FaithShares {
+			faithSum += sh
+		}
+		if math.Abs(faithSum-1.0) > 0.005 {
+			t.Errorf("[%s] %s faith shares sum %.4f != 1.0", context, nid, faithSum)
+		}
+		if n.Religion.PriesthoodInfluence < 4.9 || n.Religion.PriesthoodInfluence > 100.1 ||
+			n.Religion.PriesthoodSatisfaction < -0.1 || n.Religion.PriesthoodSatisfaction > 100.1 {
+			t.Errorf("[%s] %s priesthood metrics out of bounds: inf=%.1f sat=%.1f", context, nid, n.Religion.PriesthoodInfluence, n.Religion.PriesthoodSatisfaction)
+		}
 		if n.Fleet < 0 {
 			t.Errorf("[%s] %s negative fleet: %d", context, nid, n.Fleet)
 		}
@@ -179,6 +209,16 @@ func checkWorldInvariants(t *testing.T, context string, w *game.WorldState) {
 			}
 		}
 	}
+	for holder, inner := range w.CapturedPriests {
+		if len(inner) == 0 {
+			t.Errorf("[%s] empty CapturedPriests bucket for %s", context, holder)
+		}
+		for origin, cnt := range inner {
+			if holder == origin || cnt <= 0 {
+				t.Errorf("[%s] invalid CapturedPriests[%s][%s]=%d", context, holder, origin, cnt)
+			}
+		}
+	}
 }
 
 var (
@@ -280,6 +320,10 @@ func TestPlay25YearsEveryCountry(t *testing.T) {
 				if nationID == "kratos" && yr == 3 {
 					domCmds = append(domCmds, "4", "3") // restrict_manumit
 				}
+				if yr == 6 {
+					// Exercise new Captives & Prisoners submenu (toggle captive policy & inspect)
+					domCmds = append(domCmds, "9", "1", "2", "0")
+				}
 				if len(domCmds) > 0 {
 					enqueue("1")
 					enqueue(domCmds...)
@@ -333,7 +377,13 @@ func TestPlay25YearsEveryCountry(t *testing.T) {
 						tMil := w.GetMilitaryPrisoners(other.ID, p.ID)
 						pCiv := w.GetCivilianCaptives(p.ID, other.ID)
 						tCiv := w.GetCivilianCaptives(other.ID, p.ID)
-						if pMil > 0 && tMil > 0 {
+						pPriests := w.GetCapturedPriests(p.ID, other.ID)
+						tPriests := w.GetCapturedPriests(other.ID, p.ID)
+						if tPriests > 0 && p.Treasury > 80.0 {
+							exchangedCount++
+							dipCmds = append(dipCmds, idxStr, "8", "7") // ransom_priests_from_them
+							break
+						} else if pMil > 0 && tMil > 0 {
 							exchangedCount++
 							dipCmds = append(dipCmds, idxStr, "8", "1") // equal_military
 							break
@@ -341,7 +391,7 @@ func TestPlay25YearsEveryCountry(t *testing.T) {
 							exchangedCount++
 							dipCmds = append(dipCmds, idxStr, "8", "2") // equal_civilian
 							break
-						} else if (pMil+tMil) > 0 || (pCiv+tCiv) > 0.01 {
+						} else if (pMil+tMil+pPriests+tPriests) > 0 || (pCiv+tCiv) > 0.01 {
 							exchangedCount++
 							dipCmds = append(dipCmds, idxStr, "8", "5") // all_both
 							break
@@ -411,6 +461,10 @@ func TestPlay25YearsEveryCountry(t *testing.T) {
 				} else if !appointedGeneral && yr == 14 && p.Treasury > 100.0 {
 					appointedGeneral = true
 					milCmds = append(milCmds, "7", "2", "1")
+				}
+				if yr == 10 && nationID == "orestia" {
+					// Exercise switching service term (Short-Term -> Career)
+					milCmds = append(milCmds, "9", "2")
 				}
 
 				alreadyDeployed, alreadyFleet, myCampCount := 0, 0, 0
@@ -496,6 +550,20 @@ func TestPlay25YearsEveryCountry(t *testing.T) {
 				if yr == 1 || yr == 13 || yr == 25 {
 					enqueue("5", "6")
 				}
+				// 6. Exercise Religion & Temples menu (respond to pending requests, donate, hold sacred rites, missionary)
+				if p.Religion.PendingRequest != nil {
+					if p.Religion.PendingRequest.Kind == "donation" && p.Treasury > p.Religion.PendingRequest.CoinCost+30 {
+						enqueue("8", "2", "y", "0")
+					} else if p.Religion.PendingRequest.Kind == "temple_project" && p.Treasury > p.Religion.PendingRequest.CoinCost+30 && p.Greer.Forests > 20 {
+						enqueue("8", "2", "y", "0")
+					} else {
+						enqueue("8", "2", "n", "0")
+					}
+				} else if yr == 4 && p.Treasury > 80 {
+					enqueue("8", "3", "5", "0") // donate + sacred rites
+				} else if yr == 11 && p.Treasury > 100 && p.Religion.MinorityFaithShare() >= 0.05 {
+					enqueue("8", "6", "0") // missionary effort
+				}
 				enqueue("0")
 			}
 
@@ -534,6 +602,12 @@ func TestPlay25YearsEveryCountry(t *testing.T) {
 					}
 					if strings.Contains(prompt, "Ride out to visit the battlefield") {
 						return "y", true
+					}
+					if strings.Contains(prompt, "Raise emergency home militia") {
+						if battlesCommanded%2 == 0 {
+							return "y", true
+						}
+						return "n", true
 					}
 					if strings.Contains(prompt, "Stay in the field with the army") {
 						return "n", true

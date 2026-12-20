@@ -447,12 +447,22 @@ func curvedRoutePath(srcID, dstID string, x1, y1, x2, y2, offsetScale float64) (
 	return fmt.Sprintf("M %.1f %.1f Q %.1f %.1f %.1f %.1f", sx, sy, cx, cy, ex, ey), bmx, bmy
 }
 
-// GenerateSVGMap creates a high-detail classical parchment SVG reference map of Kalyria.
+// GenerateSVGMap creates a high-detail classical parchment SVG reference map of Kalyria
+// with province control shading and writes it to outputPath.
 func GenerateSVGMap(outputPath string, world *WorldState) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
 		return "", err
 	}
+	svg := RenderSVGMap(world)
+	if err := os.WriteFile(outputPath, []byte(svg), 0o644); err != nil {
+		return "", err
+	}
+	return outputPath, nil
+}
 
+// RenderSVGMap renders the classical parchment SVG map of Kalyria with every province shaded
+// according to its controlling country.
+func RenderSVGMap(world *WorldState) string {
 	shapes := buildMainlandAndIslands()
 	allLandD := strings.Join([]string{
 		shapes["mainland"],
@@ -461,6 +471,120 @@ func GenerateSVGMap(outputPath string, world *WorldState) (string, error) {
 		shapes["qart"],
 		shapes["minor_all"],
 	}, " ")
+
+	if world != nil {
+		world.NormalizeProvinces()
+	}
+
+	// Build shaded province polygons and dynamic internal vs international border segments.
+	ownerOf := func(p ProvinceSpec) string {
+		if world != nil && world.ProvinceOwners != nil {
+			if o, ok := world.ProvinceOwners[p.ID]; ok && o != "" {
+				return o
+			}
+		}
+		return p.InitialOwner
+	}
+	nationShortName := func(nid string) string {
+		if world != nil && world.Nations[nid] != nil {
+			return world.Nations[nid].ShortName
+		}
+		fallback := map[string]string{
+			"thalassos": "Thalassos", "veldria": "Veldria", "orestia": "Orestia",
+			"kratos": "Kratos", "ardasha": "Ardasha", "qart_melqart": "Qart-Melqart", "solyma": "Solyma",
+		}
+		if s, ok := fallback[nid]; ok {
+			return s
+		}
+		return nid
+	}
+
+	type edgeOwnerInfo struct {
+		a, b    pt
+		owners  []string
+		provIDs []string
+	}
+	edgeMap := make(map[string]*edgeOwnerInfo)
+	var edgeOrder []string
+
+	provincePolys := make([]string, 0, len(KalyriaProvinces))
+	for _, p := range KalyriaProvinces {
+		owner := ownerOf(p)
+		alive := isProvinceOwnerAlive(world, owner)
+		col := GetNationMapColor(owner)
+		fill := col.Fill
+		opacity := 0.44
+		if !alive {
+			fill = "#8c857c"
+			opacity = 0.34
+		}
+		ownerName := nationShortName(owner)
+		statusSuffix := ""
+		if !alive {
+			statusSuffix = " (Collapsed)"
+		} else if p.InitialOwner != owner {
+			statusSuffix = fmt.Sprintf(" (formerly %s)", nationShortName(p.InitialOwner))
+		}
+		tip := fmt.Sprintf("%s — Controlled by %s%s", p.Name, ownerName, statusSuffix)
+		provincePolys = append(provincePolys, fmt.Sprintf(
+			`<polygon class="kalyria-province" data-province-id="%s" data-province-name="%s" data-owner-id="%s" data-owner-name="%s" points="%s" fill="%s" fill-opacity="%.2f" stroke="%s" stroke-width="0.9" stroke-opacity="0.32" stroke-dasharray="3,2"><title>%s</title></polygon>`,
+			html.EscapeString(p.ID), html.EscapeString(p.Name), html.EscapeString(owner), html.EscapeString(ownerName),
+			polygonPointsAttr(p.Polygon), fill, opacity, col.Stroke, html.EscapeString(tip),
+		))
+
+		for i := range p.Polygon {
+			a := p.Polygon[i]
+			b := p.Polygon[(i+1)%len(p.Polygon)]
+			k := edgeKey(a, b)
+			info, ok := edgeMap[k]
+			if !ok {
+				info = &edgeOwnerInfo{a: a, b: b}
+				edgeMap[k] = info
+				edgeOrder = append(edgeOrder, k)
+			}
+			info.owners = append(info.owners, owner)
+			info.provIDs = append(info.provIDs, p.ID)
+		}
+	}
+
+	var dynNationalBorders []string
+	for _, k := range edgeOrder {
+		info := edgeMap[k]
+		if len(info.owners) == 2 && info.owners[0] != info.owners[1] {
+			dynNationalBorders = append(dynNationalBorders,
+				fmt.Sprintf("M %.1f %.1f L %.1f %.1f", info.a.x, info.a.y, info.b.x, info.b.y))
+		}
+	}
+	dynBorderD := strings.Join(dynNationalBorders, " ")
+
+	// Realm shading swatch legend (2 columns x 4 rows in bottom-left sea)
+	var realmSwatches []string
+	for i, nid := range NationOrder {
+		col := GetNationMapColor(nid)
+		alive := isProvinceOwnerAlive(world, nid)
+		fill := col.Fill
+		if !alive {
+			fill = "#8c857c"
+		}
+		colIdx := i / 4
+		rowIdx := i % 4
+		sx := 14 + colIdx*142
+		sy := 24 + rowIdx*17
+		label := nationShortName(nid)
+		if world != nil && world.Nations[nid] != nil {
+			n := world.Nations[nid]
+			if !n.Alive {
+				label = fmt.Sprintf("%s (X)", n.ShortName)
+			} else {
+				label = fmt.Sprintf("%s (%d)", n.ShortName, n.Provinces)
+			}
+		}
+		realmSwatches = append(realmSwatches, fmt.Sprintf(
+			`<rect x="%d" y="%d" width="12" height="10" rx="2" fill="%s" fill-opacity="0.72" stroke="%s" stroke-width="1.0" />`+
+				`<text x="%d" y="%d" font-family="Georgia, serif" font-size="10.5" fill="#24150a">%s</text>`,
+			sx, sy-8, fill, col.Stroke, sx+18, sy, html.EscapeString(label),
+		))
+	}
 
 	type coordSpec struct {
 		cx, cy, lx, ty, sy float64
@@ -788,6 +912,11 @@ func GenerateSVGMap(outputPath string, world *WorldState) (string, error) {
 
 	svg := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 820" width="1200" height="820">
+  <defs>
+    <clipPath id="kalyria-land-clip">
+      <path d="%s" />
+    </clipPath>
+  </defs>
   <rect width="1200" height="820" fill="#9bbbc8" />
   <ellipse cx="140" cy="380" rx="260" ry="340" fill="#89acba" fill-opacity="0.45" />
   <ellipse cx="620" cy="780" rx="520" ry="150" fill="#89acba" fill-opacity="0.42" />
@@ -813,9 +942,13 @@ func GenerateSVGMap(outputPath string, world *WorldState) (string, error) {
     <path d="%s" stroke="#d9eaef" stroke-width="7.4" stroke-opacity="0.95" />
   </g>
 
-  <path d="%s" fill="#e7d4a7" />
+  <path d="%s" fill="#ede0bf" />
 
-  <g>
+  <g clip-path="url(#kalyria-land-clip)">
+    %s
+  </g>
+
+  <g id="kalyria-provinces" clip-path="url(#kalyria-land-clip)">
     %s
   </g>
 
@@ -823,30 +956,32 @@ func GenerateSVGMap(outputPath string, world *WorldState) (string, error) {
 
   <path d="%s" fill="none" stroke="#3f2917" stroke-width="2.35" stroke-linejoin="round" />
 
-  <path d="%s" fill="none" stroke="#b56c49" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.28" />
-  <path d="%s" fill="none" stroke="#5c2214" stroke-width="2.2" stroke-dasharray="8,3.5,2,3.5" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.90" />
+  <g clip-path="url(#kalyria-land-clip)" pointer-events="none">
+    <path d="%s" fill="none" stroke="#b56c49" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.24" />
+    <path d="%s" fill="none" stroke="#4e1d11" stroke-width="2.35" stroke-dasharray="8,3.5,2,3.5" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.92" />
+  </g>
   %s
 
   %s
 
-  <g>
+  <g pointer-events="none">
     %s
     %s
     %s
     %s
   </g>
 
-  <g>
+  <g pointer-events="none">
     %s
     %s
     %s
   </g>
 
-  <g>
+  <g pointer-events="none">
     %s
   </g>
 
-  <g>
+  <g pointer-events="none">
     %s
   </g>
 
@@ -877,6 +1012,14 @@ func GenerateSVGMap(outputPath string, world *WorldState) (string, error) {
     <circle cx="190" cy="66" r="5.5" fill="#f7edd6" stroke="#382211" stroke-width="1.2" />
     <polygon points="190,62.0 191.0,64.7 193.8,64.7 191.5,66.4 192.4,69.1 190,67.5 187.6,69.1 188.5,66.4 186.2,64.7 189.0,64.7" fill="#c58f0a" stroke="#5a3204" stroke-width="0.4" />
     <text x="216" y="70" font-family="Georgia, serif" font-size="11.2" fill="#24150a">Your Capital</text>
+  </g>
+
+  <g transform="translate(34, 694)">
+    <rect x="3" y="4" width="296" height="92" rx="5" fill="#3a2818" fill-opacity="0.22" />
+    <rect x="0" y="0" width="296" height="92" rx="5" fill="#f7edd6" stroke="#5a3e24" stroke-width="1.8" />
+    <rect x="4" y="4" width="288" height="84" rx="3" fill="none" stroke="#9e7f56" stroke-width="0.7" />
+    <text x="14" y="13" font-family="Georgia, serif" font-size="9.2" font-weight="bold" fill="#543a21">PROVINCE CONTROL</text>
+    %s
   </g>
 
   <g transform="translate(1098, 718)">
@@ -914,19 +1057,21 @@ func GenerateSVGMap(outputPath string, world *WorldState) (string, error) {
     <text x="56" y="13" text-anchor="middle" font-family="Georgia, serif" font-size="8.8" font-style="italic" fill="#4a3320">Leagues</text>
   </g>
 
-  <g>
+  <g pointer-events="none">
     %s
     <rect x="14" y="14" width="1172" height="792" fill="none" stroke="#422c19" stroke-width="2.2" />
     <rect x="20" y="20" width="1160" height="780" fill="none" stroke="#5a3e24" stroke-width="1.2" />
   </g>
 </svg>
 `,
+		allLandD,
 		strings.Join(rhumbLines, ""),
 		allLandD, allLandD, allLandD, allLandD, allLandD, allLandD,
 		strings.Join(biomeLayers, ""),
+		strings.Join(provincePolys, "\n    "),
 		riversSVG,
 		allLandD,
-		allBordersD, allBordersD,
+		dynBorderD, dynBorderD,
 		maritimeBordersSVG,
 		roadsSVG,
 		hillsSVG, mountainsSVG, forestsSVG, tuftsSVG,
@@ -934,12 +1079,10 @@ func GenerateSVGMap(outputPath string, world *WorldState) (string, error) {
 		strings.Join(featureLabels, ""),
 		strings.Join(nationMarkers, ""),
 		yearLabel,
+		strings.Join(realmSwatches, "\n    "),
 		compassN,
 		strings.Join(frameTicks, ""),
 	)
-
-	if err := os.WriteFile(outputPath, []byte(svg), 0o644); err != nil {
-		return "", err
-	}
-	return outputPath, nil
+	_ = allBordersD
+	return svg
 }

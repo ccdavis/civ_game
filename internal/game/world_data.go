@@ -897,7 +897,8 @@ func CreateNewWorld(playerID, chosenDoctrineID string, seed int64, maxYears int)
 		NextCampaignNum: 1,
 	}
 
-	// Sync initial Greer P / M_p / Surplus with the live economy formulas
+	// Initialize service terms, captive policies, troop cohorts, and sync Greer P / M_p / Surplus
+	world.Normalize()
 	for _, n := range world.AllNations() {
 		prod, maint := CalculateProductionAndMaintenance(n, world, 1.0, 0.0)
 		n.Greer.LastProduction = prod

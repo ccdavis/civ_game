@@ -1,6 +1,7 @@
 package game
 
 import (
+	"fmt"
 	"iter"
 	"math"
 	"slices"
@@ -102,31 +103,51 @@ type GreerState struct {
 
 // PolicyState tracks a realm's domestic policy levers.
 type PolicyState struct {
-	TaxLevel      string `json:"tax_level"`      // low, moderate, heavy, punitive
-	LandPolicy    string `json:"land_policy"`    // favor_smallholders, balanced, favor_estates, fallow_restoration
-	CapitalStance string `json:"capital_stance"` // expand, maintain, retrench
-	TechPatronage string `json:"tech_patronage"` // none, modest, generous
-	SlaveryPolicy string `json:"slavery_policy"` // expand_slavery, status_quo, restrict_manumit
-	CoinPolicy    string `json:"coin_policy"`    // sound_coin, mild_debase, heavy_debase
+	TaxLevel      string `json:"tax_level"`                // low, moderate, heavy, punitive
+	LandPolicy    string `json:"land_policy"`              // favor_smallholders, balanced, favor_estates, fallow_restoration
+	CapitalStance string `json:"capital_stance"`           // expand, maintain, retrench
+	TechPatronage string `json:"tech_patronage"`           // none, modest, generous
+	SlaveryPolicy string `json:"slavery_policy"`           // expand_slavery, status_quo, restrict_manumit
+	CoinPolicy    string `json:"coin_policy"`              // sound_coin, mild_debase, heavy_debase
+	CaptivePolicy string `json:"captive_policy,omitempty"` // enslave, hold_prisoners
+}
+
+// TroopCohort tracks a batch of soldiers by enlistment term and years served.
+type TroopCohort struct {
+	Count       int    `json:"count"`
+	Term        string `json:"term"`         // "short_term" (4 yrs) or "career" (25 yrs)
+	YearsServed int    `json:"years_served"` // 0..3 for short_term, 0..24 for career
+}
+
+// CaptiveCohort tracks war captives held either as prisoners (paying upkeep) or as foreign slaves.
+type CaptiveCohort struct {
+	OriginID            string  `json:"origin_id"`
+	Kind                string  `json:"kind"`                            // "military", "civilian", or "priest"
+	Status              string  `json:"status"`                          // "prisoner" or "slave"
+	Count               int     `json:"count,omitempty"`                 // headcount for military & priest captives
+	AmountK             float64 `json:"amount_k,omitempty"`              // thousands for civilian captives
+	YearsHeld           int     `json:"years_held"`                      // years in current status (2+ prisoner release, 3+ slave manumission)
+	ForeignRestiveYears int     `json:"foreign_restive_years,omitempty"` // remaining years of heightened foreign-slave restiveness
 }
 
 // Campaign represents an active military expedition.
 type Campaign struct {
-	ID              string  `json:"id"`
-	AttackerID      string  `json:"attacker_id"`
-	DefenderID      string  `json:"defender_id"`
-	Objective       string  `json:"objective"` // raid, conquer_border, besiege_capital, naval_raid
-	TroopsCommitted int     `json:"troops_committed"`
-	FleetCommitted  int     `json:"fleet_committed"`
-	DistanceYears   int     `json:"distance_years"` // 1 = adjacent border, 2 = distant/overseas
-	Terrain         string  `json:"terrain"`        // plain, hills, pass, river, coastal, siege
-	GeneralName     string  `json:"general_name"`
-	RulerPresent    bool    `json:"ruler_present"`
-	TurnsActive     int     `json:"turns_active"`
-	Progress        float64 `json:"progress"`
-	SupplyLevel     float64 `json:"supply_level"`
-	ReturningHome   bool    `json:"returning_home"`
-	SurpriseAttack  bool    `json:"surprise_attack"`
+	ID              string   `json:"id"`
+	AttackerID      string   `json:"attacker_id"`
+	DefenderID      string   `json:"defender_id"`
+	Objective       string   `json:"objective"` // raid, conquer_border, besiege_capital, naval_raid
+	TroopsCommitted int      `json:"troops_committed"`
+	FleetCommitted  int      `json:"fleet_committed"`
+	DistanceYears   int      `json:"distance_years"` // 1 = adjacent border, 2 = distant/overseas
+	Terrain         string   `json:"terrain"`        // plain, hills, pass, river, coastal, siege
+	GeneralName     string   `json:"general_name"`
+	RulerPresent    bool     `json:"ruler_present"`
+	TurnsActive     int      `json:"turns_active"`
+	Progress        float64  `json:"progress"`
+	SupplyLevel     float64  `json:"supply_level"`
+	ReturningHome   bool     `json:"returning_home"`
+	SurpriseAttack  bool     `json:"surprise_attack"`
+	TransitPath     []string `json:"transit_path,omitempty"`
 }
 
 // NationIdentity holds static descriptive identity fields embedded in Nation.
@@ -169,35 +190,49 @@ type Nation struct {
 	Provinces    int     `json:"provinces"`
 
 	// Military
-	DoctrineID      string  `json:"doctrine_id"`
-	StandingTroops  int     `json:"standing_troops"`
-	Fleet           int     `json:"fleet"`
-	ArmyTraining    float64 `json:"army_training"`  // 20..100
-	Fortifications  float64 `json:"fortifications"` // 10..100
-	General         General `json:"general"`
-	Deputy          Deputy  `json:"deputy"`
-	ReformTargetID  *string `json:"reform_target_id"`
-	ReformYearsLeft int     `json:"reform_years_left"`
+	DoctrineID              string        `json:"doctrine_id"`
+	ServiceTerm             string        `json:"service_term,omitempty"` // "short_term" (4 yr) or "career" (25 yr)
+	StandingTroops          int           `json:"standing_troops"`
+	TroopCohorts            []TroopCohort `json:"troop_cohorts,omitempty"`
+	ShortTermRaisedThisYear int           `json:"short_term_raised_this_year,omitempty"`
+	LastShortTermMustered   int           `json:"last_short_term_mustered,omitempty"`
+	LastCareerRetired       int           `json:"last_career_retired,omitempty"`
+	MilitiaTroops           int           `json:"militia_troops,omitempty"`
+	MilitiaInitialThisYear  int           `json:"militia_initial_this_year,omitempty"`
+	MilitiaRaisedThisYear   bool          `json:"militia_raised_this_year,omitempty"`
+	Fleet                   int           `json:"fleet"`
+	ArmyTraining            float64       `json:"army_training"`  // 20..100
+	Fortifications          float64       `json:"fortifications"` // 10..100
+	General                 General       `json:"general"`
+	Deputy                  Deputy        `json:"deputy"`
+	ReformTargetID          *string       `json:"reform_target_id"`
+	ReformYearsLeft         int           `json:"reform_years_left"`
 
 	// Social & political
-	Stability   float64 `json:"stability"`
-	SlaveUnrest float64 `json:"slave_unrest"`
-	Prestige    float64 `json:"prestige"`
+	Stability          float64         `json:"stability"`
+	SlaveUnrest        float64         `json:"slave_unrest"`
+	AssimilationUnrest float64         `json:"assimilation_unrest,omitempty"`
+	Prestige           float64         `json:"prestige"`
+	Captives           []CaptiveCohort `json:"captives,omitempty"`
 
 	// Sub-states
-	Greer  GreerState  `json:"greer"`
-	Tech   TechState   `json:"tech"`
-	Policy PolicyState `json:"policy"`
+	Greer    GreerState  `json:"greer"`
+	Tech     TechState   `json:"tech"`
+	Policy   PolicyState `json:"policy"`
+	Religion TempleState `json:"religion"`
 
 	// Ruler whereabouts: "capital", "returning", or campaign.ID
 	RulerLocation string `json:"ruler_location"`
 	Alive         bool   `json:"alive"`
 
 	// Last year summary deltas
-	LastCoinNet    float64 `json:"last_coin_net"`
-	LastGrainNet   float64 `json:"last_grain_net"`
-	LastWeather    string  `json:"last_weather"`
-	PlagueCooldown int     `json:"plague_cooldown"`
+	LastCoinNet           float64 `json:"last_coin_net"`
+	LastGrainNet          float64 `json:"last_grain_net"`
+	LastBirthsK           float64 `json:"last_births_k,omitempty"`
+	LastDeathsK           float64 `json:"last_deaths_k,omitempty"`
+	BattleDeathsThisYearK float64 `json:"battle_deaths_this_year_k,omitempty"`
+	LastWeather           string  `json:"last_weather"`
+	PlagueCooldown        int     `json:"plague_cooldown"`
 }
 
 func (n *Nation) TotalPopulation() float64 {
@@ -234,22 +269,620 @@ func (n *Nation) MaxLevyPool(doc MilitaryDoctrine) int {
 	return int(math.Max(1500.0, citizenBase+mercBonus))
 }
 
+const (
+	ShortTermServiceYears = 4
+	CareerServiceYears    = 25
+	MinPrisonerFreeYears  = 2
+	MinSlaveManumitYears  = 3
+	ForeignSlaveRestYears = 4
+	MaxMilitiaPopFraction = 0.40 // Absolute upper bound: 60% of men + 20% of women
+)
+
+// MilitiaCapability describes a nation's emergency home-defense militia potential for an invasion objective.
+type MilitiaCapability struct {
+	MaxPopFraction float64 // fraction of threatened free population (strictly <= 0.40)
+	ScopePopK      float64 // threatened free population in thousands
+	MaxTroops      int     // maximum militia headcount that can be raised right now
+	Training       float64 // substantially lower than regular army
+	Effectiveness  float64 // combat power multiplier relative to regular soldiers
+	Objective      string  // "conquer_border" or "besiege_capital"
+	Summary        string
+}
+
+// EstimateMilitiaCapability calculates how large and effective an emergency home-defense militia
+// this nation can raise against a province conquest ("conquer_border") or capital attack ("besiege_capital").
+func (n *Nation) EstimateMilitiaCapability(objective string) MilitiaCapability {
+	// 1. Doctrine baseline (Frontier is by far the best at raising & fighting with militias)
+	var docCap, docTrain, docEff float64
+	switch n.DoctrineID {
+	case "frontier":
+		docCap, docTrain, docEff = 0.32, 44.0, 0.78
+	case "roman":
+		docCap, docTrain, docEff = 0.20, 36.0, 0.62
+	case "athenian":
+		docCap, docTrain, docEff = 0.18, 33.0, 0.58
+	case "persian":
+		docCap, docTrain, docEff = 0.14, 26.0, 0.50
+	case "macedonian":
+		docCap, docTrain, docEff = 0.14, 28.0, 0.52
+	case "carthaginian":
+		docCap, docTrain, docEff = 0.12, 25.0, 0.48
+	case "spartan":
+		docCap, docTrain, docEff = 0.12, 34.0, 0.55
+	default:
+		docCap, docTrain, docEff = 0.15, 28.0, 0.52
+	}
+
+	// 2. Country cultural / societal modifier
+	var cCap, cTrain, cEff float64
+	switch n.ID {
+	case "veldria":
+		cCap, cTrain, cEff = 0.08, 4.0, 0.06
+	case "orestia":
+		cCap, cTrain, cEff = 0.02, 2.0, 0.03
+	case "thalassos":
+		cCap, cTrain, cEff = 0.01, 0.0, 0.02
+	case "solyma":
+		cCap, cTrain, cEff = 0.01, 0.0, 0.00
+	case "ardasha":
+		cCap, cTrain, cEff = -0.01, -2.0, -0.02
+	case "qart_melqart":
+		cCap, cTrain, cEff = -0.02, -2.0, -0.03
+	case "kratos":
+		cCap, cTrain, cEff = -0.02, 2.0, 0.00
+	}
+
+	// Social cohesion adjustments (severe instability or extreme latifundia hurts turnout)
+	socPen := 0.0
+	if n.Stability < 45.0 {
+		socPen += (45.0 - n.Stability) * 0.0015
+	}
+	if n.EstateShare > 0.55 {
+		socPen += (n.EstateShare - 0.55) * 0.15
+	}
+
+	maxFrac := Clamp(docCap+cCap-socPen, 0.06, MaxMilitiaPopFraction)
+	train := Clamp(docTrain+cTrain, 18.0, 50.0)
+	eff := Clamp(docEff+cEff, 0.40, 0.86)
+
+	// 3. Threatened free population scope
+	freePopK := n.FreePopulation()
+	provs := float64(max(1, n.Provinces))
+	scopePopK := freePopK / provs
+	if objective == "besiege_capital" {
+		scopePopK = math.Min(freePopK, freePopK*math.Min(1.0, 1.5/provs))
+	}
+
+	maxFromScope := int(math.Floor(scopePopK * 1000.0 * maxFrac))
+	// Enforce absolute 40% ceiling of total free population AND preserve minimum civil society (10k free pop)
+	absPopCap := int(math.Floor(freePopK * 1000.0 * MaxMilitiaPopFraction))
+	civilFloorCap := max(0, int(math.Floor((freePopK-10.0)*1000.0)))
+	maxTroops := min(maxFromScope, min(absPopCap, civilFloorCap))
+	if maxTroops < 0 {
+		maxTroops = 0
+	}
+
+	summary := fmt.Sprintf(
+		"Up to %s militia (%.0f%% of %.1fk local free pop | Train %.0f, Combat Eff %.0f%%)",
+		FormatComma(maxTroops), maxFrac*100, scopePopK, train, eff*100,
+	)
+	return MilitiaCapability{
+		MaxPopFraction: RoundTo(maxFrac, 3),
+		ScopePopK:      RoundTo(scopePopK, 2),
+		MaxTroops:      maxTroops,
+		Training:       RoundTo(train, 1),
+		Effectiveness:  RoundTo(eff, 2),
+		Objective:      objective,
+		Summary:        summary,
+	}
+}
+
+// DefaultServiceTerm returns a doctrine's historical default service model ("short_term" or "career").
+func DefaultServiceTerm(doctrineID string) string {
+	switch doctrineID {
+	case "spartan", "macedonian", "carthaginian":
+		return "career"
+	default:
+		return "short_term"
+	}
+}
+
+// DefaultCaptivePolicy returns the default captive disposition ("enslave" or "hold_prisoners").
+func DefaultCaptivePolicy(nationID, slaveryPolicy string) string {
+	if slaveryPolicy == "restrict_manumit" || nationID == "veldria" {
+		return "hold_prisoners"
+	}
+	return "enslave"
+}
+
+// InitTroopCohorts distributes StandingTroops into realistic service-year cohorts if uninitialized.
+func (n *Nation) InitTroopCohorts() {
+	if n.ServiceTerm != "short_term" && n.ServiceTerm != "career" {
+		n.ServiceTerm = DefaultServiceTerm(n.DoctrineID)
+	}
+	if n.StandingTroops <= 0 {
+		n.TroopCohorts = nil
+		return
+	}
+	if len(n.TroopCohorts) > 0 {
+		n.ReconcileTroopCohorts()
+		return
+	}
+	if n.ServiceTerm == "short_term" {
+		weights := []float64{0.30, 0.27, 0.23, 0.20}
+		rem := n.StandingTroops
+		for yr, wt := range weights {
+			cnt := int(math.Round(float64(n.StandingTroops) * wt))
+			if yr == len(weights)-1 || cnt > rem {
+				cnt = rem
+			}
+			if cnt > 0 {
+				n.TroopCohorts = append(n.TroopCohorts, TroopCohort{Count: cnt, Term: "short_term", YearsServed: yr})
+				rem -= cnt
+			}
+		}
+		return
+	}
+	// Career (25-year) exponential decay distribution reflecting ancient mortality & war attrition
+	weights := make([]float64, CareerServiceYears)
+	sumW := 0.0
+	for yr := range CareerServiceYears {
+		w := math.Pow(0.90, float64(yr))
+		weights[yr] = w
+		sumW += w
+	}
+	rem := n.StandingTroops
+	for yr, w := range weights {
+		cnt := int(math.Round(float64(n.StandingTroops) * (w / sumW)))
+		if yr == len(weights)-1 || cnt > rem {
+			cnt = rem
+		}
+		if cnt > 0 {
+			n.TroopCohorts = append(n.TroopCohorts, TroopCohort{Count: cnt, Term: "career", YearsServed: yr})
+			rem -= cnt
+		}
+	}
+}
+
+// ReconcileTroopCohorts ensures sum(TroopCohorts) == StandingTroops and strips empty cohorts.
+func (n *Nation) ReconcileTroopCohorts() {
+	if n.ServiceTerm != "short_term" && n.ServiceTerm != "career" {
+		n.ServiceTerm = DefaultServiceTerm(n.DoctrineID)
+	}
+	if n.StandingTroops <= 0 {
+		n.StandingTroops = 0
+		n.TroopCohorts = nil
+		return
+	}
+	// Merge duplicate (term, yearsServed) cohorts and strip <= 0
+	type key struct {
+		term string
+		yrs  int
+	}
+	merged := make(map[key]int, len(n.TroopCohorts))
+	order := make([]key, 0, len(n.TroopCohorts))
+	total := 0
+	for _, c := range n.TroopCohorts {
+		if c.Count <= 0 {
+			continue
+		}
+		term := c.Term
+		if term != "short_term" && term != "career" {
+			term = n.ServiceTerm
+		}
+		k := key{term: term, yrs: max(0, c.YearsServed)}
+		if _, exists := merged[k]; !exists {
+			order = append(order, k)
+		}
+		merged[k] += c.Count
+		total += c.Count
+	}
+	n.TroopCohorts = n.TroopCohorts[:0]
+	for _, k := range order {
+		n.TroopCohorts = append(n.TroopCohorts, TroopCohort{Count: merged[k], Term: k.term, YearsServed: k.yrs})
+	}
+	if total == 0 {
+		n.InitTroopCohorts()
+		return
+	}
+	if total < n.StandingTroops {
+		n.AddTroopsToCohorts(n.StandingTroops-total, n.ServiceTerm, 0)
+	} else if total > n.StandingTroops {
+		n.RemoveTroopsProportionally(total - n.StandingTroops)
+	}
+}
+
+// AddTroopsToCohorts adds soldiers to the matching (term, yearsServed) cohort.
+func (n *Nation) AddTroopsToCohorts(count int, term string, yearsServed int) {
+	if count <= 0 {
+		return
+	}
+	if term != "short_term" && term != "career" {
+		term = n.ServiceTerm
+		if term != "short_term" && term != "career" {
+			term = DefaultServiceTerm(n.DoctrineID)
+		}
+	}
+	yearsServed = max(0, yearsServed)
+	for i := range n.TroopCohorts {
+		if n.TroopCohorts[i].Term == term && n.TroopCohorts[i].YearsServed == yearsServed {
+			n.TroopCohorts[i].Count += count
+			return
+		}
+	}
+	n.TroopCohorts = append(n.TroopCohorts, TroopCohort{Count: count, Term: term, YearsServed: yearsServed})
+}
+
+// RemoveTroopsProportionally removes count soldiers proportionally across all cohorts.
+func (n *Nation) RemoveTroopsProportionally(count int) {
+	if count <= 0 || len(n.TroopCohorts) == 0 {
+		return
+	}
+	total := 0
+	for _, c := range n.TroopCohorts {
+		total += c.Count
+	}
+	if total <= 0 {
+		n.TroopCohorts = nil
+		return
+	}
+	if count >= total {
+		n.TroopCohorts = nil
+		return
+	}
+	removed := 0
+	for i := range n.TroopCohorts {
+		share := int(math.Floor(float64(n.TroopCohorts[i].Count) * float64(count) / float64(total)))
+		if share > n.TroopCohorts[i].Count {
+			share = n.TroopCohorts[i].Count
+		}
+		n.TroopCohorts[i].Count -= share
+		removed += share
+	}
+	leftover := count - removed
+	for i := 0; i < len(n.TroopCohorts) && leftover > 0; i++ {
+		if n.TroopCohorts[i].Count > 0 {
+			take := min(n.TroopCohorts[i].Count, leftover)
+			n.TroopCohorts[i].Count -= take
+			leftover -= take
+		}
+	}
+	n.TroopCohorts = slices.DeleteFunc(n.TroopCohorts, func(c TroopCohort) bool { return c.Count <= 0 })
+}
+
+// RemoveTroopsForDisband removes count soldiers starting from least-experienced cohorts first.
+func (n *Nation) RemoveTroopsForDisband(count int) {
+	if count <= 0 || len(n.TroopCohorts) == 0 {
+		return
+	}
+	// Build indices sorted by (short_term first, lowest YearsServed first)
+	idxs := make([]int, len(n.TroopCohorts))
+	for i := range idxs {
+		idxs[i] = i
+	}
+	slices.SortFunc(idxs, func(a, b int) int {
+		ca, cb := n.TroopCohorts[a], n.TroopCohorts[b]
+		if ca.Term != cb.Term {
+			if ca.Term == "short_term" {
+				return -1
+			}
+			return 1
+		}
+		if ca.YearsServed != cb.YearsServed {
+			if ca.YearsServed < cb.YearsServed {
+				return -1
+			}
+			return 1
+		}
+		return a - b
+	})
+	rem := count
+	for _, idx := range idxs {
+		if rem <= 0 {
+			break
+		}
+		take := min(n.TroopCohorts[idx].Count, rem)
+		n.TroopCohorts[idx].Count -= take
+		rem -= take
+	}
+	n.TroopCohorts = slices.DeleteFunc(n.TroopCohorts, func(c TroopCohort) bool { return c.Count <= 0 })
+}
+
+// ShortTermTroopCount returns total soldiers currently serving 4-year short-term enlistments.
+func (n *Nation) ShortTermTroopCount() int {
+	sum := 0
+	for _, c := range n.TroopCohorts {
+		if c.Term == "short_term" {
+			sum += c.Count
+		}
+	}
+	return sum
+}
+
+// CareerTroopCount returns total soldiers currently serving 25-year career enlistments.
+func (n *Nation) CareerTroopCount() int {
+	sum := 0
+	for _, c := range n.TroopCohorts {
+		if c.Term == "career" {
+			sum += c.Count
+		}
+	}
+	return sum
+}
+
+// AverageServiceYears returns weighted mean years served across all active troop cohorts.
+func (n *Nation) AverageServiceYears() float64 {
+	if len(n.TroopCohorts) == 0 {
+		return 0.0
+	}
+	total, weighted := 0, 0.0
+	for _, c := range n.TroopCohorts {
+		if c.Count > 0 {
+			total += c.Count
+			weighted += float64(c.Count) * float64(c.YearsServed)
+		}
+	}
+	if total <= 0 {
+		return 0.0
+	}
+	return RoundTo(weighted/float64(total), 1)
+}
+
+// VeteranCombatBonus returns the combat skill multiplier bonus (0.0 .. +0.18) from experienced cohorts.
+func (n *Nation) VeteranCombatBonus() float64 {
+	if len(n.TroopCohorts) == 0 {
+		return 0.0
+	}
+	total := 0
+	weighted := 0.0
+	for _, c := range n.TroopCohorts {
+		if c.Count <= 0 {
+			continue
+		}
+		var vet float64
+		switch {
+		case c.YearsServed <= 0:
+			vet = 0.0
+		case c.YearsServed == 1:
+			vet = 0.02
+		case c.YearsServed == 2:
+			vet = 0.045
+		case c.YearsServed == 3:
+			vet = 0.07
+		default:
+			vet = 0.08 + math.Min(0.12, float64(c.YearsServed-4)*0.01)
+		}
+		total += c.Count
+		weighted += float64(c.Count) * vet
+	}
+	if total <= 0 {
+		return 0.0
+	}
+	return RoundTo(Clamp(weighted/float64(total), 0.0, 0.18), 3)
+}
+
+// QuoteRecruitCost returns the (coin, grain) cost to recruit amount soldiers under term ("short_term" or "career").
+// Short-term levies start cheaper than career troops, but their price escalates as more are mobilized.
+func (n *Nation) QuoteRecruitCost(amount int, term string) (float64, float64) {
+	if amount <= 0 {
+		return 0, 0
+	}
+	doc := Doctrines[n.DoctrineID]
+	if term != "short_term" && term != "career" {
+		term = n.ServiceTerm
+		if term != "short_term" && term != "career" {
+			term = DefaultServiceTerm(n.DoctrineID)
+		}
+	}
+	if term == "career" {
+		coinPerK := 42.0 + doc.MercenaryReliance*22.0
+		return RoundTo((float64(amount)/1000.0)*coinPerK, 1), RoundTo((float64(amount)/1000.0)*7.0, 1)
+	}
+	// Short-term escalating tranche pricing (chunked in 100-man increments so raising 2000 == 1000 + 1000)
+	maxPool := float64(max(2000, n.MaxLevyPool(doc)))
+	basePerK := 20.0 + doc.MercenaryReliance*16.0
+	existingST := n.ShortTermTroopCount()
+	if existingST == 0 && len(n.TroopCohorts) == 0 && n.ServiceTerm == "short_term" {
+		existingST = n.StandingTroops
+	}
+	coin := 0.0
+	raised := 0
+	for raised < amount {
+		chunk := min(100, amount-raised)
+		midST := float64(existingST+raised) + float64(chunk)*0.5
+		midRush := float64(n.ShortTermRaisedThisYear+raised) + float64(chunk)*0.5
+		mobRatio := midST / maxPool
+		rushRatio := midRush / 2000.0
+		mult := 1.0 + 1.5*mobRatio*mobRatio + 0.35*rushRatio
+		coin += (float64(chunk) / 1000.0) * basePerK * mult
+		raised += chunk
+	}
+	grain := (float64(amount) / 1000.0) * 5.0
+	return RoundTo(coin, 1), RoundTo(grain, 1)
+}
+
+// DrawCiviliansForTroops removes amount/1000.0 civilians from Smallholders and UrbanFree to enlist as soldiers.
+func (n *Nation) DrawCiviliansForTroops(amount int) (bool, string) {
+	if amount <= 0 {
+		return false, "Amount must be positive."
+	}
+	amtK := float64(amount) / 1000.0
+	const minFreePopK = 10.0
+	availK := n.FreePopulation() - minFreePopK
+	if availK < amtK {
+		maxRecruit := max(0, int(math.Floor(availK*1000.0)))
+		return false, fmt.Sprintf("Insufficient free civilian population to draw %s recruits (at most %s available while preserving basic civil society).", FormatComma(amount), FormatComma(maxRecruit))
+	}
+	free := n.FreePopulation()
+	smallShare := 0.65
+	if free > 0 {
+		smallShare = n.Smallholders / free
+	}
+	takeSmall := math.Min(amtK*smallShare, math.Max(0.0, n.Smallholders-6.0))
+	takeUrban := amtK - takeSmall
+	if takeUrban > n.UrbanFree {
+		overflow := takeUrban - n.UrbanFree
+		takeUrban = n.UrbanFree
+		takeSmall = math.Min(n.Smallholders-4.0, takeSmall+overflow)
+	}
+	n.Smallholders = math.Max(4.0, n.Smallholders-takeSmall)
+	n.UrbanFree = math.Max(0.0, n.UrbanFree-takeUrban)
+	return true, ""
+}
+
+// ReturnSoldiersToCivilians converts amount soldiers (amount/1000.0k) back into Smallholders and UrbanFree.
+func (n *Nation) ReturnSoldiersToCivilians(amount int) {
+	if amount <= 0 {
+		return
+	}
+	amtK := float64(amount) / 1000.0
+	free := n.FreePopulation()
+	smallShare := 0.65
+	if free > 1.0 {
+		smallShare = Clamp(n.Smallholders/free, 0.25, 0.85)
+	}
+	n.Smallholders += amtK * smallShare
+	n.UrbanFree += amtK * (1.0 - smallShare)
+}
+
+// HeldPrisonerCounts returns total military headcount and civilian thousands currently held as prisoners (not enslaved).
+func (n *Nation) HeldPrisonerCounts() (int, float64) {
+	mil := 0
+	civK := 0.0
+	for _, c := range n.Captives {
+		if c.Status != "prisoner" {
+			continue
+		}
+		if c.Kind == "military" {
+			mil += c.Count
+		} else if c.Kind == "civilian" {
+			civK += c.AmountK
+		}
+	}
+	return mil, RoundTo(civK, 3)
+}
+
+// EligiblePrisonerCounts returns prisoners held >= MinPrisonerFreeYears (2 yrs) who may be freed into citizens.
+func (n *Nation) EligiblePrisonerCounts() (int, float64) {
+	mil := 0
+	civK := 0.0
+	for _, c := range n.Captives {
+		if c.Status != "prisoner" || c.YearsHeld < MinPrisonerFreeYears {
+			continue
+		}
+		if c.Kind == "military" {
+			mil += c.Count
+		} else if c.Kind == "civilian" {
+			civK += c.AmountK
+		}
+	}
+	return mil, RoundTo(civK, 3)
+}
+
+// ForeignSlaveCounts returns (totalForeignSlavesK, restiveHeadcountK, eligibleManumitK).
+// All three values are actual headcounts in thousands (restiveHeadcountK <= totalForeignSlavesK).
+func (n *Nation) ForeignSlaveCounts() (float64, float64, float64) {
+	totalK := 0.0
+	restiveK := 0.0
+	eligK := 0.0
+	for _, c := range n.Captives {
+		if c.Status != "slave" {
+			continue
+		}
+		var k float64
+		if c.Kind == "military" {
+			k = float64(c.Count) / 1000.0
+		} else {
+			k = c.AmountK
+		}
+		if k <= 0 {
+			continue
+		}
+		totalK += k
+		if c.ForeignRestiveYears > 0 {
+			restiveK += k
+		}
+		if c.YearsHeld >= MinSlaveManumitYears {
+			eligK += k
+		}
+	}
+	return RoundTo(totalK, 3), RoundTo(restiveK, 3), RoundTo(eligK, 3)
+}
+
+// ForeignSlaveRestiveWeight returns the unrest-weighted volume of recently enslaved foreign captives
+// (captured soldiers carry 1.35x unrest weight relative to civilians while ForeignRestiveYears > 0).
+func (n *Nation) ForeignSlaveRestiveWeight() float64 {
+	weighted := 0.0
+	for _, c := range n.Captives {
+		if c.Status != "slave" || c.ForeignRestiveYears <= 0 {
+			continue
+		}
+		if c.Kind == "military" {
+			weighted += (float64(c.Count) / 1000.0) * 1.35
+		} else {
+			weighted += c.AmountK
+		}
+	}
+	return RoundTo(weighted, 3)
+}
+
+// PrisonerUpkeep returns annual (coin, grain) upkeep required to guard and feed held prisoners.
+func (n *Nation) PrisonerUpkeep() (float64, float64) {
+	mil, civK := n.HeldPrisonerCounts()
+	milK := float64(mil) / 1000.0
+	coin := milK*4.0 + civK*1.8
+	grain := milK*1.05 + civK*0.88
+	return RoundTo(coin, 2), RoundTo(grain, 2)
+}
+
+// ScaleCaptives scales captive cohorts (optionally filtering by status: "prisoner", "slave", or "" for all) by factor.
+func (n *Nation) ScaleCaptives(statusFilter string, factor float64) {
+	if factor >= 1.0 || len(n.Captives) == 0 {
+		return
+	}
+	factor = math.Max(0.0, factor)
+	kept := n.Captives[:0]
+	for _, c := range n.Captives {
+		if statusFilter != "" && c.Status != statusFilter {
+			kept = append(kept, c)
+			continue
+		}
+		if c.Kind == "military" || c.Kind == "priest" {
+			c.Count = int(math.Floor(float64(c.Count) * factor))
+			if c.Count > 0 {
+				kept = append(kept, c)
+			}
+		} else {
+			c.AmountK = RoundTo(c.AmountK*factor, 3)
+			if c.AmountK > 0.01 {
+				kept = append(kept, c)
+			}
+		}
+	}
+	n.Captives = kept
+}
+
 // BattleEvent represents an impending confrontation between two realms.
 type BattleEvent struct {
-	CampaignID           string
-	AttackerID           string
-	DefenderID           string
-	Terrain              string
-	AttackerTroops       int
-	DefenderTroops       int
-	AttackerFleet        int
-	DefenderFleet        int
-	IsPlayerInvolved     bool
-	PlayerSide           string // "attacker", "defender", or ""
-	PlayerAlreadyPresent bool
-	Complicated          bool
-	Description          string
-	IsSurpriseAttack     bool
+	CampaignID            string
+	AttackerID            string
+	DefenderID            string
+	Terrain               string
+	AttackerTroops        int
+	DefenderTroops        int
+	DefenderMilitiaTroops int
+	AttackerFleet         int
+	DefenderFleet         int
+	IsPlayerInvolved      bool
+	PlayerSide            string // "attacker", "defender", or ""
+	PlayerAlreadyPresent  bool
+	Complicated           bool
+	Description           string
+	IsSurpriseAttack      bool
+	IsMeetingEngagement   bool
+	DefenderCampaignID    string
+	DefenderGeneralName   string
+	DefenderRulerPresent  bool
 }
 
 // Tribute represents an annual war tribute paid by a tributary to an overlord.
@@ -286,6 +919,8 @@ type WorldState struct {
 	UnderminedAlliances map[string]int                `json:"undermined_alliances"`
 	MilitaryPrisoners   map[string]map[string]int     `json:"military_prisoners"`
 	CivilianCaptives    map[string]map[string]float64 `json:"civilian_captives"`
+	CapturedPriests     map[string]map[string]int     `json:"captured_priests,omitempty"`
+	ProvinceOwners      map[string]string             `json:"province_owners,omitempty"`
 	TurnActionsUsed     []string                      `json:"turn_actions_used"`
 	Campaigns           []*Campaign                   `json:"campaigns"`
 	Chronicle           []string                      `json:"chronicle"`
@@ -327,6 +962,9 @@ func (w *WorldState) Normalize() {
 	if w.CivilianCaptives == nil {
 		w.CivilianCaptives = make(map[string]map[string]float64)
 	}
+	if w.CapturedPriests == nil {
+		w.CapturedPriests = make(map[string]map[string]int)
+	}
 	if w.TurnActionsUsed == nil {
 		w.TurnActionsUsed = []string{}
 	}
@@ -339,7 +977,7 @@ func (w *WorldState) Normalize() {
 	if w.NextCampaignNum <= 0 {
 		w.NextCampaignNum = 1
 	}
-	for _, n := range w.Nations {
+	for nid, n := range w.Nations {
 		if n.LastWeather == "" {
 			n.LastWeather = "Normal"
 		}
@@ -352,7 +990,66 @@ func (w *WorldState) Normalize() {
 		if n.Tech.Focus == "" {
 			n.Tech.Focus = "agronomy"
 		}
+		if n.ServiceTerm != "short_term" && n.ServiceTerm != "career" {
+			n.ServiceTerm = DefaultServiceTerm(n.DoctrineID)
+		}
+		if n.Policy.CaptivePolicy != "enslave" && n.Policy.CaptivePolicy != "hold_prisoners" {
+			n.Policy.CaptivePolicy = DefaultCaptivePolicy(nid, n.Policy.SlaveryPolicy)
+		}
+		n.Religion.Normalize(nid)
+		n.InitTroopCohorts()
 	}
+
+	// Migrate legacy saves that only have MilitaryPrisoners / CivilianCaptives maps (without Captives slices).
+	for _, holderID := range w.OrderedNationIDs() {
+		holder := w.Nations[holderID]
+		if holder == nil || len(holder.Captives) > 0 {
+			continue
+		}
+		if inner, ok := w.MilitaryPrisoners[holderID]; ok {
+			for _, originID := range w.OrderedNationIDs() {
+				if cnt := inner[originID]; cnt > 0 && originID != holderID {
+					holder.Captives = append(holder.Captives, CaptiveCohort{
+						OriginID:  originID,
+						Kind:      "military",
+						Status:    "prisoner",
+						Count:     cnt,
+						YearsHeld: 1,
+					})
+				}
+			}
+		}
+		if inner, ok := w.CivilianCaptives[holderID]; ok {
+			for _, originID := range w.OrderedNationIDs() {
+				if amt := inner[originID]; amt > 0.01 && originID != holderID {
+					// Legacy saves already added raided civilians to holder.Slaves.
+					holder.Captives = append(holder.Captives, CaptiveCohort{
+						OriginID:            originID,
+						Kind:                "civilian",
+						Status:              "slave",
+						AmountK:             RoundTo(amt, 3),
+						YearsHeld:           1,
+						ForeignRestiveYears: 3,
+					})
+				}
+			}
+		}
+		if inner, ok := w.CapturedPriests[holderID]; ok {
+			for _, originID := range w.OrderedNationIDs() {
+				if cnt := inner[originID]; cnt > 0 && originID != holderID {
+					holder.Captives = append(holder.Captives, CaptiveCohort{
+						OriginID:  originID,
+						Kind:      "priest",
+						Status:    "prisoner",
+						Count:     cnt,
+						YearsHeld: 1,
+					})
+				}
+			}
+		}
+	}
+	w.SyncCaptiveMaps()
+	w.NormalizeProvinces()
 }
 
 // OrderedNationIDs returns all nation IDs present in WorldState in deterministic canonical order.
@@ -490,6 +1187,66 @@ func (w *WorldState) TradePartnersOf(nationID string) []string {
 	return res
 }
 
+// SyncCaptiveMaps rebuilds MilitaryPrisoners, CivilianCaptives, and CapturedPriests from every nation's Captives cohorts.
+func (w *WorldState) SyncCaptiveMaps() {
+	milMap := make(map[string]map[string]int)
+	civMap := make(map[string]map[string]float64)
+	priestMap := make(map[string]map[string]int)
+	for _, holderID := range w.OrderedNationIDs() {
+		holder := w.Nations[holderID]
+		if holder == nil || len(holder.Captives) == 0 {
+			continue
+		}
+		// Prune empty cohorts in place
+		kept := holder.Captives[:0]
+		for _, c := range holder.Captives {
+			if c.OriginID == "" || c.OriginID == holderID {
+				continue
+			}
+			if c.Kind == "military" && c.Count > 0 {
+				kept = append(kept, c)
+				if milMap[holderID] == nil {
+					milMap[holderID] = make(map[string]int)
+				}
+				milMap[holderID][c.OriginID] += c.Count
+			} else if c.Kind == "priest" && c.Count > 0 {
+				kept = append(kept, c)
+				if priestMap[holderID] == nil {
+					priestMap[holderID] = make(map[string]int)
+				}
+				priestMap[holderID][c.OriginID] += c.Count
+			} else if c.Kind == "civilian" && c.AmountK > 0.01 {
+				c.AmountK = RoundTo(c.AmountK, 3)
+				kept = append(kept, c)
+				if civMap[holderID] == nil {
+					civMap[holderID] = make(map[string]float64)
+				}
+				civMap[holderID][c.OriginID] = RoundTo(civMap[holderID][c.OriginID]+c.AmountK, 3)
+			}
+		}
+		holder.Captives = kept
+	}
+	w.MilitaryPrisoners = milMap
+	w.CivilianCaptives = civMap
+	w.CapturedPriests = priestMap
+}
+
+func (n *Nation) appendCaptiveCohort(cohort CaptiveCohort) {
+	for i := range n.Captives {
+		c := &n.Captives[i]
+		if c.OriginID == cohort.OriginID && c.Kind == cohort.Kind && c.Status == cohort.Status &&
+			c.YearsHeld == cohort.YearsHeld && c.ForeignRestiveYears == cohort.ForeignRestiveYears {
+			if cohort.Kind == "military" || cohort.Kind == "priest" {
+				c.Count += cohort.Count
+			} else {
+				c.AmountK = RoundTo(c.AmountK+cohort.AmountK, 3)
+			}
+			return
+		}
+	}
+	n.Captives = append(n.Captives, cohort)
+}
+
 func (w *WorldState) GetMilitaryPrisoners(holderID, originID string) int {
 	if inner, ok := w.MilitaryPrisoners[holderID]; ok {
 		return inner[originID]
@@ -504,108 +1261,518 @@ func (w *WorldState) GetCivilianCaptives(holderID, originID string) float64 {
 	return 0.0
 }
 
+func (w *WorldState) GetCapturedPriests(holderID, originID string) int {
+	if inner, ok := w.CapturedPriests[holderID]; ok {
+		return inner[originID]
+	}
+	return 0
+}
+
+// TotalCapturedPriestsOf returns the total number of originID's priests currently held captive by all other realms.
+func (w *WorldState) TotalCapturedPriestsOf(originID string) int {
+	total := 0
+	for holderID, inner := range w.CapturedPriests {
+		if holderID != originID {
+			total += inner[originID]
+		}
+	}
+	return total
+}
+
+// CapturePriests records high-value priests captured during a temple raid (held for premium ransom).
+func (w *WorldState) CapturePriests(holderID, originID string, count int) {
+	if count <= 0 || holderID == originID {
+		return
+	}
+	holder := w.Nations[holderID]
+	if holder == nil {
+		return
+	}
+	holder.appendCaptiveCohort(CaptiveCohort{
+		OriginID:  originID,
+		Kind:      "priest",
+		Status:    "prisoner",
+		Count:     count,
+		YearsHeld: 0,
+	})
+	w.SyncCaptiveMaps()
+	w.NormalizeProvinces()
+}
+
+// ReleaseCapturedPriests releases up to count (or all if count < 0) captured priests held by holderID back to originID,
+// restoring priesthood satisfaction and civic morale in their homeland.
+func (w *WorldState) ReleaseCapturedPriests(holderID, originID string, count int) int {
+	holder := w.Nations[holderID]
+	if holder == nil {
+		return 0
+	}
+	held := w.GetCapturedPriests(holderID, originID)
+	if held <= 0 {
+		return 0
+	}
+	want := held
+	if count >= 0 {
+		want = Clamp(count, 0, held)
+	}
+	if want <= 0 {
+		return 0
+	}
+	rem := want
+	released := 0
+	for i := range holder.Captives {
+		if rem <= 0 {
+			break
+		}
+		c := &holder.Captives[i]
+		if c.OriginID != originID || c.Kind != "priest" || c.Count <= 0 {
+			continue
+		}
+		take := min(c.Count, rem)
+		c.Count -= take
+		rem -= take
+		released += take
+	}
+	w.SyncCaptiveMaps()
+	if released > 0 {
+		if origin := w.Nations[originID]; origin != nil && origin.Alive {
+			origin.Religion.PriesthoodSatisfaction = Clamp(origin.Religion.PriesthoodSatisfaction+math.Min(18.0, float64(released)*1.4), 0.0, 100.0)
+			origin.Stability = Clamp(origin.Stability+math.Min(4.0, float64(released)*0.25), 0.0, 100.0)
+		}
+	}
+	return released
+}
+
+// AddMilitaryPrisoners records captured enemy soldiers as held prisoners (paying upkeep).
 func (w *WorldState) AddMilitaryPrisoners(holderID, originID string, count int) {
 	if count <= 0 || holderID == originID {
 		return
 	}
-	inner, ok := w.MilitaryPrisoners[holderID]
-	if !ok {
-		inner = make(map[string]int)
-		w.MilitaryPrisoners[holderID] = inner
-	}
-	inner[originID] += count
-}
-
-func (w *WorldState) AddCivilianCaptives(holderID, originID string, amountK float64) {
-	if amountK <= 0.0 || holderID == originID {
+	holder := w.Nations[holderID]
+	if holder == nil {
 		return
 	}
-	inner, ok := w.CivilianCaptives[holderID]
-	if !ok {
-		inner = make(map[string]float64)
-		w.CivilianCaptives[holderID] = inner
+	holder.appendCaptiveCohort(CaptiveCohort{
+		OriginID:  originID,
+		Kind:      "military",
+		Status:    "prisoner",
+		Count:     count,
+		YearsHeld: 0,
+	})
+	w.SyncCaptiveMaps()
+	w.NormalizeProvinces()
+}
+
+// AddCivilianCaptives records raided civilians already present in holder.Slaves (backwards-compatible helper).
+func (w *WorldState) AddCivilianCaptives(holderID, originID string, amountK float64) {
+	if amountK <= 0.01 || holderID == originID {
+		return
 	}
-	inner[originID] = RoundTo(inner[originID]+amountK, 3)
+	holder := w.Nations[holderID]
+	if holder == nil {
+		return
+	}
+	holder.appendCaptiveCohort(CaptiveCohort{
+		OriginID:            originID,
+		Kind:                "civilian",
+		Status:              "slave",
+		AmountK:             RoundTo(amountK, 3),
+		YearsHeld:           0,
+		ForeignRestiveYears: ForeignSlaveRestYears,
+	})
+	w.SyncCaptiveMaps()
+	w.NormalizeProvinces()
+}
+
+// CaptureMilitary processes soldiers captured in battle according to holder's CaptivePolicy
+// ("enslave" -> adds to holder.Slaves with foreign restiveness; "hold_prisoners" -> held for upkeep).
+// Returns true if the captives were immediately enslaved.
+func (w *WorldState) CaptureMilitary(holderID, originID string, count int) bool {
+	if count <= 0 || holderID == originID {
+		return false
+	}
+	holder := w.Nations[holderID]
+	if holder == nil {
+		return false
+	}
+	if holder.Policy.CaptivePolicy == "enslave" {
+		holder.Slaves += float64(count) / 1000.0
+		holder.appendCaptiveCohort(CaptiveCohort{
+			OriginID:            originID,
+			Kind:                "military",
+			Status:              "slave",
+			Count:               count,
+			YearsHeld:           0,
+			ForeignRestiveYears: ForeignSlaveRestYears,
+		})
+		// Immediate restiveness shock when newly captured enemy soldiers are put in chains
+		shock := math.Min(12.0, (float64(count)/math.Max(5000.0, holder.Slaves*1000.0))*22.0)
+		holder.SlaveUnrest = Clamp(holder.SlaveUnrest+shock, 0.0, 100.0)
+		w.SyncCaptiveMaps()
+		return true
+	}
+	holder.appendCaptiveCohort(CaptiveCohort{
+		OriginID:  originID,
+		Kind:      "military",
+		Status:    "prisoner",
+		Count:     count,
+		YearsHeld: 0,
+	})
+	w.SyncCaptiveMaps()
+	return false
+}
+
+// CaptureCivilians processes civilians captured in raids/conquests according to holder's CaptivePolicy.
+// Caller must already have subtracted amountK from origin's population.
+// Returns true if the captives were immediately enslaved.
+func (w *WorldState) CaptureCivilians(holderID, originID string, amountK float64) bool {
+	if amountK <= 0.01 || holderID == originID {
+		return false
+	}
+	holder := w.Nations[holderID]
+	if holder == nil {
+		return false
+	}
+	amt := RoundTo(amountK, 3)
+	if holder.Policy.CaptivePolicy == "enslave" {
+		holder.Slaves += amt
+		holder.appendCaptiveCohort(CaptiveCohort{
+			OriginID:            originID,
+			Kind:                "civilian",
+			Status:              "slave",
+			AmountK:             amt,
+			YearsHeld:           0,
+			ForeignRestiveYears: ForeignSlaveRestYears,
+		})
+		shock := math.Min(8.0, (amt/math.Max(5.0, holder.Slaves))*14.0)
+		holder.SlaveUnrest = Clamp(holder.SlaveUnrest+shock, 0.0, 100.0)
+		w.SyncCaptiveMaps()
+		return true
+	}
+	holder.appendCaptiveCohort(CaptiveCohort{
+		OriginID:  originID,
+		Kind:      "civilian",
+		Status:    "prisoner",
+		AmountK:   amt,
+		YearsHeld: 0,
+	})
+	w.SyncCaptiveMaps()
+	return false
+}
+
+// ReleaseMilitaryPrisonersDetailed releases up to count (or all if count < 0) military captives of originID
+// held by holderID (either as prisoners or enslaved). Only up to origin's SustainableTroops rejoin StandingTroops;
+// any excess returning soldiers demobilize directly into origin's civilian population.
+func (w *WorldState) ReleaseMilitaryPrisonersDetailed(holderID, originID string, count int) (total int, toArmy int, toCivilians int) {
+	holder := w.Nations[holderID]
+	if holder == nil {
+		return 0, 0, 0
+	}
+	held := w.GetMilitaryPrisoners(holderID, originID)
+	if held <= 0 {
+		return 0, 0, 0
+	}
+	want := held
+	if count >= 0 {
+		want = Clamp(count, 0, held)
+	}
+	if want <= 0 {
+		return 0, 0, 0
+	}
+
+	remaining := want
+	fromPrisoners := 0
+	fromSlaves := 0
+
+	// Take from "prisoner" cohorts first, then "slave" cohorts
+	for _, status := range []string{"prisoner", "slave"} {
+		for i := range holder.Captives {
+			if remaining <= 0 {
+				break
+			}
+			c := &holder.Captives[i]
+			if c.OriginID != originID || c.Kind != "military" || c.Status != status || c.Count <= 0 {
+				continue
+			}
+			take := min(c.Count, remaining)
+			if status == "slave" {
+				// Ensure holder.Slaves actually has enough headcount to release (guarding against float epsilon)
+				maxFromSlaves := int(math.Floor(math.Max(0.0, holder.Slaves)*1000.0 + 1e-6))
+				actualTake := min(take, maxFromSlaves)
+				c.Count -= take // remove full tracked cohort share even if slaves were depleted
+				holder.Slaves = math.Max(0.0, holder.Slaves-float64(actualTake)/1000.0)
+				fromSlaves += actualTake
+			} else {
+				c.Count -= take
+				fromPrisoners += take
+			}
+			remaining -= take
+		}
+	}
+	w.SyncCaptiveMaps()
+
+	total = fromPrisoners + fromSlaves
+	if total <= 0 {
+		return 0, 0, 0
+	}
+
+	if origin := w.Nations[originID]; origin != nil && origin.Alive {
+		sust := origin.SustainableTroops(w)
+		room := max(0, sust-origin.StandingTroops)
+		toArmy = min(total, room)
+		toCivilians = total - toArmy
+		if toArmy > 0 {
+			origin.StandingTroops += toArmy
+			origin.AddTroopsToCohorts(toArmy, origin.ServiceTerm, 1)
+		}
+		if toCivilians > 0 {
+			origin.ReturnSoldiersToCivilians(toCivilians)
+		}
+	}
+	return total, toArmy, toCivilians
 }
 
 // ReleaseMilitaryPrisoners releases up to count (or all if count < 0) military prisoners held by holderID back to originID.
 func (w *WorldState) ReleaseMilitaryPrisoners(holderID, originID string, count int) int {
-	held := w.GetMilitaryPrisoners(holderID, originID)
-	if held <= 0 {
-		return 0
-	}
-	toRelease := held
-	if count >= 0 {
-		toRelease = Clamp(count, 0, held)
-	}
-	if toRelease <= 0 {
-		return 0
-	}
-	rem := held - toRelease
-	if rem > 0 {
-		w.MilitaryPrisoners[holderID][originID] = rem
-	} else {
-		delete(w.MilitaryPrisoners[holderID], originID)
-		if len(w.MilitaryPrisoners[holderID]) == 0 {
-			delete(w.MilitaryPrisoners, holderID)
-		}
-	}
-	if origin := w.Nations[originID]; origin != nil && origin.Alive {
-		origin.StandingTroops += toRelease
-	}
-	return toRelease
+	total, _, _ := w.ReleaseMilitaryPrisonersDetailed(holderID, originID, count)
+	return total
 }
 
 // ReleaseCivilianCaptives releases up to amountK (or all if amountK < 0) civilian captives held by holderID back to originID.
 func (w *WorldState) ReleaseCivilianCaptives(holderID, originID string, amountK float64) float64 {
+	holder := w.Nations[holderID]
+	if holder == nil {
+		return 0.0
+	}
 	held := w.GetCivilianCaptives(holderID, originID)
-	if held <= 0.0 {
+	if held <= 0.01 {
 		return 0.0
 	}
-	toRelease := held
+	want := held
 	if amountK >= 0.0 {
-		toRelease = Clamp(amountK, 0.0, held)
+		want = Clamp(amountK, 0.0, held)
 	}
-	if toRelease <= 0.0 {
+	if want <= 0.01 {
 		return 0.0
 	}
-	rem := RoundTo(math.Max(0.0, held-toRelease), 3)
-	if rem > 0.01 {
-		w.CivilianCaptives[holderID][originID] = rem
-	} else {
-		delete(w.CivilianCaptives[holderID], originID)
-		if len(w.CivilianCaptives[holderID]) == 0 {
-			delete(w.CivilianCaptives, holderID)
+
+	remaining := want
+	actual := 0.0
+	for _, status := range []string{"prisoner", "slave"} {
+		for i := range holder.Captives {
+			if remaining <= 0.001 {
+				break
+			}
+			c := &holder.Captives[i]
+			if c.OriginID != originID || c.Kind != "civilian" || c.Status != status || c.AmountK <= 0.001 {
+				continue
+			}
+			take := math.Min(c.AmountK, remaining)
+			c.AmountK = RoundTo(math.Max(0.0, c.AmountK-take), 3)
+			if status == "slave" {
+				fromSlaves := math.Min(take, math.Max(0.0, holder.Slaves))
+				holder.Slaves = math.Max(0.0, holder.Slaves-fromSlaves)
+				actual += fromSlaves
+			} else {
+				actual += take
+			}
+			remaining -= take
 		}
 	}
-	holder := w.Nations[holderID]
-	origin := w.Nations[originID]
-	actual := toRelease
-	if holder != nil {
-		actual = math.Min(toRelease, math.Max(0.0, holder.Slaves))
-		holder.Slaves = math.Max(0.0, holder.Slaves-actual)
-	}
-	if origin != nil && origin.Alive && actual > 0.0 {
+	w.SyncCaptiveMaps()
+
+	if origin := w.Nations[originID]; origin != nil && origin.Alive && actual > 0.0 {
 		origin.Smallholders += actual
 	}
 	return RoundTo(actual, 2)
 }
 
-// ReturnedPrisoners summarizes prisoners returned on both sides of a treaty.
-type ReturnedPrisoners struct {
-	MilToA int
-	MilToB int
-	CivToA float64
-	CivToB float64
+// EnslaveHeldPrisoners converts all currently held prisoners of nationID into foreign slaves,
+// ending prisoner upkeep immediately but swelling nation.Slaves and sparking foreign slave restiveness.
+func (w *WorldState) EnslaveHeldPrisoners(nationID string) (int, float64) {
+	nation := w.Nations[nationID]
+	if nation == nil {
+		return 0, 0.0
+	}
+	mil := 0
+	civK := 0.0
+	for i := range nation.Captives {
+		c := &nation.Captives[i]
+		if c.Status != "prisoner" {
+			continue
+		}
+		if c.Kind == "military" && c.Count > 0 {
+			mil += c.Count
+			nation.Slaves += float64(c.Count) / 1000.0
+			c.Status = "slave"
+			c.YearsHeld = 0
+			c.ForeignRestiveYears = ForeignSlaveRestYears
+		} else if c.Kind == "civilian" && c.AmountK > 0.01 {
+			civK += c.AmountK
+			nation.Slaves += c.AmountK
+			c.Status = "slave"
+			c.YearsHeld = 0
+			c.ForeignRestiveYears = ForeignSlaveRestYears
+		}
+	}
+	totalAddedK := float64(mil)/1000.0 + civK
+	if totalAddedK > 0 {
+		shock := math.Min(18.0, (totalAddedK/math.Max(5.0, nation.Slaves))*28.0+(float64(mil)/1000.0)*1.2)
+		nation.SlaveUnrest = Clamp(nation.SlaveUnrest+shock, 0.0, 100.0)
+	}
+	w.SyncCaptiveMaps()
+	return mil, RoundTo(civK, 2)
 }
 
-// ReturnAllPrisonersBetween returns all military and civilian prisoners held on both sides between aID and bID.
+// FreeEligiblePrisoners frees and resettles prisoners held for >= MinPrisonerFreeYears (2 years)
+// into nationID's civilian population. Newly freed foreign captives introduce civilian unhappiness.
+func (w *WorldState) FreeEligiblePrisoners(nationID string) (int, float64, float64) {
+	nation := w.Nations[nationID]
+	if nation == nil {
+		return 0, 0.0, 0.0
+	}
+	mil := 0
+	civK := 0.0
+	freedByOrigin := make(map[string]float64)
+	kept := nation.Captives[:0]
+	for _, c := range nation.Captives {
+		if c.Status == "prisoner" && c.YearsHeld >= MinPrisonerFreeYears {
+			if c.Kind == "military" && c.Count > 0 {
+				mil += c.Count
+				freedByOrigin[c.OriginID] += float64(c.Count) / 1000.0
+				continue
+			}
+			if c.Kind == "civilian" && c.AmountK > 0.01 {
+				civK += c.AmountK
+				freedByOrigin[c.OriginID] += c.AmountK
+				continue
+			}
+		}
+		kept = append(kept, c)
+	}
+	nation.Captives = kept
+	freedK := float64(mil)/1000.0 + civK
+	if freedK <= 0.001 {
+		return 0, 0.0, 0.0
+	}
+	nation.Smallholders += freedK * 0.55
+	nation.UrbanFree += freedK * 0.45
+	for _, origID := range w.OrderedNationIDs() {
+		if amt := freedByOrigin[origID]; amt > 0.01 {
+			if orig := w.Nations[origID]; orig != nil {
+				nation.Religion.BlendForeignPopulation(orig.Religion.StateReligionID, amt, nation.TotalPopulation())
+			}
+		}
+	}
+	// Unhappiness from integrating newly freed foreign captives (scales smoothly with share of populace)
+	share := freedK / math.Max(15.0, nation.FreePopulation())
+	stabHit := RoundTo(Clamp(0.2+share*55.0, 0.2, 12.0), 1)
+	nation.Stability = Clamp(nation.Stability-stabHit, 0.0, 100.0)
+	nation.AssimilationUnrest = Clamp(nation.AssimilationUnrest+stabHit*1.25, 0.0, 25.0)
+	w.SyncCaptiveMaps()
+	return mil, RoundTo(civK, 2), stabHit
+}
+
+// ManumitEligibleForeignSlaves frees up to fraction (0..1) of foreign slaves held >= MinSlaveManumitYears (3 years)
+// into nationID's civilian population. Requires SlaveryPolicy == "restrict_manumit".
+func (w *WorldState) ManumitEligibleForeignSlaves(nationID string, fraction float64) (float64, float64) {
+	nation := w.Nations[nationID]
+	if nation == nil || nation.Policy.SlaveryPolicy != "restrict_manumit" || fraction <= 0 {
+		return 0.0, 0.0
+	}
+	fraction = Clamp(fraction, 0.0, 1.0)
+	freedK := 0.0
+	freedByOrigin := make(map[string]float64)
+	kept := nation.Captives[:0]
+	for _, c := range nation.Captives {
+		if c.Status == "slave" && c.YearsHeld >= MinSlaveManumitYears {
+			if c.Kind == "military" && c.Count > 0 {
+				freeCnt := int(math.Round(float64(c.Count) * fraction))
+				if fraction >= 0.999 || freeCnt >= c.Count {
+					freeCnt = c.Count
+				}
+				if freeCnt > 0 {
+					amtK := math.Min(float64(freeCnt)/1000.0, math.Max(0.0, nation.Slaves))
+					nation.Slaves = math.Max(0.0, nation.Slaves-amtK)
+					freedK += amtK
+					freedByOrigin[c.OriginID] += amtK
+					c.Count -= freeCnt
+				}
+				if c.Count > 0 {
+					kept = append(kept, c)
+				}
+				continue
+			}
+			if c.Kind == "civilian" && c.AmountK > 0.01 {
+				freeAmt := RoundTo(c.AmountK*fraction, 3)
+				if fraction >= 0.999 || freeAmt >= c.AmountK-0.01 {
+					freeAmt = c.AmountK
+				}
+				if freeAmt > 0.005 {
+					amtK := math.Min(freeAmt, math.Max(0.0, nation.Slaves))
+					nation.Slaves = math.Max(0.0, nation.Slaves-amtK)
+					freedK += amtK
+					freedByOrigin[c.OriginID] += amtK
+					c.AmountK = RoundTo(math.Max(0.0, c.AmountK-freeAmt), 3)
+				}
+				if c.AmountK > 0.01 {
+					kept = append(kept, c)
+				}
+				continue
+			}
+		}
+		kept = append(kept, c)
+	}
+	nation.Captives = kept
+	if freedK <= 0.005 {
+		w.SyncCaptiveMaps()
+		return 0.0, 0.0
+	}
+	nation.Smallholders += freedK * 0.45
+	nation.UrbanFree += freedK * 0.55
+	for _, origID := range w.OrderedNationIDs() {
+		if amt := freedByOrigin[origID]; amt > 0.01 {
+			if orig := w.Nations[origID]; orig != nil {
+				nation.Religion.BlendForeignPopulation(orig.Religion.StateReligionID, amt, nation.TotalPopulation())
+			}
+		}
+	}
+	share := freedK / math.Max(15.0, nation.FreePopulation())
+	stabHit := RoundTo(Clamp(0.2+share*48.0, 0.2, 10.0), 1)
+	nation.Stability = Clamp(nation.Stability-stabHit, 0.0, 100.0)
+	nation.AssimilationUnrest = Clamp(nation.AssimilationUnrest+stabHit*1.1, 0.0, 25.0)
+	w.SyncCaptiveMaps()
+	return RoundTo(freedK, 2), stabHit
+}
+
+// ReturnedPrisoners summarizes prisoners returned on both sides of a treaty.
+type ReturnedPrisoners struct {
+	MilToA     int
+	MilToAArm  int
+	MilToACiv  int
+	MilToB     int
+	MilToBArm  int
+	MilToBCiv  int
+	CivToA     float64
+	CivToB     float64
+	PriestsToA int
+	PriestsToB int
+}
+
+// ReturnAllPrisonersBetween returns all military, civilian, and priest captives held on both sides between aID and bID.
 func (w *WorldState) ReturnAllPrisonersBetween(aID, bID string) ReturnedPrisoners {
+	milA, armA, civAFromMil := w.ReleaseMilitaryPrisonersDetailed(bID, aID, -1)
+	milB, armB, civBFromMil := w.ReleaseMilitaryPrisonersDetailed(aID, bID, -1)
 	return ReturnedPrisoners{
-		MilToA: w.ReleaseMilitaryPrisoners(bID, aID, -1),
-		MilToB: w.ReleaseMilitaryPrisoners(aID, bID, -1),
-		CivToA: w.ReleaseCivilianCaptives(bID, aID, -1),
-		CivToB: w.ReleaseCivilianCaptives(aID, bID, -1),
+		MilToA:     milA,
+		MilToAArm:  armA,
+		MilToACiv:  civAFromMil,
+		MilToB:     milB,
+		MilToBArm:  armB,
+		MilToBCiv:  civBFromMil,
+		CivToA:     w.ReleaseCivilianCaptives(bID, aID, -1),
+		CivToB:     w.ReleaseCivilianCaptives(aID, bID, -1),
+		PriestsToA: w.ReleaseCapturedPriests(bID, aID, -1),
+		PriestsToB: w.ReleaseCapturedPriests(aID, bID, -1),
 	}
 }
 

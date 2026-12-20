@@ -34,6 +34,7 @@ func isReactivePrompt(prompt string) bool {
 	for _, kw := range []string{
 		"Choose Round",
 		"Ride out to visit",
+		"home militia",
 		"military passage",
 		"Force passage",
 		"Stay in the field",

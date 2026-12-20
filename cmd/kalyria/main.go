@@ -7,10 +7,13 @@ import (
 	"strconv"
 
 	"kalyria/internal/cli"
+	"kalyria/internal/web"
 )
 
 func main() {
 	noColor := flag.Bool("no-color", false, "Disable ANSI terminal colors.")
+	webMode := flag.Bool("web", false, "Launch the graphical web interface in a local HTTP server.")
+	webAddr := flag.String("addr", "127.0.0.1:8080", "Listen address for --web mode (e.g. 127.0.0.1:8080).")
 	loadPath := flag.String("load", "", "Load a saved game JSON file directly.")
 	serveSock := flag.String("serve", "", "Serve an interactive step-by-step session on a Unix domain socket.")
 	connectSock := flag.String("connect", "", "Connect to a running --serve session socket (peek current screen, or pass --send).")
@@ -41,6 +44,19 @@ func main() {
 	var seedPtr *int64
 	if seedSet {
 		seedPtr = &seedVal
+	}
+
+	if *webMode {
+		srv, err := web.NewServer(*saveDir, *mapDir, *loadPath, seedPtr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "web server error: %v\n", err)
+			os.Exit(1)
+		}
+		if err := srv.ListenAndServe(*webAddr); err != nil {
+			fmt.Fprintf(os.Stderr, "web server failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	if *connectSock != "" {

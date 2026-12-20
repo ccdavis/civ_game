@@ -62,14 +62,36 @@ func RunAIDomesticPolicy(nation *Nation, world *WorldState, rng *RNG) []string {
 		p.CoinPolicy = "sound_coin"
 	}
 
-	// 4. Slavery & Tech patronage
-	if nation.SlaveUnrest > 48.0 {
+	// 4. Slavery, captive policy & tech patronage
+	if nation.SlaveUnrest > 48.0 || nation.SlaveRatio() > 0.42 {
 		p.SlaveryPolicy = "restrict_manumit"
-	} else if nation.Warlikeness >= 8 && nation.SlaveUnrest < 30.0 {
+		p.CaptivePolicy = "hold_prisoners"
+	} else if nation.Warlikeness >= 8 && nation.SlaveUnrest < 30.0 && nation.SlaveRatio() < 0.35 {
 		p.SlaveryPolicy = "expand_slavery"
+		p.CaptivePolicy = "enslave"
 	} else {
 		p.SlaveryPolicy = "status_quo"
+		if nation.SlaveUnrest < 35.0 && nation.SlaveRatio() < 0.32 && nation.ID != "veldria" {
+			p.CaptivePolicy = "enslave"
+		} else {
+			p.CaptivePolicy = "hold_prisoners"
+		}
 	}
+
+	// Manage long-held prisoners so AI realms don't pay camp upkeep indefinitely
+	heldMil, heldCiv := nation.HeldPrisonerCounts()
+	if heldMil > 0 || heldCiv > 0.01 {
+		pCoin, _ := nation.PrisonerUpkeep()
+		eligMil, eligCiv := nation.EligiblePrisonerCounts()
+		if (eligMil > 0 || eligCiv > 0.01) && (nation.Treasury < 140.0 || pCoin >= 12.0) && nation.Stability >= 56.0 {
+			world.FreeEligiblePrisoners(nation.ID)
+		} else if nation.Treasury < 80.0 && pCoin >= 8.0 && nation.SlaveUnrest < 32.0 && nation.SlaveRatio() < 0.28 {
+			world.EnslaveHeldPrisoners(nation.ID)
+		}
+	}
+
+	// 4b. Temples & priesthood policy
+	RunAIReligionPolicy(nation, world, rng)
 
 	if nation.Treasury > 180.0 && nation.Industriousness >= 7 {
 		if nation.SlaveRatio() < 0.32 {
@@ -83,15 +105,21 @@ func RunAIDomesticPolicy(nation *Nation, world *WorldState, rng *RNG) []string {
 		p.TechPatronage = "modest"
 	}
 
-	// 5. Army recruitment & fleet building
+	// 5. Army recruitment & fleet building (draws from civilian populace & respects sustainable ceiling)
 	maxPool := nation.MaxLevyPool(doc)
-	desiredTroops := int(math.Min(float64(maxPool)*0.65, float64(3500+nation.Warlikeness*800+len(world.EnemiesOf(nation.ID))*2500)))
-	if nation.StandingTroops < desiredTroops && nation.Treasury > 110.0 && nation.GrainStores > 50.0 {
+	sustCap := nation.SustainableTroops(world)
+	effCap := min(maxPool, max(sustCap, 2500))
+	desiredTroops := int(math.Min(float64(effCap)*0.75, float64(3500+nation.Warlikeness*800+len(world.EnemiesOf(nation.ID))*2500)))
+	if nation.StandingTroops < desiredTroops && nation.Treasury > 95.0 && nation.GrainStores > 45.0 {
 		recruit := min(1500, desiredTroops-nation.StandingTroops)
-		cost := (float64(recruit) / 1000.0) * 32.0
-		if nation.Treasury > cost+50.0 {
-			nation.Treasury -= cost
-			nation.StandingTroops += recruit
+		for recruit >= 400 {
+			costCoin, costGrain := nation.QuoteRecruitCost(recruit, nation.ServiceTerm)
+			if nation.Treasury > costCoin+45.0 && nation.GrainStores > costGrain+20.0 {
+				if okR, _ := RecruitTroops(nation, recruit); okR {
+					break
+				}
+			}
+			recruit -= 300
 		}
 	}
 
@@ -408,16 +436,62 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 			}
 		}
 
+		// 1c. Intolerant monotheistic friction with rival-faith neighbors
+		myRelSpec := Religions[nation.Religion.StateReligionID]
+		if myRelSpec.Intolerant && nation.Religion.PriesthoodInfluence >= 55.0 && rng.Float64() < 0.14 {
+			for _, nb := range neighbors {
+				if other := world.Nations[nb]; other != nil && other.Alive &&
+					!world.AtWar(nid, nb) && !world.IsAllied(nid, nb) &&
+					!ReligionsShareParent(nation.Religion.StateReligionID, other.Religion.StateReligionID) {
+					world.AdjustRelation(nid, nb, -2)
+					break
+				}
+			}
+		}
+
+		// 1d. AI realms pay ransom to recover their captured priests from other AI realms
+		for _, holderID := range world.OrderedNationIDs() {
+			if holderID == nid || holderID == world.PlayerID {
+				continue
+			}
+			heldP := world.GetCapturedPriests(holderID, nid)
+			if heldP <= 0 {
+				continue
+			}
+			holder := world.Nations[holderID]
+			if holder == nil || !holder.Alive {
+				continue
+			}
+			cost := RoundTo(float64(heldP)*PriestRansomCoin, 1)
+			avail := nation.Treasury*0.50 + nation.Religion.TempleWealth*0.60
+			if avail >= cost && rng.Float64() < 0.65 {
+				fromT := math.Min(nation.Religion.TempleWealth*0.60, cost)
+				nation.Religion.TempleWealth -= fromT
+				fromTreas := math.Min(nation.Treasury, cost-fromT)
+				nation.Treasury -= fromTreas
+				holder.Treasury += fromT + fromTreas
+				world.ReleaseCapturedPriests(holderID, nid, heldP)
+				chronicleNotes = append(chronicleNotes, fmt.Sprintf(
+					"%s ransomed %d captured %s home from %s for %.0f coin.",
+					nation.ShortName, heldP, Pluralize(heldP, "priest", "priests"), holder.ShortName, fromT+fromTreas,
+				))
+			}
+		}
+
 		// 2. Consider declaring war
 		if len(world.EnemiesOf(nid)) == 0 && nation.Stability > 46.0 && nation.StandingTroops >= 4000 && nation.GrainStores > 35.0 {
 			warDrive := (float64(nation.Warlikeness) / 10.0) * 0.18
 			if (nation.Greer.CollapseStage == 1 || nation.Greer.CollapseStage == 2) && nation.Warlikeness >= 6 {
 				warDrive += 0.06
 			}
+			if myRelSpec.UrgesConquest && nation.Religion.PriesthoodInfluence >= 55.0 {
+				warDrive += 0.04
+			}
 			if rng.Float64() < warDrive {
 				type scoredTarget struct {
-					score float64
-					id    string
+					score            float64
+					id               string
+					religiousPretext bool
 				}
 				var targets []scoredTarget
 				for _, nb := range neighbors {
@@ -436,8 +510,14 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 					if targetN.Greer.CollapseStage >= 2 {
 						score += 18.0
 					}
+					relPretext := false
+					if myRelSpec.UrgesConquest && nation.Religion.PriesthoodInfluence >= 55.0 &&
+						!ReligionsShareParent(nation.Religion.StateReligionID, targetN.Religion.StateReligionID) {
+						score += 14.0
+						relPretext = true
+					}
 					if score > 6.0 {
-						targets = append(targets, scoredTarget{score: score, id: nb})
+						targets = append(targets, scoredTarget{score: score, id: nb, religiousPretext: relPretext})
 					}
 				}
 				if len(targets) > 0 {
@@ -445,6 +525,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 						return cmp.Compare(b.score, a.score)
 					})
 					targetID := targets[0].id
+					isReligiousPretext := targets[0].religiousPretext
 					world.RemoveTradePact(nid, targetID)
 					for _, tid := range []string{nid, targetID} {
 						if info, ok := world.Tributes[tid]; ok && (info.Overlord == nid || info.Overlord == targetID) {
@@ -504,6 +585,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 							GeneralName:     cmdName,
 							SupplyLevel:     100.0,
 							SurpriseAttack:  true,
+							TransitPath:     []string{nid, targetID},
 						}
 						world.NextCampaignNum++
 						world.Campaigns = append(world.Campaigns, camp)
@@ -511,6 +593,12 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 						chronicleNotes = append(chronicleNotes, fmt.Sprintf(
 							"SURPRISE ATTACK! %s broke the peace without warning and struck %s with %s troops under %s (%s)!",
 							nation.Name, world.Nations[targetID].Name, FormatComma(commit), cmdName, FormatObjective(objective),
+						))
+					} else if isReligiousPretext {
+						nation.Religion.PriesthoodSatisfaction = Clamp(nation.Religion.PriesthoodSatisfaction+8.0, 0.0, 100.0)
+						chronicleNotes = append(chronicleNotes, fmt.Sprintf(
+							"WAR DECLARED! Urged on by %s as a pretext to spread %s and seize territory, %s declared war on %s!",
+							nation.Religion.PriesthoodName, myRelSpec.ShortName, nation.Name, world.Nations[targetID].Name,
 						))
 					} else {
 						chronicleNotes = append(chronicleNotes, fmt.Sprintf(
@@ -649,6 +737,10 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 					terrain = "coastal"
 				}
 				cmdName := PickCampaignCommander(world, nation)
+				pathNodes := slices.Clone(route.Path)
+				if len(pathNodes) < 2 {
+					pathNodes = []string{nid, effTargetID}
+				}
 				camp := &Campaign{
 					ID:              fmt.Sprintf("C%d", world.NextCampaignNum),
 					AttackerID:      nid,
@@ -660,6 +752,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 					Terrain:         terrain,
 					GeneralName:     cmdName,
 					SupplyLevel:     100.0,
+					TransitPath:     pathNodes,
 				}
 				world.NextCampaignNum++
 				world.Campaigns = append(world.Campaigns, camp)

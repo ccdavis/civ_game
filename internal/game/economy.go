@@ -38,6 +38,7 @@ type GrainBalance struct {
 	Fisheries        float64
 	PopNeed          float64
 	ArmyNeed         float64
+	PrisonerNeed     float64
 	TotalNeed        float64
 	WarDisruptionPct float64
 	Net              float64
@@ -63,7 +64,16 @@ func computeWarDisruption(nation *Nation, world *WorldState) (float64, int) {
 			(float64(deployedTroops)/math.Max(1.0, nation.Smallholders*1000.0))*(1.0-doc.StandingRatio)*0.45,
 		)
 	}
-	warDisruption := math.Min(0.28, float64(activeWars)*0.045+float64(activeCampaigns)*0.03+militiaHarvestHit)
+	emergencyMilitiaHit := 0.0
+	if nation.MilitiaInitialThisYear > 0 {
+		totalFreeBefore := nation.FreePopulation() + float64(nation.MilitiaInitialThisYear)/1000.0
+		emergencyMilitiaHit = math.Min(0.22, (float64(nation.MilitiaInitialThisYear)/math.Max(1.0, totalFreeBefore*1000.0))*0.65)
+	}
+	capDisrupt := 0.28
+	if emergencyMilitiaHit > 0 {
+		capDisrupt = 0.38
+	}
+	warDisruption := math.Min(capDisrupt, float64(activeWars)*0.045+float64(activeCampaigns)*0.03+militiaHarvestHit+emergencyMilitiaHit)
 	return warDisruption, deployedTroops
 }
 
@@ -172,7 +182,8 @@ func EstimateGrainBalance(nation *Nation, world *WorldState, weatherMult float64
 
 	armyGrain := (float64(nation.StandingTroops)/1000.0)*doc.UpkeepGrainPerK + (float64(deployedTroops)/1000.0)*1.2
 	popGrainNeed := nation.TotalPopulation() * 0.88
-	totalNeed := popGrainNeed + armyGrain
+	_, prisonerGrain := nation.PrisonerUpkeep()
+	totalNeed := popGrainNeed + armyGrain + prisonerGrain
 	net := grainHarvest + totalTradeInflow - totalNeed
 
 	return GrainBalance{
@@ -182,10 +193,86 @@ func EstimateGrainBalance(nation *Nation, world *WorldState, weatherMult float64
 		Fisheries:        RoundTo(coastalFisheries, 1),
 		PopNeed:          RoundTo(popGrainNeed, 1),
 		ArmyNeed:         RoundTo(armyGrain, 1),
+		PrisonerNeed:     RoundTo(prisonerGrain, 1),
 		TotalNeed:        RoundTo(totalNeed, 1),
 		WarDisruptionPct: RoundTo(warDisruption*80.0, 1),
 		Net:              RoundTo(net, 1),
 	}
+}
+
+// EstimateArmyCoinBudget estimates annual coin available for army upkeep at >= moderate tax baseline.
+func EstimateArmyCoinBudget(nation *Nation, world *WorldState) float64 {
+	g := nation.Greer
+	p := nation.Policy
+	t := nation.Tech
+
+	taxRates := map[string]float64{"low": 0.72, "moderate": 1.00, "heavy": 1.28, "punitive": 1.52}
+	taxMult, ok := taxRates[p.TaxLevel]
+	if !ok {
+		taxMult = 1.0
+	}
+	effTax := math.Max(1.0, taxMult)
+
+	ruralCoin := nation.Smallholders * 0.65 * (0.25 + 0.75*nation.Monetization)
+	urbanCoin := nation.UrbanFree * (1.75 + 0.22*float64(t.Mechanics)) * (0.45 + 0.55*nation.Monetization)
+	estateCoin := nation.Slaves * nation.EstateShare * 1.15 * (0.35 + 0.65*nation.Monetization)
+	mineCoin := (g.MineReserves / 75.0) * 42.0 * (0.5 + 0.5*nation.Monetization)
+	tradeCoin := 0.0
+	tributeIn, tributeOut := 0.0, 0.0
+	if world != nil {
+		tradeCoin = float64(len(world.TradePartnersOf(nation.ID))) * (22.0 + nation.UrbanFree*0.30) * nation.CoinPurity
+		for tribID, info := range world.Tributes {
+			if info.Overlord == nation.ID && world.Nations[tribID] != nil && world.Nations[tribID].Alive && !world.AtWar(tribID, nation.ID) {
+				tributeIn += info.Amount
+			} else if tribID == nation.ID && world.Nations[info.Overlord] != nil && world.Nations[info.Overlord].Alive && !world.AtWar(tribID, info.Overlord) {
+				tributeOut += info.Amount
+			}
+		}
+	}
+	grossCoin := (ruralCoin+urbanCoin+estateCoin+mineCoin)*effTax*(0.85+0.15*nation.CoinPurity) + tradeCoin + tributeIn
+
+	fleetCoin := float64(nation.Fleet) * 0.70
+	capStanceMult := 1.0
+	if p.CapitalStance == "expand" {
+		capStanceMult = 1.25
+	} else if p.CapitalStance == "retrench" {
+		capStanceMult = 0.72
+	}
+	capitalCoin := g.Capital * 0.48 * capStanceMult
+	patronageCoin, ok := PatronageCosts[p.TechPatronage]
+	if !ok {
+		patronageCoin = 16.0
+	}
+	reformCoin := 0.0
+	if nation.ReformTargetID != nil && nation.ReformYearsLeft > 0 {
+		targetDoc := Doctrines[*nation.ReformTargetID]
+		reformCoin = targetDoc.ReformCostCoin / float64(max(1, targetDoc.ReformYears))
+	}
+	prisonerCoin, _ := nation.PrisonerUpkeep()
+	return grossCoin - (fleetCoin + capitalCoin + patronageCoin + reformCoin + prisonerCoin + tributeOut)
+}
+
+// SustainableTroops returns the maximum standing army size the nation can sustain given manpower, grain, and coin.
+func (n *Nation) SustainableTroops(world *WorldState) int {
+	doc := Doctrines[n.DoctrineID]
+	maxPool := n.MaxLevyPool(doc)
+	if world == nil {
+		return maxPool
+	}
+	gb := EstimateGrainBalance(n, world, 1.0, 0.0)
+	grainBuf := math.Min(15.0, n.GrainStores*0.05)
+	availGrain := gb.Harvest + gb.TradeInflow - gb.PopNeed - gb.PrisonerNeed + grainBuf
+	grainCap := 0
+	if availGrain > 0 && doc.UpkeepGrainPerK > 0 {
+		grainCap = int((availGrain / doc.UpkeepGrainPerK) * 1000.0)
+	}
+	coinBuf := math.Min(25.0, n.Treasury*0.05)
+	availCoin := EstimateArmyCoinBudget(n, world) + coinBuf
+	coinCap := 0
+	if availCoin > 0 && doc.UpkeepCoinPerK > 0 {
+		coinCap = int((availCoin / doc.UpkeepCoinPerK) * 1000.0)
+	}
+	return max(0, min(maxPool, min(grainCap, coinCap)))
 }
 
 // RunAnnualEconomy executes one year of Greer resource/capital flows, agriculture, coin, society, and tech.
@@ -429,7 +516,18 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		reformCoin = targetDoc.ReformCostCoin / float64(max(1, targetDoc.ReformYears))
 	}
 
-	totalExpenses := armyCoin + fleetCoin + capitalCoin + patronageCoin + reformCoin + tributeOut
+	prisonerCoin, prisonerGrain := nation.PrisonerUpkeep()
+	if prisonerCoin >= 2.0 || prisonerGrain >= 0.5 {
+		heldMil, heldCiv := nation.HeldPrisonerCounts()
+		if heldMil > 0 || heldCiv > 0.01 {
+			notes = append(notes, fmt.Sprintf(
+				"Prisoner camp upkeep: holding %s soldiers & %.1fk civilians cost %.0f %s and %.1fk grain.",
+				FormatComma(heldMil), heldCiv, prisonerCoin, nation.CurrencyName, prisonerGrain,
+			))
+		}
+	}
+
+	totalExpenses := armyCoin + fleetCoin + capitalCoin + patronageCoin + reformCoin + prisonerCoin + tributeOut
 	coinNet := grossCoin + debaseBonus - totalExpenses
 	nation.Treasury += coinNet
 
@@ -470,14 +568,21 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 
 	// Famine check
 	famine := false
+	famineDeathsK := 0.0
 	if nation.GrainStores < 0 {
 		famine = true
 		shortfall := math.Abs(nation.GrainStores)
 		nation.GrainStores = 0.0
 		mortality := math.Min(0.11, 0.025+shortfall/math.Max(80.0, nation.TotalPopulation()*2.5))
-		nation.Smallholders *= 1.0 - mortality*0.95
-		nation.UrbanFree *= 1.0 - mortality*1.15
-		nation.Slaves *= 1.0 - mortality*1.10
+		lostSmall := nation.Smallholders * (mortality * 0.95)
+		lostUrban := nation.UrbanFree * (mortality * 1.15)
+		lostSlaves := nation.Slaves * (mortality * 1.10)
+		nation.Smallholders -= lostSmall
+		nation.UrbanFree -= lostUrban
+		nation.Slaves -= lostSlaves
+		famineDeathsK = lostSmall + lostUrban + lostSlaves
+		nation.ScaleCaptives("", 1.0-mortality)
+		world.SyncCaptiveMaps()
 		nation.Stability = Clamp(nation.Stability-(6.0+mortality*65.0), 0.0, 100.0)
 		nation.SlaveUnrest = Clamp(nation.SlaveUnrest+7.5, 0.0, 100.0)
 		notes = append(notes, fmt.Sprintf(
@@ -495,6 +600,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		if doc.MercenaryReliance >= 0.4 && nation.StandingTroops > 0 {
 			deserted := min(nation.StandingTroops, max(100, int(float64(nation.StandingTroops)*0.14)))
 			nation.StandingTroops = max(0, nation.StandingTroops-deserted)
+			nation.RemoveTroopsProportionally(deserted)
 			notes = append(notes, fmt.Sprintf(
 				"TREASURY EMPTY! Unpaid mercenaries deserted (%s lost) and plundered border towns!",
 				FormatComma(deserted),
@@ -507,23 +613,50 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		}
 	}
 
-	// 5. SOCIAL DYNAMICS: SMALLHOLDERS vs ESTATES, SLAVERY & MONETIZATION
-	if !famine {
-		growth := 0.011
-		if weatherMult >= 1.05 {
-			growth += 0.005
-		}
-		if activeWars > 0 {
-			growth -= 0.008
-		}
-		smallMult := 0.9
-		if p.LandPolicy == "favor_smallholders" {
-			smallMult = 1.1
-		}
-		nation.Smallholders *= 1.0 + growth*smallMult
-		nation.UrbanFree *= 1.0 + growth*1.15
-		nation.Slaves *= 1.0 + growth*0.55
+	// 5. BASIC DEMOGRAPHICS (BIRTHS & DEATHS), SOCIAL DYNAMICS, SLAVERY & MONETIZATION
+	freeBirthRate := 0.033
+	freeDeathRate := math.Max(0.012, 0.022-float64(t.Philosophy)*0.0015)
+	if weatherMult >= 1.05 {
+		freeBirthRate += 0.004
 	}
+	if activeWars > 0 {
+		freeBirthRate -= 0.004
+		freeDeathRate += 0.004
+	}
+	if g.CollapseStage >= 3 {
+		freeBirthRate -= 0.004
+		freeDeathRate += 0.004
+	}
+	if famine {
+		freeBirthRate *= 0.50
+	}
+	smallBirthBonus := 0.0
+	if p.LandPolicy == "favor_smallholders" {
+		smallBirthBonus = 0.003
+	}
+	slaveBirthRate := 0.021
+	slaveDeathRate := 0.019
+	if p.SlaveryPolicy == "expand_slavery" {
+		slaveDeathRate += 0.004
+	}
+	if famine {
+		slaveBirthRate *= 0.45
+	}
+
+	birthsSmall := nation.Smallholders * (freeBirthRate + smallBirthBonus)
+	deathsSmall := nation.Smallholders * freeDeathRate
+	birthsUrban := nation.UrbanFree * (freeBirthRate + 0.002)
+	deathsUrban := nation.UrbanFree * freeDeathRate
+	birthsSlaves := nation.Slaves * slaveBirthRate
+	deathsSlaves := nation.Slaves * slaveDeathRate
+
+	if !famine {
+		nation.Smallholders = math.Max(4.0, nation.Smallholders+birthsSmall-deathsSmall)
+		nation.UrbanFree = math.Max(2.0, nation.UrbanFree+birthsUrban-deathsUrban)
+		nation.Slaves = math.Max(0.0, nation.Slaves+birthsSlaves-deathsSlaves)
+	}
+	totalBirthsK := birthsSmall + birthsUrban + birthsSlaves
+	totalDeathsK := deathsSmall + deathsUrban + deathsSlaves + famineDeathsK
 
 	estateShift := 0.0
 	if p.LandPolicy == "favor_estates" {
@@ -531,6 +664,10 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 	} else if p.LandPolicy == "favor_smallholders" {
 		estateShift -= 0.016
 		nation.Stability = Clamp(nation.Stability+0.6, 0.0, 100.0)
+	}
+	if nation.SlaveRatio() > 0.35 {
+		// Flooding the countryside with massive slave labor crowds out free smallholders
+		estateShift += 0.012
 	}
 	if p.TaxLevel == "heavy" || p.TaxLevel == "punitive" {
 		if p.TaxLevel == "heavy" {
@@ -553,17 +690,38 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 	}
 	nation.EstateShare = Clamp(nation.EstateShare+estateShift, 0.08, 0.78)
 
-	// Slavery policy
+	// Slavery policy & foreign slave restiveness
+	foreignSlavesK, restiveHeadcountK, _ := nation.ForeignSlaveCounts()
+	restiveWeightK := nation.ForeignSlaveRestiveWeight()
+	foreignRestivePressure := 0.0
+	if restiveWeightK > 0.05 {
+		foreignSlaveShare := restiveWeightK / math.Max(1.0, nation.Slaves)
+		foreignPopShare := restiveWeightK / math.Max(1.0, nation.TotalPopulation())
+		foreignRestivePressure = math.Min(36.0, foreignSlaveShare*26.0+foreignPopShare*58.0)
+	}
+	_ = restiveHeadcountK
+
 	switch p.SlaveryPolicy {
 	case "expand_slavery":
 		nation.Slaves *= 1.028
-		nation.SlaveUnrest = Clamp(nation.SlaveUnrest+2.4, 0.0, 100.0)
+		nation.SlaveUnrest = Clamp(nation.SlaveUnrest+2.4+foreignRestivePressure*0.22, 0.0, 100.0)
 	case "restrict_manumit":
-		freed := nation.Slaves * 0.045
-		nation.Slaves = math.Max(2.0, nation.Slaves-freed)
-		nation.UrbanFree += freed * 0.55
-		nation.Smallholders += freed * 0.45
-		nation.SlaveUnrest = Clamp(nation.SlaveUnrest-3.0, 0.0, 100.0)
+		// Free gradual share of domestic (non-foreign-captive) slaves, plus eligible foreign slaves held >= 3 yrs
+		domesticSlaves := math.Max(0.0, nation.Slaves-foreignSlavesK)
+		if domesticSlaves > 2.0 {
+			freedDom := math.Min(domesticSlaves-2.0, domesticSlaves*0.045)
+			nation.Slaves = math.Max(0.0, nation.Slaves-freedDom)
+			nation.UrbanFree += freedDom * 0.55
+			nation.Smallholders += freedDom * 0.45
+		}
+		freedForeignK, stabHit := world.ManumitEligibleForeignSlaves(nation.ID, 0.30)
+		if freedForeignK > 0.05 {
+			notes = append(notes, fmt.Sprintf(
+				"Manumission freed %.1fk long-held foreign slaves into your citizenry (initial assimilation friction -%.1f Stability).",
+				freedForeignK, stabHit,
+			))
+		}
+		nation.SlaveUnrest = Clamp(nation.SlaveUnrest-3.0+foreignRestivePressure*0.16, 0.0, 100.0)
 		if nation.EstateShare > 0.45 {
 			nation.Stability = Clamp(nation.Stability-1.2, 0.0, 100.0)
 		}
@@ -572,9 +730,25 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		if float64(deployedTroops) > float64(nation.StandingTroops)*0.6 {
 			garrisonBonus = 8.0
 		}
-		targetUnrest := nation.SlaveRatio()*58.0 + garrisonBonus
-		nation.SlaveUnrest = Clamp(nation.SlaveUnrest+(targetUnrest-nation.SlaveUnrest)*0.14, 0.0, 100.0)
+		targetUnrest := nation.SlaveRatio()*58.0 + garrisonBonus + foreignRestivePressure
+		nation.SlaveUnrest = Clamp(nation.SlaveUnrest+(targetUnrest-nation.SlaveUnrest)*0.16+foreignRestivePressure*0.10, 0.0, 100.0)
 	}
+
+	if restiveHeadcountK >= 1.5 {
+		notes = append(notes, fmt.Sprintf(
+			"Foreign slave restiveness: %.1fk recently enslaved war captives are inflaming servile unrest (Slave Unrest now %.0f/100).",
+			restiveHeadcountK, nation.SlaveUnrest,
+		))
+	}
+
+	// Age captive cohorts (years held & remaining foreign restiveness)
+	for i := range nation.Captives {
+		nation.Captives[i].YearsHeld++
+		if nation.Captives[i].Status == "slave" && nation.Captives[i].ForeignRestiveYears > 0 {
+			nation.Captives[i].ForeignRestiveYears--
+		}
+	}
+	world.SyncCaptiveMaps()
 
 	// Gradual monetization drift
 	targetMonet := Clamp(
@@ -601,7 +775,11 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 			collapseDrag = 0.60
 		}
 		noise := rng.Uniform(0.82, 1.18)
-		gainPts := (basePts + urbanBonus) * slaveDrag * collapseDrag * noise
+		relTechMult, relFrictionNote := ReligiousTechModifier(nation, t.Focus)
+		gainPts := (basePts + urbanBonus) * slaveDrag * collapseDrag * relTechMult * noise
+		if relFrictionNote != "" && nation.ID == world.PlayerID && rng.Float64() < 0.45 {
+			notes = append(notes, relFrictionNote)
+		}
 
 		lvlPtr, progPtr := techFieldPointers(t, t.Focus)
 		if lvlPtr != nil && *lvlPtr < 5 {
@@ -656,13 +834,95 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		}
 	}
 
-	// Gentle stability drift toward baseline
+	// 7b. TEMPLES, PRIESTHOOD & RELIGIOUS DYNAMICS
+	relNotes := RunAnnualReligion(nation, world, rng, weatherName, weatherMult)
+	notes = append(notes, relNotes...)
+
+	// 8. SOLDIER TIME OF SERVICE, NATURAL MILITARY ATTRITION & MUSTERING OUT
+	nation.ShortTermRaisedThisYear = 0
+	nation.LastShortTermMustered = 0
+	nation.LastCareerRetired = 0
+	nation.ReconcileTroopCohorts()
+
+	shortTermOut := 0
+	careerOut := 0
+	milDeaths := 0
+	if len(nation.TroopCohorts) > 0 {
+		surviving := nation.TroopCohorts[:0]
+		remainingTroops := 0
+		for _, c := range nation.TroopCohorts {
+			if c.Count <= 0 {
+				continue
+			}
+			c.YearsServed++
+			mortRate := 0.015
+			if c.YearsServed >= 18 {
+				mortRate = 0.04
+			} else if c.YearsServed >= 10 {
+				mortRate = 0.025
+			}
+			died := min(c.Count, int(math.Round(float64(c.Count)*mortRate)))
+			c.Count -= died
+			milDeaths += died
+			if c.Count <= 0 {
+				continue
+			}
+			if c.Term == "short_term" && c.YearsServed >= ShortTermServiceYears {
+				shortTermOut += c.Count
+				continue
+			}
+			if c.Term == "career" && c.YearsServed >= CareerServiceYears {
+				careerOut += c.Count
+				continue
+			}
+			remainingTroops += c.Count
+			surviving = append(surviving, c)
+		}
+		nation.TroopCohorts = surviving
+		nation.StandingTroops = remainingTroops
+		if totalOut := shortTermOut + careerOut; totalOut > 0 {
+			nation.ReturnSoldiersToCivilians(totalOut)
+		}
+		nation.LastShortTermMustered = shortTermOut
+		nation.LastCareerRetired = careerOut
+		totalDeathsK += float64(milDeaths) / 1000.0
+
+		var musterParts []string
+		if shortTermOut > 0 {
+			musterParts = append(musterParts, fmt.Sprintf("%s short-term soldiers (4-yr service)", FormatComma(shortTermOut)))
+		}
+		if careerOut > 0 {
+			musterParts = append(musterParts, fmt.Sprintf("%s career veterans (25-yr retirement)", FormatComma(careerOut)))
+		}
+		if len(musterParts) > 0 {
+			notes = append(notes, fmt.Sprintf(
+				"End-of-year mustering: %s mustered out to civilian life.",
+				strings.Join(musterParts, " and "),
+			))
+		}
+	}
+
+	// Stand down any emergency home-defense militia at year's end (1-year duration; must be re-raised next year if needed)
+	if _, milMsg := StandDownMilitia(nation); milMsg != "" {
+		notes = append(notes, milMsg)
+	}
+
+	nation.LastBirthsK = RoundTo(totalBirthsK, 2)
+	nation.LastDeathsK = RoundTo(totalDeathsK+nation.BattleDeathsThisYearK, 2)
+	nation.BattleDeathsThisYearK = 0.0
+
+	// Gentle stability drift toward baseline (including decaying assimilation unrest from freed captives)
 	lowTaxBonus := 0.0
 	if p.TaxLevel == "low" {
 		lowTaxBonus = 6.0
 	}
-	baseStab := 68.0 - nation.SlaveUnrest*0.25 - float64(g.CollapseStage)*4.5 + lowTaxBonus
+	baseStab := 68.0 - nation.SlaveUnrest*0.25 - nation.AssimilationUnrest*0.75 - float64(g.CollapseStage)*4.5 + lowTaxBonus
 	nation.Stability = Clamp(nation.Stability+(baseStab-nation.Stability)*0.10, 5.0, 100.0)
+	if nation.AssimilationUnrest > 0.2 {
+		nation.AssimilationUnrest = RoundTo(nation.AssimilationUnrest*0.65, 2)
+	} else {
+		nation.AssimilationUnrest = 0.0
+	}
 
 	return notes
 }

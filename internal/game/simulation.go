@@ -22,6 +22,10 @@ type YearSummary struct {
 	BattleResults       []BattleResult
 }
 
+// MilitiaPromptFn asks the player how many emergency home-defense militia to raise (0 = decline)
+// when an invading army threatens a border province or the capital.
+type MilitiaPromptFn func(ev BattleEvent, camp *Campaign, cap MilitiaCapability) int
+
 // SimulateOptions configures interactive callbacks for SimulateYear.
 type SimulateOptions struct {
 	VisitPrompt      func(ev BattleEvent, camp *Campaign) bool
@@ -31,6 +35,7 @@ type SimulateOptions struct {
 	BattleAnnounce   func(ev BattleEvent, camp *Campaign)
 	PreBattleBrief   PreBattleBriefFn
 	TransitPrompt    TransitPromptFn
+	MilitiaPrompt    MilitiaPromptFn
 }
 
 // ---------------------------------------------------------------------------
@@ -46,19 +51,36 @@ func RecruitTroops(nation *Nation, amount int) (bool, string) {
 	if nation.StandingTroops+amount > maxPool {
 		return false, fmt.Sprintf("Cannot exceed manpower/mercenary ceiling of %s soldiers.", FormatComma(maxPool))
 	}
-	costCoin := (float64(amount) / 1000.0) * (30.0 + doc.MercenaryReliance*22.0)
-	costGrain := (float64(amount) / 1000.0) * 6.0
+	term := nation.ServiceTerm
+	if term != "short_term" && term != "career" {
+		term = DefaultServiceTerm(nation.DoctrineID)
+		nation.ServiceTerm = term
+	}
+	costCoin, costGrain := nation.QuoteRecruitCost(amount, term)
 	if nation.Treasury < costCoin {
 		return false, fmt.Sprintf("Need %.0f %s (have %.0f).", costCoin, nation.CurrencyName, nation.Treasury)
 	}
 	if nation.GrainStores < costGrain {
 		return false, fmt.Sprintf("Need %.1fk grain to equip and ration recruits.", costGrain)
 	}
+	okPop, popMsg := nation.DrawCiviliansForTroops(amount)
+	if !okPop {
+		return false, popMsg
+	}
 	nation.Treasury -= costCoin
 	nation.GrainStores -= costGrain
 	nation.StandingTroops += amount
+	nation.AddTroopsToCohorts(amount, term, 0)
+	if term == "short_term" {
+		nation.ShortTermRaisedThisYear += amount
+	}
 	nation.ArmyTraining = Clamp(nation.ArmyTraining-(float64(amount)/float64(max(1, nation.StandingTroops)))*8.0, 25.0, 100.0)
-	return true, fmt.Sprintf("Raised %s troops for %.0f %s and %.1fk grain.", FormatComma(amount), costCoin, nation.CurrencyName, costGrain)
+	termLbl := "4-year short-term"
+	if term == "career" {
+		termLbl = "25-year career"
+	}
+	return true, fmt.Sprintf("Raised %s %s troops from your civilian populace (-%.1fk civilians) for %.0f %s and %.1fk grain.",
+		FormatComma(amount), termLbl, float64(amount)/1000.0, costCoin, nation.CurrencyName, costGrain)
 }
 
 func DisbandTroops(nation *Nation, world *WorldState, amount int) (bool, string) {
@@ -71,8 +93,187 @@ func DisbandTroops(nation *Nation, world *WorldState, amount int) (bool, string)
 	if amount <= 0 || nation.StandingTroops-amount < deployed {
 		return false, fmt.Sprintf("Must keep at least %s troops (accounting for deployed campaigns).", FormatComma(deployed))
 	}
+	nation.ReconcileTroopCohorts()
+	nation.RemoveTroopsForDisband(amount)
 	nation.StandingTroops -= amount
-	return true, fmt.Sprintf("Disbanded %s soldiers back to their farms and workshops, easing annual upkeep.", FormatComma(amount))
+	nation.ReturnSoldiersToCivilians(amount)
+	return true, fmt.Sprintf("Disbanded %s soldiers back to civilian life (+%.1fk farmers/craftsmen), easing annual upkeep.",
+		FormatComma(amount), float64(amount)/1000.0)
+}
+
+func SetServiceTerm(nation *Nation, world *WorldState, term string) (bool, string) {
+	if term != "short_term" && term != "career" {
+		return false, "Invalid service term (must be 'short_term' or 'career')."
+	}
+	if nation.ServiceTerm == term {
+		return false, "Your realm already recruits under that service term."
+	}
+	if world != nil && slices.Contains(world.TurnActionsUsed, "service_term") {
+		return false, "You have already changed your military service edict this year."
+	}
+	nation.ServiceTerm = term
+	if world != nil {
+		world.TurnActionsUsed = append(world.TurnActionsUsed, "service_term")
+	}
+	if term == "career" {
+		return true, "Switched military enlistment to 25-year Career Service (higher upfront cost, full-time upkeep, builds skilled veterans)."
+	}
+	return true, "Switched military enlistment to 4-year Short-Term Service (cheaper initial levies that escalate with volume and muster out after 4 years)."
+}
+
+// RaiseMilitia mobilizes an emergency 1-year home-defense militia from free civilians when defending
+// against a border conquest ("conquer_border") or capital siege ("besiege_capital").
+func RaiseMilitia(nation *Nation, world *WorldState, objective string, amount int) (bool, string) {
+	_ = world
+	if !isMilitiaEligibleObjective(objective) {
+		return false, "Home militia can only be raised to defend against a province conquest or capital attack."
+	}
+	if nation.MilitiaRaisedThisYear {
+		return false, "Home militia has already been called out this year (surviving militiamen stand down at year's end)."
+	}
+	cap := nation.EstimateMilitiaCapability(objective)
+	if cap.MaxTroops < 200 {
+		return false, "Insufficient free local population to raise a viable home-defense militia."
+	}
+	if amount <= 0 || amount > cap.MaxTroops {
+		return false, fmt.Sprintf("Can raise between 200 and %s militia (%s).", FormatComma(cap.MaxTroops), cap.Summary)
+	}
+	if amount < 200 {
+		return false, "Minimum militia call-up is 200 citizens."
+	}
+	okPop, popMsg := nation.DrawCiviliansForTroops(amount)
+	if !okPop {
+		return false, popMsg
+	}
+	rationGrain := math.Min(nation.GrainStores, RoundTo((float64(amount)/1000.0)*1.2, 1))
+	nation.GrainStores = math.Max(0.0, nation.GrainStores-rationGrain)
+	nation.MilitiaTroops = amount
+	nation.MilitiaInitialThisYear = amount
+	nation.MilitiaRaisedThisYear = true
+	return true, fmt.Sprintf(
+		"MILITIA CALLED OUT! %s raised %s home-defense militia (-%.1fk civilians, Train %.0f, Eff %.0f%%; active for this year only).",
+		nation.ShortName, FormatComma(amount), float64(amount)/1000.0, cap.Training, cap.Effectiveness*100,
+	)
+}
+
+// StandDownMilitia returns surviving emergency militia back to civilian life at year's end.
+func StandDownMilitia(nation *Nation) (int, string) {
+	returned := nation.MilitiaTroops
+	wasRaised := nation.MilitiaRaisedThisYear || nation.MilitiaInitialThisYear > 0
+	if returned > 0 {
+		nation.ReturnSoldiersToCivilians(returned)
+	}
+	nation.MilitiaTroops = 0
+	nation.MilitiaInitialThisYear = 0
+	nation.MilitiaRaisedThisYear = false
+	if returned > 0 {
+		return returned, fmt.Sprintf(
+			"Home militia stood down at year's end: %s surviving militiamen returned to their farms and workshops.",
+			FormatComma(returned),
+		)
+	}
+	if wasRaised {
+		return 0, "The home militia called out this year suffered total loss and was dissolved."
+	}
+	return 0, ""
+}
+
+// ShouldAIRaiseMilitia decides how many emergency militia an AI defender calls up against a major invasion.
+func ShouldAIRaiseMilitia(world *WorldState, dfn *Nation, camp *Campaign, ev BattleEvent) int {
+	_ = world
+	if dfn == nil || !dfn.Alive || dfn.MilitiaRaisedThisYear || !isMilitiaEligibleObjective(camp.Objective) {
+		return 0
+	}
+	cap := dfn.EstimateMilitiaCapability(camp.Objective)
+	if cap.MaxTroops < 400 {
+		return 0
+	}
+	// Raise militia if defending the capital against a serious force or outnumbered on a border conquest
+	threatenedCapital := camp.Objective == "besiege_capital" && float64(ev.AttackerTroops) >= float64(max(1, ev.DefenderTroops))*0.70
+	outnumberedBorder := camp.Objective == "conquer_border" && float64(ev.AttackerTroops) >= float64(max(1, ev.DefenderTroops))*0.95
+	if !threatenedCapital && !outnumberedBorder {
+		return 0
+	}
+	// Size the call-up to the gap (scaled up for frontier/capital defense, modest for weak militias)
+	gap := max(600, int(float64(ev.AttackerTroops)*1.35)-ev.DefenderTroops)
+	if camp.Objective == "besiege_capital" {
+		gap = max(gap, int(float64(cap.MaxTroops)*0.85))
+	}
+	want := min(cap.MaxTroops, max(400, gap))
+	// Non-frontier realms with poor militia effectiveness hold back a bit on routine border fights
+	if dfn.DoctrineID != "frontier" && camp.Objective == "conquer_border" && ev.DefenderTroops >= 1500 {
+		want = min(want, int(float64(cap.MaxTroops)*0.75))
+	}
+	if want < 400 {
+		return 0
+	}
+	return want
+}
+
+func EnslavePrisonersAction(world *WorldState, nationID string) (bool, string) {
+	nation := world.Nations[nationID]
+	if nation == nil {
+		return false, "Nation not found."
+	}
+	heldMil, heldCiv := nation.HeldPrisonerCounts()
+	if heldMil == 0 && heldCiv <= 0.01 {
+		return false, "You hold no prisoners in camps to convert into slaves."
+	}
+	mil, civK := world.EnslaveHeldPrisoners(nationID)
+	var parts []string
+	if mil > 0 {
+		parts = append(parts, fmt.Sprintf("%s captured soldiers", FormatComma(mil)))
+	}
+	if civK > 0.01 {
+		parts = append(parts, fmt.Sprintf("%.1fk captured civilians", civK))
+	}
+	return true, fmt.Sprintf(
+		"Converted %s into foreign slaves (prisoner camp upkeep ended; Slaves now %.1fk [%.0f%%], Slave Unrest %.0f; restive for %d years, must serve %d years before manumission).",
+		strings.Join(parts, " and "), nation.Slaves, nation.SlaveRatio()*100, nation.SlaveUnrest, ForeignSlaveRestYears, MinSlaveManumitYears,
+	)
+}
+
+func FreeEligiblePrisonersAction(world *WorldState, nationID string) (bool, string) {
+	nation := world.Nations[nationID]
+	if nation == nil {
+		return false, "Nation not found."
+	}
+	eligMil, eligCiv := nation.EligiblePrisonerCounts()
+	if eligMil == 0 && eligCiv <= 0.01 {
+		heldMil, heldCiv := nation.HeldPrisonerCounts()
+		if heldMil > 0 || heldCiv > 0.01 {
+			return false, fmt.Sprintf("None of your held prisoners have been held for the required %d years yet—captives cannot be immediately converted into citizens.", MinPrisonerFreeYears)
+		}
+		return false, "You hold no prisoners to free."
+	}
+	mil, civK, stabHit := world.FreeEligiblePrisoners(nationID)
+	freedK := RoundTo(float64(mil)/1000.0+civK, 2)
+	return true, fmt.Sprintf(
+		"Freed and resettled %.2fk long-held prisoners into your civilian populace (+%.2fk farmers/urban; initial assimilation unhappiness -%.1f Stability, now %.0f).",
+		freedK, freedK, stabHit, nation.Stability,
+	)
+}
+
+func ManumitForeignSlavesAction(world *WorldState, nationID string) (bool, string) {
+	nation := world.Nations[nationID]
+	if nation == nil {
+		return false, "Nation not found."
+	}
+	if nation.Policy.SlaveryPolicy != "restrict_manumit" {
+		return false, "Change Slavery Policy to 'Restrict & Manumit' first before freeing foreign slaves into citizens."
+	}
+	totalF, _, eligF := nation.ForeignSlaveCounts()
+	if eligF <= 0.01 {
+		if totalF > 0.01 {
+			return false, fmt.Sprintf("None of your %.1fk foreign slaves have served the required %d years in bondage yet—captives cannot be immediately converted into citizens.", totalF, MinSlaveManumitYears)
+		}
+		return false, "You have no foreign slaves eligible for manumission."
+	}
+	freedK, stabHit := world.ManumitEligibleForeignSlaves(nationID, 1.0)
+	return true, fmt.Sprintf(
+		"Manumitted %.2fk long-held foreign slaves into free citizens (Slaves now %.1fk; initial assimilation unhappiness -%.1f Stability, now %.0f).",
+		freedK, nation.Slaves, stabHit, nation.Stability,
+	)
 }
 
 func BuyGrain(nation *Nation, world *WorldState, amountK float64) (bool, string) {
@@ -430,6 +631,12 @@ type PrisonerExchangeModeMeta struct {
 	Desc string
 }
 
+const (
+	SoldierRansomCoin  = 0.08 // coin per captured soldier (80 per 1,000)
+	CivilianRansomCoin = 12.0 // coin per 1,000 raided civilians (0.012 per person)
+	PriestRansomCoin   = 6.5  // premium coin per captured priest (~80x a soldier's rate!)
+)
+
 var PrisonerExchangeOrder = []string{
 	"equal_military",
 	"equal_civilian",
@@ -437,6 +644,7 @@ var PrisonerExchangeOrder = []string{
 	"all_civilian",
 	"all_both",
 	"ransom_to_them",
+	"ransom_priests_from_them",
 }
 
 var PrisonerExchangeModes = map[string]PrisonerExchangeModeMeta{
@@ -462,58 +670,108 @@ var PrisonerExchangeModes = map[string]PrisonerExchangeModeMeta{
 	},
 	"all_both": {
 		ID:   "all_both",
-		Name: "All-for-All Exchange (Military & Civilian)",
-		Desc: "Both sides release all captured soldiers AND all raided civilians together.",
+		Name: "All-for-All Exchange (Soldiers, Civilians & Priests)",
+		Desc: "Both sides release all captured soldiers, raided civilians, AND captured priests together.",
 	},
 	"ransom_to_them": {
 		ID:   "ransom_to_them",
 		Name: "Ransom Captives for Coin",
-		Desc: "Sell back enemy soldiers and raided civilians you hold in exchange for silver/gold ransom.",
+		Desc: "Sell back enemy soldiers, civilians, and high-value captured priests you hold for coin.",
+	},
+	"ransom_priests_from_them": {
+		ID:   "ransom_priests_from_them",
+		Name: "Pay Ransom to Recover Your Captured Priests",
+		Desc: "Pay premium coin to bring your temple priests home and calm your unhappy priesthood.",
 	},
 }
 
 // PrisonerExchangeEval summarizes whether an exchange is possible and accepted.
 type PrisonerExchangeEval struct {
-	Possible    bool
-	Accepted    bool
-	MilToPlayer int
-	MilToTarget int
-	CivToPlayer float64
-	CivToTarget float64
-	RansomCoin  float64
-	Reason      string
+	Possible        bool
+	Accepted        bool
+	MilToPlayer     int
+	MilToTarget     int
+	CivToPlayer     float64
+	CivToTarget     float64
+	PriestsToPlayer int
+	PriestsToTarget int
+	RansomCoin      float64 // coin received by player (ransom_to_them)
+	PlayerPaysCoin  float64 // coin paid by player (ransom_priests_from_them)
+	Reason          string
 }
 
 func EvaluatePrisonerExchange(world *WorldState, playerID, targetID, mode string) PrisonerExchangeEval {
+	player := world.Nations[playerID]
 	target := world.Nations[targetID]
 	pHoldsMil := world.GetMilitaryPrisoners(playerID, targetID)
 	tHoldsMil := world.GetMilitaryPrisoners(targetID, playerID)
 	pHoldsCiv := world.GetCivilianCaptives(playerID, targetID)
 	tHoldsCiv := world.GetCivilianCaptives(targetID, playerID)
+	pHoldsPriests := world.GetCapturedPriests(playerID, targetID)
+	tHoldsPriests := world.GetCapturedPriests(targetID, playerID)
+
+	if mode == "ransom_priests_from_them" {
+		if tHoldsPriests <= 0 {
+			return PrisonerExchangeEval{
+				Possible: false,
+				Accepted: false,
+				Reason:   "they hold none of your temple priests",
+			}
+		}
+		rate := PriestRansomCoin
+		if world.AtWar(playerID, targetID) {
+			rate = 7.5
+		}
+		fullCost := RoundTo(float64(tHoldsPriests)*rate, 1)
+		if player.Treasury < rate {
+			return PrisonerExchangeEval{
+				Possible: false,
+				Accepted: false,
+				Reason:   fmt.Sprintf("need at least %.1f %s to ransom a priest", rate, player.CurrencyName),
+			}
+		}
+		canBuy := min(tHoldsPriests, int(math.Floor(player.Treasury/rate)))
+		cost := RoundTo(math.Min(fullCost, float64(canBuy)*rate), 1)
+		return PrisonerExchangeEval{
+			Possible:        true,
+			Accepted:        true,
+			PriestsToPlayer: canBuy,
+			PlayerPaysCoin:  cost,
+			Reason:          "eager to collect a rich ransom for temple priests",
+		}
+	}
 
 	if mode == "ransom_to_them" {
-		if pHoldsMil == 0 && pHoldsCiv <= 0.01 {
+		if pHoldsMil == 0 && pHoldsCiv <= 0.01 && pHoldsPriests == 0 {
 			return PrisonerExchangeEval{
 				Possible: false,
 				Accepted: false,
 				Reason:   "you hold no captives of theirs to ransom",
 			}
 		}
-		fullValue := float64(pHoldsMil)*0.08 + pHoldsCiv*12.0
+		fullValue := float64(pHoldsMil)*SoldierRansomCoin + pHoldsCiv*CivilianRansomCoin + float64(pHoldsPriests)*PriestRansomCoin
 		affordable := target.Treasury * 0.70
-		if affordable < 10.0 || fullValue < 1.0 {
+		if pHoldsPriests > 0 {
+			// Temples help chip in from TempleWealth to ransom their own priests!
+			affordable += target.Religion.TempleWealth * 0.60
+		}
+		if affordable < 6.0 || fullValue < 1.0 {
 			return PrisonerExchangeEval{
 				Possible: false,
 				Accepted: false,
-				Reason:   "their treasury is too empty to pay a ransom",
+				Reason:   "their treasury and temples cannot afford a ransom",
 			}
 		}
 		frac := math.Min(1.0, affordable/fullValue)
 		milRel := int(math.Round(float64(pHoldsMil) * frac))
-		if pHoldsMil > 0 && milRel == 0 {
-			milRel = min(pHoldsMil, max(1, int(affordable/0.08)))
+		if pHoldsMil > 0 && milRel == 0 && pHoldsPriests == 0 {
+			milRel = min(pHoldsMil, max(1, int(affordable/SoldierRansomCoin)))
 		}
 		civRel := RoundTo(pHoldsCiv*frac, 2)
+		priestRel := int(math.Round(float64(pHoldsPriests) * frac))
+		if pHoldsPriests > 0 && priestRel == 0 && affordable >= PriestRansomCoin {
+			priestRel = min(pHoldsPriests, max(1, int(affordable/PriestRansomCoin)))
+		}
 		ransomCoin := RoundTo(math.Min(fullValue, affordable), 1)
 		if ransomCoin < 1.0 {
 			return PrisonerExchangeEval{
@@ -522,24 +780,28 @@ func EvaluatePrisonerExchange(world *WorldState, playerID, targetID, mode string
 				Reason:   "captive ransom value is negligible",
 			}
 		}
-		// Target readily ransoms captives at peace, or during war if low on troops or many captives held
+		// Target readily ransoms captives at peace, whenever priests are held, or during war if pressed
 		rel := world.Relations[playerID][targetID]
-		accepted := !world.AtWar(playerID, targetID) || target.StandingTroops < 5000 || pHoldsMil >= 500 || rel >= -70
+		accepted := !world.AtWar(playerID, targetID) || pHoldsPriests > 0 || target.StandingTroops < 5000 || pHoldsMil >= 500 || rel >= -70
 		reason := "willing to pay coin to bring their people home"
+		if pHoldsPriests > 0 {
+			reason = "temples and rulers will pay a high ransom to recover captured priests"
+		}
 		if !accepted {
 			reason = "refuses to enrich an active wartime foe right now"
 		}
 		return PrisonerExchangeEval{
-			Possible:    true,
-			Accepted:    accepted,
-			MilToTarget: milRel,
-			CivToTarget: civRel,
-			RansomCoin:  ransomCoin,
-			Reason:      reason,
+			Possible:        true,
+			Accepted:        accepted,
+			MilToTarget:     milRel,
+			CivToTarget:     civRel,
+			PriestsToTarget: priestRel,
+			RansomCoin:      ransomCoin,
+			Reason:          reason,
 		}
 	}
 
-	var milToPlayer, milToTarget int
+	var milToPlayer, milToTarget, priestsToPlayer, priestsToTarget int
 	var civToPlayer, civToTarget float64
 
 	switch mode {
@@ -562,9 +824,11 @@ func EvaluatePrisonerExchange(world *WorldState, playerID, targetID, mode string
 		milToTarget = pHoldsMil
 		civToPlayer = RoundTo(tHoldsCiv, 2)
 		civToTarget = RoundTo(pHoldsCiv, 2)
+		priestsToPlayer = tHoldsPriests
+		priestsToTarget = pHoldsPriests
 	}
 
-	if (milToPlayer+milToTarget) == 0 && (civToPlayer+civToTarget) <= 0.01 {
+	if (milToPlayer+milToTarget+priestsToPlayer+priestsToTarget) == 0 && (civToPlayer+civToTarget) <= 0.01 {
 		return PrisonerExchangeEval{
 			Possible: false,
 			Accepted: false,
@@ -573,8 +837,8 @@ func EvaluatePrisonerExchange(world *WorldState, playerID, targetID, mode string
 	}
 
 	rel := world.Relations[playerID][targetID]
-	targetGain := float64(milToTarget)/500.0 + civToTarget
-	targetGive := float64(milToPlayer)/500.0 + civToPlayer
+	targetGain := float64(milToTarget)/500.0 + civToTarget + float64(priestsToTarget)*0.35
+	targetGive := float64(milToPlayer)/500.0 + civToPlayer + float64(priestsToPlayer)*0.35
 
 	var accepted bool
 	var reason string
@@ -589,6 +853,9 @@ func EvaluatePrisonerExchange(world *WorldState, playerID, targetID, mode string
 		score := float64(rel)*0.45 + float64(target.Friendliness-5)*3.0 - gap*18.0
 		if target.StandingTroops < 3000 && milToTarget > 0 {
 			score += 12.0
+		}
+		if priestsToTarget > 0 {
+			score += float64(priestsToTarget) * 2.5
 		}
 		if target.Greer.CollapseStage >= 2 {
 			score += 10.0
@@ -605,13 +872,15 @@ func EvaluatePrisonerExchange(world *WorldState, playerID, targetID, mode string
 	}
 
 	return PrisonerExchangeEval{
-		Possible:    true,
-		Accepted:    accepted,
-		MilToPlayer: milToPlayer,
-		MilToTarget: milToTarget,
-		CivToPlayer: civToPlayer,
-		CivToTarget: civToTarget,
-		Reason:      reason,
+		Possible:        true,
+		Accepted:        accepted,
+		MilToPlayer:     milToPlayer,
+		MilToTarget:     milToTarget,
+		CivToPlayer:     civToPlayer,
+		CivToTarget:     civToTarget,
+		PriestsToPlayer: priestsToPlayer,
+		PriestsToTarget: priestsToTarget,
+		Reason:          reason,
 	}
 }
 
@@ -648,25 +917,61 @@ func PrisonerExchangeAction(world *WorldState, targetID, mode string, rng *RNG) 
 
 	world.TurnActionsUsed = append(world.TurnActionsUsed, exchKey)
 
+	if mode == "ransom_priests_from_them" {
+		paid := math.Min(player.Treasury, info.PlayerPaysCoin)
+		player.Treasury -= paid
+		target.Treasury += paid
+		relPriests := world.ReleaseCapturedPriests(targetID, player.ID, info.PriestsToPlayer)
+		world.AdjustRelation(player.ID, targetID, 4)
+		summary := fmt.Sprintf(
+			"PRIESTS RANSOMED HOME! Paid %.0f %s to %s to recover %d %s (%s rejoiced; Priesthood Satisfaction now %.0f, relations +4).",
+			paid, player.CurrencyName, target.ShortName, relPriests, Pluralize(relPriests, "priest", "priests"),
+			thePriesthood(player.Religion.PriesthoodName), player.Religion.PriesthoodSatisfaction,
+		)
+		world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, summary))
+		return true, summary
+	}
+
 	if mode == "ransom_to_them" {
-		paid := math.Min(target.Treasury, info.RansomCoin)
-		target.Treasury -= paid
+		// Target pays from Treasury first, with its temples contributing TempleWealth for captured priests
+		paidFromTreasury := math.Min(target.Treasury, info.RansomCoin)
+		remNeed := math.Max(0.0, info.RansomCoin-paidFromTreasury)
+		paidFromTemples := 0.0
+		if remNeed > 0.01 && info.PriestsToTarget > 0 {
+			paidFromTemples = math.Min(target.Religion.TempleWealth, remNeed)
+			target.Religion.TempleWealth -= paidFromTemples
+		}
+		target.Treasury -= paidFromTreasury
+		paid := RoundTo(paidFromTreasury+paidFromTemples, 1)
 		player.Treasury += paid
-		relMil := 0
+
+		relMil, relArm, relCivFromMil := 0, 0, 0
 		if info.MilToTarget > 0 {
-			relMil = world.ReleaseMilitaryPrisoners(player.ID, targetID, info.MilToTarget)
+			relMil, relArm, relCivFromMil = world.ReleaseMilitaryPrisonersDetailed(player.ID, targetID, info.MilToTarget)
 		}
 		relCiv := 0.0
 		if info.CivToTarget > 0 {
 			relCiv = world.ReleaseCivilianCaptives(player.ID, targetID, info.CivToTarget)
 		}
+		relPriests := 0
+		if info.PriestsToTarget > 0 {
+			relPriests = world.ReleaseCapturedPriests(player.ID, targetID, info.PriestsToTarget)
+		}
 		world.AdjustRelation(player.ID, targetID, 5)
 		var relParts []string
 		if relMil > 0 {
-			relParts = append(relParts, fmt.Sprintf("%s soldiers", FormatComma(relMil)))
+			if relCivFromMil > 0 {
+				relParts = append(relParts, fmt.Sprintf("%s soldiers (%s to ranks, %s demobilized as civilians)",
+					FormatComma(relMil), FormatComma(relArm), FormatComma(relCivFromMil)))
+			} else {
+				relParts = append(relParts, fmt.Sprintf("%s soldiers", FormatComma(relMil)))
+			}
 		}
 		if relCiv > 0 {
 			relParts = append(relParts, fmt.Sprintf("%.1fk civilians", relCiv))
+		}
+		if relPriests > 0 {
+			relParts = append(relParts, fmt.Sprintf("%d %s", relPriests, Pluralize(relPriests, "priest", "priests")))
 		}
 		summary := fmt.Sprintf(
 			"CAPTIVES RANSOMED! %s paid %.0f %s to recover %s (relations +5).",
@@ -679,21 +984,21 @@ func PrisonerExchangeAction(world *WorldState, targetID, mode string, rng *RNG) 
 	allMil := mode == "all_military" || mode == "all_both"
 	allCiv := mode == "all_civilian" || mode == "all_both"
 
-	gotMil := 0
+	gotMil, gotArm, gotCivFromMil := 0, 0, 0
 	if info.MilToPlayer > 0 {
 		cnt := info.MilToPlayer
 		if allMil {
 			cnt = -1
 		}
-		gotMil = world.ReleaseMilitaryPrisoners(targetID, player.ID, cnt)
+		gotMil, gotArm, gotCivFromMil = world.ReleaseMilitaryPrisonersDetailed(targetID, player.ID, cnt)
 	}
-	gaveMil := 0
+	gaveMil, gaveArm, gaveCivFromMil := 0, 0, 0
 	if info.MilToTarget > 0 {
 		cnt := info.MilToTarget
 		if allMil {
 			cnt = -1
 		}
-		gaveMil = world.ReleaseMilitaryPrisoners(player.ID, targetID, cnt)
+		gaveMil, gaveArm, gaveCivFromMil = world.ReleaseMilitaryPrisonersDetailed(player.ID, targetID, cnt)
 	}
 	gotCiv := 0.0
 	if info.CivToPlayer > 0 {
@@ -711,21 +1016,42 @@ func PrisonerExchangeAction(world *WorldState, targetID, mode string, rng *RNG) 
 		}
 		gaveCiv = world.ReleaseCivilianCaptives(player.ID, targetID, amt)
 	}
+	gotPriests := 0
+	if info.PriestsToPlayer > 0 {
+		gotPriests = world.ReleaseCapturedPriests(targetID, player.ID, -1)
+	}
+	gavePriests := 0
+	if info.PriestsToTarget > 0 {
+		gavePriests = world.ReleaseCapturedPriests(player.ID, targetID, -1)
+	}
 
 	world.AdjustRelation(player.ID, targetID, 4)
 
+	formatMilReturn := func(total, toArm, toCiv int) string {
+		if toCiv > 0 {
+			return fmt.Sprintf("%s soldiers (%s to ranks, %s demobilized as civilians)", FormatComma(total), FormatComma(toArm), FormatComma(toCiv))
+		}
+		return fmt.Sprintf("%s soldiers", FormatComma(total))
+	}
+
 	var gotParts, gaveParts []string
 	if gotMil > 0 {
-		gotParts = append(gotParts, fmt.Sprintf("%s soldiers", FormatComma(gotMil)))
+		gotParts = append(gotParts, formatMilReturn(gotMil, gotArm, gotCivFromMil))
 	}
 	if gotCiv > 0.0 {
 		gotParts = append(gotParts, fmt.Sprintf("%.1fk civilians", gotCiv))
 	}
+	if gotPriests > 0 {
+		gotParts = append(gotParts, fmt.Sprintf("%d %s", gotPriests, Pluralize(gotPriests, "priest", "priests")))
+	}
 	if gaveMil > 0 {
-		gaveParts = append(gaveParts, fmt.Sprintf("%s soldiers", FormatComma(gaveMil)))
+		gaveParts = append(gaveParts, formatMilReturn(gaveMil, gaveArm, gaveCivFromMil))
 	}
 	if gaveCiv > 0.0 {
 		gaveParts = append(gaveParts, fmt.Sprintf("%.1fk civilians", gaveCiv))
+	}
+	if gavePriests > 0 {
+		gaveParts = append(gaveParts, fmt.Sprintf("%d %s", gavePriests, Pluralize(gavePriests, "priest", "priests")))
 	}
 
 	gotStr := "none"
@@ -767,16 +1093,32 @@ func concludePeace(world *WorldState, player, target *Nation) string {
 	returned := world.ReturnAllPrisonersBetween(player.ID, target.ID)
 	var pParts, tParts []string
 	if returned.MilToA > 0 {
-		pParts = append(pParts, fmt.Sprintf("%s soldiers", FormatComma(returned.MilToA)))
+		if returned.MilToACiv > 0 {
+			pParts = append(pParts, fmt.Sprintf("%s soldiers (%s to ranks, %s as civilians)",
+				FormatComma(returned.MilToA), FormatComma(returned.MilToAArm), FormatComma(returned.MilToACiv)))
+		} else {
+			pParts = append(pParts, fmt.Sprintf("%s soldiers", FormatComma(returned.MilToA)))
+		}
 	}
 	if returned.CivToA > 0.0 {
 		pParts = append(pParts, fmt.Sprintf("%.1fk civilians", returned.CivToA))
 	}
+	if returned.PriestsToA > 0 {
+		pParts = append(pParts, fmt.Sprintf("%d %s", returned.PriestsToA, Pluralize(returned.PriestsToA, "priest", "priests")))
+	}
 	if returned.MilToB > 0 {
-		tParts = append(tParts, fmt.Sprintf("%s soldiers", FormatComma(returned.MilToB)))
+		if returned.MilToBCiv > 0 {
+			tParts = append(tParts, fmt.Sprintf("%s soldiers (%s to ranks, %s as civilians)",
+				FormatComma(returned.MilToB), FormatComma(returned.MilToBArm), FormatComma(returned.MilToBCiv)))
+		} else {
+			tParts = append(tParts, fmt.Sprintf("%s soldiers", FormatComma(returned.MilToB)))
+		}
 	}
 	if returned.CivToB > 0.0 {
 		tParts = append(tParts, fmt.Sprintf("%.1fk civilians", returned.CivToB))
+	}
+	if returned.PriestsToB > 0 {
+		tParts = append(tParts, fmt.Sprintf("%d %s", returned.PriestsToB, Pluralize(returned.PriestsToB, "priest", "priests")))
 	}
 	if len(pParts) == 0 && len(tParts) == 0 {
 		return ""
@@ -999,6 +1341,9 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 	summary := YearSummary{Year: world.Year}
 	player := world.Nations[world.PlayerID]
 	wasReturningAtStart := player.RulerLocation == "returning"
+	for _, n := range world.AllNations() {
+		n.BattleDeathsThisYearK = 0.0
+	}
 
 	// 1. Deputy turn if ruler is away
 	if player.RulerLocation != "capital" && !opts.DeputyAlreadyRan {
@@ -1035,17 +1380,60 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 		}
 	}
 
-	// 4. Resolve Battles for all active campaigns
-	battlePairs := BuildBattleEvents(world)
+	// 4. Resolve Battles for all active campaigns (including Meeting Engagements when opposing armies cross paths)
+	battlePairs := BuildBattleEventsWithInterceptions(world, rng)
 	rulerBusyThisSeason := player.RulerLocation != "capital"
 	for _, pair := range battlePairs {
 		camp := pair.Campaign
+		counterCamp := pair.CounterCampaign
 		ev := pair.Event
 		if !slices.Contains(world.Campaigns, camp) || !world.AtWar(camp.AttackerID, camp.DefenderID) {
 			continue
 		}
-		if opts.BattleAnnounce != nil && ev.IsPlayerInvolved && (ev.PlayerSide == "defender" || ev.IsSurpriseAttack) {
+		if counterCamp != nil && (!slices.Contains(world.Campaigns, counterCamp) || !world.AtWar(counterCamp.AttackerID, counterCamp.DefenderID)) {
+			continue
+		}
+		// Refresh live troop/militia/fleet counts in case an earlier battle this season already caused losses
+		RefreshBattleEventForces(world, camp, counterCamp, &ev)
+		if opts.BattleAnnounce != nil && ev.IsPlayerInvolved && (ev.PlayerSide == "defender" || ev.IsSurpriseAttack || ev.IsMeetingEngagement) {
 			opts.BattleAnnounce(ev, camp)
+		}
+
+		// Emergency 1-year home-defense militia call-up before province conquest or capital siege battles
+		if counterCamp == nil && isMilitiaEligibleObjective(camp.Objective) {
+			dfn := world.Nations[camp.DefenderID]
+			if dfn != nil && dfn.Alive && !dfn.MilitiaRaisedThisYear {
+				if ev.PlayerSide == "defender" {
+					if opts.MilitiaPrompt != nil {
+						cap := dfn.EstimateMilitiaCapability(camp.Objective)
+						if cap.MaxTroops >= 200 {
+							req := opts.MilitiaPrompt(ev, camp, cap)
+							if req > 0 {
+								if okM, msgM := RaiseMilitia(dfn, world, camp.Objective, min(req, cap.MaxTroops)); okM {
+									summary.BattleNotes = append(summary.BattleNotes, msgM)
+									RefreshDefenderMilitiaOnEvent(world, camp, &ev)
+								}
+							}
+						}
+					}
+				} else {
+					if aiReq := ShouldAIRaiseMilitia(world, dfn, camp, ev); aiReq > 0 {
+						if okM, msgM := RaiseMilitia(dfn, world, camp.Objective, aiReq); okM {
+							RefreshDefenderMilitiaOnEvent(world, camp, &ev)
+							if ev.IsPlayerInvolved {
+								summary.BattleNotes = append(summary.BattleNotes, msgM)
+							}
+						}
+					}
+				}
+			} else if dfn != nil && dfn.MilitiaTroops > 0 {
+				RefreshDefenderMilitiaOnEvent(world, camp, &ev)
+			}
+		}
+
+		playerCamp := camp
+		if counterCamp != nil && ev.PlayerSide == "defender" {
+			playerCamp = counterCamp
 		}
 
 		playerVisits := false
@@ -1056,7 +1444,7 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 			!rulerBusyThisSeason &&
 			opts.VisitPrompt != nil
 		if canVisit {
-			playerVisits = opts.VisitPrompt(ev, camp)
+			playerVisits = opts.VisitPrompt(ev, playerCamp)
 		}
 		if ev.IsPlayerInvolved && (ev.PlayerAlreadyPresent || playerVisits) {
 			rulerBusyThisSeason = true
@@ -1071,7 +1459,12 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 		result := ResolveBattle(world, ev, rng, playerVisits, tc, pbb)
 		summary.BattleResults = append(summary.BattleResults, result)
 
-		outcomeNotes := ApplyBattleAndCampaignOutcome(world, camp, result, rng)
+		var outcomeNotes []string
+		if counterCamp != nil {
+			outcomeNotes = ApplyMeetingEngagementOutcome(world, camp, counterCamp, result, rng)
+		} else {
+			outcomeNotes = ApplyBattleAndCampaignOutcome(world, camp, result, rng)
+		}
 		if ev.IsPlayerInvolved {
 			summary.BattleNotes = append(summary.BattleNotes, outcomeNotes...)
 			world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, result.Summary))
@@ -1079,19 +1472,20 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 			summary.WorldNews = append(summary.WorldNews, result.Summary)
 		}
 
-		if playerVisits && ev.PlayerSide == "attacker" && camp.DistanceYears >= 2 {
-			if slices.Contains(world.Campaigns, camp) && opts.PostVisitStay != nil && opts.PostVisitStay(camp) {
-				camp.RulerPresent = true
-				player.RulerLocation = camp.ID
+		visitedOwnCampaign := playerVisits && (ev.PlayerSide == "attacker" || counterCamp != nil) && playerCamp.DistanceYears >= 2
+		if visitedOwnCampaign {
+			if slices.Contains(world.Campaigns, playerCamp) && opts.PostVisitStay != nil && opts.PostVisitStay(playerCamp) {
+				playerCamp.RulerPresent = true
+				player.RulerLocation = playerCamp.ID
 				summary.PlayerNotes = append(summary.PlayerNotes, fmt.Sprintf(
 					"You chose to remain in the field camp with campaign %s; %s %s will govern %s next spring.",
-					camp.ID, player.Deputy.Title, player.Deputy.Name, player.Capital,
+					playerCamp.ID, player.Deputy.Title, player.Deputy.Name, player.Capital,
 				))
 			} else {
 				player.RulerLocation = "returning"
 				summary.PlayerNotes = append(summary.PlayerNotes, fmt.Sprintf(
 					"Having ridden out to the distant front in %s, you will still be on the return road when next year's council convenes!",
-					world.Nations[camp.DefenderID].ShortName,
+					world.Nations[playerCamp.DefenderID].ShortName,
 				))
 			}
 		}
@@ -1121,13 +1515,13 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 		if nid == world.PlayerID {
 			summary.PlayerNotes = append(summary.PlayerNotes, allNotes...)
 			for _, nLine := range allNotes {
-				if containsAny(nLine, "SEVERE DECLINE", "PLAGUE", "FAMINE", "UPRISING", "BREAKTHROUGH", "REFORM COMPLETE") {
+				if containsAny(nLine, "SEVERE DECLINE", "PLAGUE", "FAMINE", "UPRISING", "BREAKTHROUGH", "REFORM COMPLETE", "RELIGIOUS DISCORD", "RELIGIOUS REVIVAL", "FOREIGN FAITH") {
 					world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, nLine))
 				}
 			}
 		} else {
 			for _, nLine := range allNotes {
-				if containsAny(nLine, "SEVERE DECLINE", "PLAGUE", "FAMINE", "UPRISING", "EARTHQUAKE") {
+				if containsAny(nLine, "SEVERE DECLINE", "PLAGUE", "FAMINE", "UPRISING", "EARTHQUAKE", "RELIGIOUS DISCORD") {
 					summary.WorldNews = append(summary.WorldNews, fmt.Sprintf("[%s] %s", nation.ShortName, nLine))
 				}
 			}
@@ -1153,6 +1547,16 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 				slices.Sort(origIDs)
 				for _, oid := range origIDs {
 					world.ReleaseCivilianCaptives(nid, oid, -1)
+				}
+			}
+			if inner, ok := world.CapturedPriests[nid]; ok {
+				origIDs := make([]string, 0, len(inner))
+				for oid := range inner {
+					origIDs = append(origIDs, oid)
+				}
+				slices.Sort(origIDs)
+				for _, oid := range origIDs {
+					world.ReleaseCapturedPriests(nid, oid, -1)
 				}
 			}
 			world.CleanupCollapsedNation(nid)

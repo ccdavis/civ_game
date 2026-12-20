@@ -377,3 +377,160 @@ func BenchmarkSimulate30Years(b *testing.B) {
 		}
 	}
 }
+
+func TestCaptivesEnslaveVsPrisonerUpkeepForeignRestivenessAndManumissionDelay(t *testing.T) {
+	// 1. Hold as prisoners -> pays upkeep, does not add to Slaves, cannot free until 2 years held
+	w := mustNewWorld(t, "veldria", "", 42, 50)
+	v := w.Nations["veldria"]
+	v.Policy.CaptivePolicy = "hold_prisoners"
+	slavesBefore := v.Slaves
+
+	enslaved := w.CaptureMilitary("veldria", "orestia", 4000)
+	if enslaved {
+		t.Fatalf("expected hold_prisoners not to enslave")
+	}
+	if v.Slaves != slavesBefore {
+		t.Fatalf("held prisoners must not increase Slaves: %.2f -> %.2f", slavesBefore, v.Slaves)
+	}
+	pCoin, pGrain := v.PrisonerUpkeep()
+	if pCoin <= 0 || pGrain <= 0 {
+		t.Fatalf("expected positive prisoner upkeep, got coin=%.2f grain=%.2f", pCoin, pGrain)
+	}
+	gb := EstimateGrainBalance(v, w, 1.0, 0.0)
+	if gb.PrisonerNeed != RoundTo(pGrain, 1) {
+		t.Fatalf("expected GrainBalance.PrisonerNeed=%.1f, got %.1f", pGrain, gb.PrisonerNeed)
+	}
+
+	// Cannot free prisoners immediately (0 years held)
+	if ok, msg := FreeEligiblePrisonersAction(w, "veldria"); ok || !strings.Contains(msg, "cannot be immediately") {
+		t.Fatalf("must block immediate prisoner conversion to citizens, got ok=%v msg=%q", ok, msg)
+	}
+	// Advance 1 year -> still only 1 year held, still blocked
+	RunAnnualEconomy(v, w, NewRNG(1), 1.0, "Normal")
+	if ok, _ := FreeEligiblePrisonersAction(w, "veldria"); ok {
+		t.Fatalf("must block prisoner conversion after only 1 year")
+	}
+	// Advance 2nd year -> now 2 years held, freeing succeeds with stability drop & exact pop math
+	RunAnnualEconomy(v, w, NewRNG(2), 1.0, "Normal")
+	freeBefore := v.FreePopulation()
+	stabBefore := v.Stability
+	okFree, msgFree := FreeEligiblePrisonersAction(w, "veldria")
+	if !okFree {
+		t.Fatalf("expected prisoner release after 2 years to succeed, got: %s", msgFree)
+	}
+	if RoundTo(v.FreePopulation()-freeBefore, 2) != 4.0 {
+		t.Fatalf("expected +4.0k free civilians from 4,000 freed prisoners, got +%.2fk", v.FreePopulation()-freeBefore)
+	}
+	if !(v.Stability < stabBefore) || v.AssimilationUnrest <= 0 {
+		t.Fatalf("freeing captives must introduce civilian unhappiness: stab %.1f->%.1f assim=%.1f", stabBefore, v.Stability, v.AssimilationUnrest)
+	}
+
+	// 2. Enslaving captives -> swells Slaves, ends upkeep, sparks foreign restiveness, requires 3 years before manumission
+	w2 := mustNewWorld(t, "veldria", "", 42, 50)
+	v2 := w2.Nations["veldria"]
+	v2.Policy.CaptivePolicy = "enslave"
+	v2.Policy.SlaveryPolicy = "restrict_manumit"
+	slaves2Before := v2.Slaves
+	unrest2Before := v2.SlaveUnrest
+
+	if !w2.CaptureMilitary("veldria", "orestia", 6000) {
+		t.Fatalf("expected enslave policy to enslave captured soldiers")
+	}
+	if RoundTo(v2.Slaves-slaves2Before, 2) != 6.0 {
+		t.Fatalf("expected +6.0k slaves from 6,000 captured soldiers, got %.2f -> %.2f", slaves2Before, v2.Slaves)
+	}
+	if !(v2.SlaveUnrest > unrest2Before) {
+		t.Fatalf("enslaving foreign soldiers should spike slave unrest: %.1f -> %.1f", unrest2Before, v2.SlaveUnrest)
+	}
+	if c, g := v2.PrisonerUpkeep(); c != 0 || g != 0 {
+		t.Fatalf("enslaved captives should not incur prisoner camp upkeep: %.2f/%.2f", c, g)
+	}
+	// Cannot manumit foreign slaves at 0, 1, or 2 years
+	if ok, _ := ManumitForeignSlavesAction(w2, "veldria"); ok {
+		t.Fatalf("must not manumit foreign slaves immediately")
+	}
+	RunAnnualEconomy(v2, w2, NewRNG(11), 1.0, "Normal") // yr 1
+	RunAnnualEconomy(v2, w2, NewRNG(12), 1.0, "Normal") // yr 2
+	if ok, _ := ManumitForeignSlavesAction(w2, "veldria"); ok {
+		t.Fatalf("must not manumit foreign slaves after only 2 years")
+	}
+	// After year 3, foreign slaves become eligible (either auto-manumitted partially or via action)
+	notes3 := RunAnnualEconomy(v2, w2, NewRNG(13), 1.0, "Normal") // ages to 3 at end of yr 3
+	_ = notes3
+	slavesPreMan := v2.Slaves
+	freePreMan := v2.FreePopulation()
+	stabPreMan := v2.Stability
+	okMan, msgMan := ManumitForeignSlavesAction(w2, "veldria")
+	if !okMan {
+		t.Fatalf("expected manumission after 3 years to succeed, got: %s", msgMan)
+	}
+	freedDelta := slavesPreMan - v2.Slaves
+	if RoundTo(v2.FreePopulation()-freePreMan, 2) != RoundTo(freedDelta, 2) || freedDelta <= 0 {
+		t.Fatalf("manumission pop math mismatch: slaves -%.2fk vs free +%.2fk", freedDelta, v2.FreePopulation()-freePreMan)
+	}
+	if !(v2.Stability < stabPreMan) {
+		t.Fatalf("manumitting foreign slaves should cause initial civilian unhappiness")
+	}
+}
+
+func TestDemographicsBirthsDeathsRecruitmentFromCiviliansAndServiceMustering(t *testing.T) {
+	w := mustNewWorld(t, "veldria", "frontier", 55, 50)
+	v := w.Nations["veldria"]
+	v.Treasury = 600.0
+	v.GrainStores = 200.0
+
+	// 1. Short-term recruitment starts cheaper than career and escalates as you ask for more
+	stCost1, _ := v.QuoteRecruitCost(1000, "short_term")
+	carCost1, _ := v.QuoteRecruitCost(1000, "career")
+	if !(stCost1 < carCost1) {
+		t.Fatalf("initial short-term troops (%.1f) must be cheaper than career troops (%.1f)", stCost1, carCost1)
+	}
+
+	freeBefore := v.FreePopulation()
+	troopsBefore := v.StandingTroops
+	ok1, msg1 := RecruitTroops(v, 1000)
+	if !ok1 {
+		t.Fatalf("first RecruitTroops failed: %s", msg1)
+	}
+	if RoundTo(freeBefore-v.FreePopulation(), 3) != 1.0 {
+		t.Fatalf("recruiting 1,000 troops must deduct 1.0k civilians, got -%.3fk", freeBefore-v.FreePopulation())
+	}
+	if v.StandingTroops != troopsBefore+1000 {
+		t.Fatalf("expected StandingTroops %d, got %d", troopsBefore+1000, v.StandingTroops)
+	}
+
+	// Second short-term recruitment in same year costs MORE than first
+	stCost2, _ := v.QuoteRecruitCost(1000, "short_term")
+	if !(stCost2 > stCost1*1.15) {
+		t.Fatalf("short-term recruitment price must escalate as more are requested: %.1f -> %.1f", stCost1, stCost2)
+	}
+
+	// 2. Disbanding troops returns exact headcount back to civilians
+	freeBeforeDisband := v.FreePopulation()
+	okD, msgD := DisbandTroops(v, w, 1000)
+	if !okD {
+		t.Fatalf("DisbandTroops failed: %s", msgD)
+	}
+	if RoundTo(v.FreePopulation()-freeBeforeDisband, 3) != 1.0 {
+		t.Fatalf("disbanding 1,000 troops must return 1.0k civilians, got +%.3fk", v.FreePopulation()-freeBeforeDisband)
+	}
+
+	// 3. End-of-year births, deaths, short-term mustering out (4yr), and career retirement (25yr)
+	v.TroopCohorts = []TroopCohort{
+		{Count: 1000, Term: "short_term", YearsServed: 3},
+		{Count: 500, Term: "career", YearsServed: 24},
+		{Count: 2000, Term: "career", YearsServed: 10},
+	}
+	v.StandingTroops = 3500
+	notes := RunAnnualEconomy(v, w, NewRNG(77), 1.0, "Normal")
+	if v.LastBirthsK <= 0 || v.LastDeathsK <= 0 {
+		t.Fatalf("expected positive births and deaths, got births=%.2f deaths=%.2f", v.LastBirthsK, v.LastDeathsK)
+	}
+	if v.LastShortTermMustered <= 0 || v.LastCareerRetired <= 0 {
+		t.Fatalf("expected both short-term mustering (%d) and career retirement (%d)", v.LastShortTermMustered, v.LastCareerRetired)
+	}
+	joined := strings.Join(notes, "\n")
+	if !strings.Contains(joined, "short-term soldiers") || !strings.Contains(joined, "career veterans") {
+		t.Fatalf("expected end-of-year mustering report for both short-term and career, got:\n%s", joined)
+	}
+}

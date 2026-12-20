@@ -72,6 +72,25 @@ var Tactics = map[string]TacticMeta{
 		Desc: "Disengage cleanly to preserve the army for another season.",
 		Hint: "Cedes the field immediately with light casualties",
 	},
+	"irregular_ambush": {
+		ID:   "irregular_ambush",
+		Name: "Local Ambush & Swarm",
+		Desc: "Irregular militia tactic using local roads, woods, and alleys to ambush enemy columns.",
+		Hint: "Strong vs Heavy Line & Flanking | Weak vs Skirmish, Shield Wall & Feigned Retreat",
+	},
+}
+
+// MilitiaTacticOrder defines the tactics available to a militia-dominated force (no skilled formations/entrenching).
+var MilitiaTacticOrder = []string{
+	"skirmish_harass",
+	"irregular_ambush",
+	"orderly_withdraw",
+}
+
+// MilitiaCombatTactics lists the active (non-withdrawal) tactics available to a militia-dominated force.
+var MilitiaCombatTactics = []string{
+	"skirmish_harass",
+	"irregular_ambush",
 }
 
 type tacticPair struct {
@@ -81,38 +100,74 @@ type tacticPair struct {
 
 // TacticMatchups encodes the rock-paper-scissors combat modifiers.
 var TacticMatchups = map[tacticPair]float64{
-	{"phalanx_push", "skirmish_harass"}:  0.14,
-	{"phalanx_push", "feigned_retreat"}:  -0.18,
-	{"phalanx_push", "flank_cavalry"}:    -0.12,
-	{"flank_cavalry", "phalanx_push"}:    0.16,
-	{"flank_cavalry", "skirmish_harass"}: 0.15,
-	{"flank_cavalry", "shield_wall"}:     -0.14,
-	{"skirmish_harass", "shield_wall"}:   0.12,
-	{"skirmish_harass", "phalanx_push"}:  -0.10,
-	{"skirmish_harass", "flank_cavalry"}: -0.14,
-	{"shield_wall", "flank_cavalry"}:     0.16,
-	{"shield_wall", "phalanx_push"}:      0.08,
-	{"shield_wall", "feigned_retreat"}:   0.14,
-	{"feigned_retreat", "phalanx_push"}:  0.22,
-	{"feigned_retreat", "flank_cavalry"}: 0.12,
-	{"feigned_retreat", "shield_wall"}:   -0.16,
+	{"phalanx_push", "skirmish_harass"}:     0.14,
+	{"phalanx_push", "feigned_retreat"}:     -0.18,
+	{"phalanx_push", "flank_cavalry"}:       -0.12,
+	{"phalanx_push", "irregular_ambush"}:    -0.06,
+	{"flank_cavalry", "phalanx_push"}:       0.16,
+	{"flank_cavalry", "skirmish_harass"}:    0.15,
+	{"flank_cavalry", "shield_wall"}:        -0.14,
+	{"flank_cavalry", "irregular_ambush"}:   -0.04,
+	{"skirmish_harass", "shield_wall"}:      0.12,
+	{"skirmish_harass", "phalanx_push"}:     -0.10,
+	{"skirmish_harass", "flank_cavalry"}:    -0.14,
+	{"skirmish_harass", "irregular_ambush"}: 0.12,
+	{"shield_wall", "flank_cavalry"}:        0.16,
+	{"shield_wall", "phalanx_push"}:         0.08,
+	{"shield_wall", "feigned_retreat"}:      0.14,
+	{"shield_wall", "irregular_ambush"}:     0.10,
+	{"feigned_retreat", "phalanx_push"}:     0.22,
+	{"feigned_retreat", "flank_cavalry"}:    0.12,
+	{"feigned_retreat", "shield_wall"}:      -0.16,
+	{"feigned_retreat", "irregular_ambush"}: 0.14,
+	{"irregular_ambush", "phalanx_push"}:    0.10,
+	{"irregular_ambush", "flank_cavalry"}:   0.06,
+	{"irregular_ambush", "skirmish_harass"}: -0.10,
+	{"irregular_ambush", "shield_wall"}:     -0.08,
+	{"irregular_ambush", "feigned_retreat"}: -0.12,
 }
 
 // BattleSideState holds live state for one army during a multi-round battle.
 type BattleSideState struct {
-	NationID        string
-	Name            string
-	DoctrineID      string
-	Troops          int
-	InitialTroops   int
-	Fleet           int
-	Morale          float64
-	Training        float64
-	CommanderSkill  int
-	CommanderTrait  string
-	CommanderName   string
-	RulerCommanding bool
-	Fortifications  float64
+	NationID             string
+	Name                 string
+	DoctrineID           string
+	Troops               int
+	InitialTroops        int
+	RegularTroops        int
+	MilitiaTroops        int
+	MilitiaTraining      float64
+	MilitiaEffectiveness float64
+	Fleet                int
+	Morale               float64
+	Training             float64
+	CommanderSkill       int
+	CommanderTrait       string
+	CommanderName        string
+	RulerCommanding      bool
+	Fortifications       float64
+}
+
+// IsMilitiaForce reports whether this side is composed predominantly of irregular home-defense militia
+// (which cannot execute disciplined formations like phalanx_push, shield_wall, flank_cavalry, or feigned_retreat).
+func (b BattleSideState) IsMilitiaForce() bool {
+	return b.MilitiaTroops > 0 && b.MilitiaTroops > b.RegularTroops
+}
+
+// AllowedTacticsForSide returns the legal tactic IDs for a side (restricting militia forces to irregular tactics).
+func AllowedTacticsForSide(side BattleSideState) []string {
+	if side.IsMilitiaForce() {
+		return MilitiaTacticOrder
+	}
+	return TacticOrder
+}
+
+// AllowedCombatTacticsForSide returns the legal active combat tactic IDs for a side.
+func AllowedCombatTacticsForSide(side BattleSideState) []string {
+	if side.IsMilitiaForce() {
+		return MilitiaCombatTactics
+	}
+	return CombatTactics
 }
 
 // BattleRoundReport records one round of tactical combat.
@@ -132,23 +187,29 @@ type BattleRoundReport struct {
 
 // BattleResult summarizes the full outcome of a battle.
 type BattleResult struct {
-	AttackerID          string
-	DefenderID          string
-	Terrain             string
-	WinnerSide          string // "attacker", "defender", "draw"
-	AttackerLosses      int
-	DefenderLosses      int
-	AttackerFleetLosses int
-	DefenderFleetLosses int
-	RoundsFought        int
-	PlayerVisitedLate   bool
-	RoundReports        []BattleRoundReport
-	Summary             string
-	NavalReport         string
-	ModifiersSummary    string
-	OverwhelmingVictory bool
-	AttackerCaptured    int
-	DefenderCaptured    int
+	AttackerID              string
+	DefenderID              string
+	Terrain                 string
+	WinnerSide              string // "attacker", "defender", "draw"
+	AttackerLosses          int
+	DefenderLosses          int
+	DefenderMilitiaInitial  int
+	DefenderMilitiaLosses   int
+	DefenderMilitiaCaptured int
+	AttackerFleetLosses     int
+	DefenderFleetLosses     int
+	RoundsFought            int
+	PlayerVisitedLate       bool
+	RoundReports            []BattleRoundReport
+	Summary                 string
+	NavalReport             string
+	ModifiersSummary        string
+	OverwhelmingVictory     bool
+	AttackerCaptured        int
+	DefenderCaptured        int
+	IsMeetingEngagement     bool
+	AttackerVeteranBonus    float64
+	DefenderVeteranBonus    float64
 }
 
 // TacticChooserFn selects a tactic for the player during a tactical battle round.
@@ -272,7 +333,7 @@ func RunDeputyCapitalTurn(nation *Nation, world *WorldState, rng *RNG) []string 
 		}
 		p.SlaveryPolicy = "restrict_manumit"
 		p.CoinPolicy = "sound_coin"
-		actions = append(actions, "  - Distributed debt relief to free smallholders and eased taxes, winning popular cheers.")
+		actions = append(actions, "  - Distributed debt relief to free smallholders, restricted slavery/promoted manumission, and eased taxes, winning popular cheers.")
 
 	case "Warhawk":
 		p.TaxLevel = "heavy"
@@ -281,13 +342,18 @@ func RunDeputyCapitalTurn(nation *Nation, world *WorldState, rng *RNG) []string 
 		doc := Doctrines[nation.DoctrineID]
 		headroom := max(0, nation.MaxLevyPool(doc)-nation.StandingTroops)
 		if nation.Treasury > 80.0 && headroom >= 500 {
-			affordable := int((nation.Treasury-40.0)/32.0) * 500
-			addTroops := min(1500, min(affordable, (headroom/500)*500))
-			if addTroops >= 500 {
-				nation.Treasury -= (float64(addTroops) / 1000.0) * 32.0
-				nation.StandingTroops += addTroops
-				actions = append(actions, fmt.Sprintf("  - Levied %s fresh soldiers and raised war taxes to press the conflict.", FormatComma(addTroops)))
-			} else {
+			addTroops := min(1500, (headroom/500)*500)
+			for addTroops >= 500 {
+				costCoin, costGrain := nation.QuoteRecruitCost(addTroops, nation.ServiceTerm)
+				if nation.Treasury >= costCoin+40.0 && nation.GrainStores >= costGrain+15.0 {
+					if okR, _ := RecruitTroops(nation, addTroops); okR {
+						actions = append(actions, fmt.Sprintf("  - Levied %s fresh soldiers from the populace and raised war taxes to press the conflict.", FormatComma(addTroops)))
+						break
+					}
+				}
+				addTroops -= 500
+			}
+			if len(actions) == 1 {
 				actions = append(actions, "  - Imposed war taxes and diverted funds from scholars to military readiness.")
 			}
 		} else {
@@ -371,6 +437,8 @@ func doctrineTacticFit(docID, tactic string) float64 {
 		return doc.HeavyInfantry*0.65 + 0.45
 	case "feigned_retreat":
 		return (doc.Cavalry + doc.LightInfantry) * 0.52
+	case "irregular_ambush":
+		return doc.LightInfantry*0.85 + 0.10
 	default:
 		return 0.85
 	}
@@ -392,9 +460,39 @@ func scoreGeneralTactics(me, enemy BattleSideState, terrain string, prevReports 
 	doc := Doctrines[me.DoctrineID]
 	enemyDoc := Doctrines[enemy.DoctrineID]
 
-	weights := make(map[string]float64, len(CombatTactics))
-	for _, t := range CombatTactics {
+	allowed := AllowedCombatTacticsForSide(me)
+	weights := make(map[string]float64, len(allowed))
+	for _, t := range allowed {
 		weights[t] = math.Pow(doctrineTacticFit(me.DoctrineID, t), 3.0)
+	}
+
+	if me.IsMilitiaForce() {
+		switch terrain {
+		case "hills", "pass", "river", "siege":
+			weights["irregular_ambush"] *= 1.35
+			weights["skirmish_harass"] *= 1.15
+		case "plain", "coastal":
+			weights["skirmish_harass"] *= 1.35
+		}
+		if enemyDoc.HeavyInfantry >= 1.20 {
+			weights["irregular_ambush"] *= 1.25
+		}
+		if enemy.Fortifications >= 45.0 {
+			weights["skirmish_harass"] *= 1.30
+		}
+		if len(prevReports) > 0 && me.CommanderSkill >= 7 {
+			last := prevReports[len(prevReports)-1]
+			enemyPrev := last.AttackerTactic
+			for _, t := range allowed {
+				edge := TacticMatchups[tacticPair{t, enemyPrev}]
+				if edge > 0.0 {
+					weights[t] *= 1.0 + edge*2.0
+				} else if edge < 0.0 {
+					weights[t] *= math.Max(0.65, 1.0+edge*1.5)
+				}
+			}
+		}
+		return weights
 	}
 
 	weights["feigned_retreat"] *= 0.65 + (float64(me.CommanderSkill) / 20.0)
@@ -513,16 +611,17 @@ func ChooseGeneralTactic(me, enemy BattleSideState, terrain string, roundNum int
 		}
 	}
 
+	allowed := AllowedCombatTacticsForSide(me)
 	weights := scoreGeneralTactics(me, enemy, terrain, prevReports)
 	if me.CommanderSkill >= 8 && rng.Float64() < 0.65 {
-		return bestKeyByScore(CombatTactics, weights)
+		return bestKeyByScore(allowed, weights)
 	}
 
-	probs := make([]float64, len(CombatTactics))
-	for i, c := range CombatTactics {
+	probs := make([]float64, len(allowed))
+	for i, c := range allowed {
 		probs[i] = math.Max(0.05, weights[c])
 	}
-	return rng.WeightedPick(CombatTactics, probs)
+	return rng.WeightedPick(allowed, probs)
 }
 
 func titleFirst(s string) string {
@@ -563,7 +662,7 @@ func AdviseBattleTactic(me, enemy BattleSideState, terrain string, roundNum int,
 	rec := "orderly_withdraw"
 	if !shouldWithdraw {
 		weights := scoreGeneralTactics(me, enemy, terrain, prevReports)
-		rec = bestKeyByScore(CombatTactics, weights)
+		rec = bestKeyByScore(AllowedCombatTacticsForSide(me), weights)
 	}
 
 	myTer := doc.TerrainBonuses[terrain]
@@ -695,6 +794,8 @@ func AdviseBattleTactic(me, enemy BattleSideState, terrain string, roundNum int,
 		} else {
 			purpose = "to erode their cohesion with missile volleys"
 		}
+	case "irregular_ambush":
+		purpose = "to leverage our local militia's familiarity with the ground and swarm their columns without attempting complex formations"
 	default:
 		purpose = "to lure their aggressive ranks into a disciplined ambush"
 	}
@@ -722,9 +823,12 @@ func ResolveBattle(
 	atkDoc := Doctrines[atkN.DoctrineID]
 	defDoc := Doctrines[defN.DoctrineID]
 
-	initMorale := func(n *Nation, docID string, rulerHere bool) float64 {
+	atkVetBonus := atkN.VeteranCombatBonus()
+	defVetBonus := defN.VeteranCombatBonus()
+
+	initMorale := func(n *Nation, docID string, rulerHere bool, vetBonus float64) float64 {
 		doc := Doctrines[docID]
-		m := 62.0 + (n.ArmyTraining-60.0)*0.35 + (n.Stability-60.0)*0.20
+		m := 62.0 + (n.ArmyTraining-60.0)*0.35 + (n.Stability-60.0)*0.20 + vetBonus*25.0
 		if rulerHere {
 			m += 7.0
 		}
@@ -740,7 +844,7 @@ func ResolveBattle(
 	}
 
 	atkRuler := event.PlayerSide == "attacker" && event.PlayerAlreadyPresent
-	defRuler := event.PlayerSide == "defender" && event.PlayerAlreadyPresent
+	defRuler := (event.PlayerSide == "defender" && event.PlayerAlreadyPresent) || (event.IsMeetingEngagement && event.DefenderRulerPresent)
 
 	atkCmdName := atkN.General.Name
 	atkCmdSkill := atkN.General.Competence
@@ -752,14 +856,48 @@ func ResolveBattle(
 		}
 	}
 
+	defCmdName := defN.General.Name
+	defCmdSkill := defN.General.Competence
+	if event.IsMeetingEngagement && event.DefenderGeneralName != "" && event.DefenderGeneralName != defN.General.Name {
+		defCmdName = event.DefenderGeneralName
+		defCmdSkill = max(4, defN.General.Competence-2)
+	}
+	defForts := defN.Fortifications
+	if event.IsMeetingEngagement {
+		defForts = 0.0
+	}
+
+	defReg := max(0, event.DefenderTroops)
+	defMil := max(0, event.DefenderMilitiaTroops)
+	defTotal := defReg + defMil
+	milCap := defN.EstimateMilitiaCapability("conquer_border")
+	if event.Terrain == "siege" {
+		milCap = defN.EstimateMilitiaCapability("besiege_capital")
+	}
+
+	atkRelMorale := ReligiousBattleMoraleBonus(atkN, defN)
+	defRelMorale := ReligiousBattleMoraleBonus(defN, atkN)
+	atkMorale := Clamp(initMorale(atkN, atkN.DoctrineID, atkRuler, atkVetBonus)+atkRelMorale, 30.0, 98.0)
+	defMorale := Clamp(initMorale(defN, defN.DoctrineID, defRuler, defVetBonus)+defRelMorale, 30.0, 98.0)
+	if defMil > 0 {
+		// Home-defense militia always enter battle with higher morale than the invading army
+		atkMorale = math.Min(atkMorale, 93.0)
+		defMorale = Clamp(math.Max(defMorale+12.0, atkMorale+8.0), 78.0, 99.0)
+	}
+	defDisplayTrain := defN.ArmyTraining
+	if defTotal > 0 && defMil > 0 {
+		defDisplayTrain = RoundTo((float64(defReg)*defN.ArmyTraining+float64(defMil)*milCap.Training)/float64(defTotal), 1)
+	}
+
 	atk := BattleSideState{
 		NationID:        atkN.ID,
 		Name:            atkN.ShortName,
 		DoctrineID:      atkN.DoctrineID,
 		Troops:          max(0, event.AttackerTroops),
 		InitialTroops:   max(0, event.AttackerTroops),
+		RegularTroops:   max(0, event.AttackerTroops),
 		Fleet:           event.AttackerFleet,
-		Morale:          initMorale(atkN, atkN.DoctrineID, atkRuler),
+		Morale:          atkMorale,
 		Training:        atkN.ArmyTraining,
 		CommanderSkill:  atkCmdSkill,
 		CommanderTrait:  atkN.General.Trait,
@@ -768,27 +906,31 @@ func ResolveBattle(
 		Fortifications:  0.0,
 	}
 	dfn := BattleSideState{
-		NationID:        defN.ID,
-		Name:            defN.ShortName,
-		DoctrineID:      defN.DoctrineID,
-		Troops:          max(0, event.DefenderTroops),
-		InitialTroops:   max(0, event.DefenderTroops),
-		Fleet:           event.DefenderFleet,
-		Morale:          initMorale(defN, defN.DoctrineID, defRuler),
-		Training:        defN.ArmyTraining,
-		CommanderSkill:  defN.General.Competence,
-		CommanderTrait:  defN.General.Trait,
-		CommanderName:   defN.General.Name,
-		RulerCommanding: defRuler,
-		Fortifications:  defN.Fortifications,
+		NationID:             defN.ID,
+		Name:                 defN.ShortName,
+		DoctrineID:           defN.DoctrineID,
+		Troops:               defTotal,
+		InitialTroops:        defTotal,
+		RegularTroops:        defReg,
+		MilitiaTroops:        defMil,
+		MilitiaTraining:      milCap.Training,
+		MilitiaEffectiveness: milCap.Effectiveness,
+		Fleet:                event.DefenderFleet,
+		Morale:               defMorale,
+		Training:             defDisplayTrain,
+		CommanderSkill:       defCmdSkill,
+		CommanderTrait:       defN.General.Trait,
+		CommanderName:        defCmdName,
+		RulerCommanding:      defRuler,
+		Fortifications:       defForts,
 	}
 
-	// Coastal / naval prelude
+	// Coastal / naval prelude (only on coastal/amphibious engagements — fleets cannot fight on inland hills/plains/passes/rivers)
 	atkFleetLoss := 0
 	defFleetLoss := 0
 	navalEdgeAtk := 0.0
 	navalReport := ""
-	if atk.Fleet > 0 || dfn.Fleet > 0 {
+	if event.Terrain == "coastal" && (atk.Fleet > 0 || dfn.Fleet > 0) {
 		atkSea := float64(atk.Fleet) * atkDoc.Naval * rng.Uniform(0.85, 1.15)
 		defSea := float64(dfn.Fleet) * defDoc.Naval * rng.Uniform(0.85, 1.15)
 		if atkSea > defSea*1.15 {
@@ -849,17 +991,44 @@ func ResolveBattle(
 		dfn.Fleet = max(0, dfn.Fleet-defFleetLoss)
 	}
 
-	fortBonus := defN.Fortifications / 500.0
-	if event.Terrain == "siege" {
-		fortBonus = math.Max(0.0, (defN.Fortifications/200.0)-(atkDoc.Siege-1.0)*0.25)
+	fortBonus := 0.0
+	if !event.IsMeetingEngagement {
+		fortBonus = defN.Fortifications / 500.0
+		if event.Terrain == "siege" {
+			fortBonus = math.Max(0.0, (defN.Fortifications/200.0)-(atkDoc.Siege-1.0)*0.25)
+		}
 	}
 	atkTrainMult := 0.65 + atk.Training/160.0
+	defRegEffMult := (0.65 + defN.ArmyTraining/160.0) * (1.0 + defVetBonus)
+	defMilEffMult := (0.65 + dfn.MilitiaTraining/160.0) * dfn.MilitiaEffectiveness
 	defTrainMult := 0.65 + dfn.Training/160.0
-	modifiersSummary := fmt.Sprintf(
-		"Battle Factors -> Training: %s %.0f (x%.2f) vs %s %.0f (x%.2f) | %s Forts %.0f (+%.0f%% def)",
-		atk.Name, atk.Training, atkTrainMult, dfn.Name, dfn.Training, defTrainMult, dfn.Name, defN.Fortifications, fortBonus*100,
-	)
-	if event.AttackerFleet > 0 || event.DefenderFleet > 0 {
+	defCombinedSkillMult := defRegEffMult
+	if defTotal > 0 && defMil > 0 {
+		defCombinedSkillMult = (float64(defReg)*defRegEffMult + float64(defMil)*defMilEffMult) / float64(defTotal)
+	}
+	var modifiersSummary string
+	if event.IsMeetingEngagement {
+		modifiersSummary = fmt.Sprintf(
+			"Battle Factors -> Meeting Engagement (neutral ground) | Training: %s %.0f (x%.2f) vs %s %.0f (x%.2f)",
+			atk.Name, atk.Training, atkTrainMult, dfn.Name, dfn.Training, defTrainMult,
+		)
+	} else {
+		modifiersSummary = fmt.Sprintf(
+			"Battle Factors -> Training: %s %.0f (x%.2f) vs %s %.0f (x%.2f) | %s Forts %.0f (+%.0f%% def)",
+			atk.Name, atk.Training, atkTrainMult, dfn.Name, dfn.Training, defTrainMult, dfn.Name, defN.Fortifications, fortBonus*100,
+		)
+	}
+	if defMil > 0 {
+		modifiersSummary += fmt.Sprintf(" | Militia: %s (Train %.0f, Eff %.0f%%, High Morale %.0f vs %.0f)",
+			FormatComma(defMil), dfn.MilitiaTraining, dfn.MilitiaEffectiveness*100, dfn.Morale, atk.Morale)
+	}
+	if atkVetBonus >= 0.01 || (defVetBonus >= 0.01 && defReg > 0) {
+		modifiersSummary += fmt.Sprintf(" | Veterans: %s +%.0f%% vs %s +%.0f%%", atk.Name, atkVetBonus*100, dfn.Name, defVetBonus*100)
+	}
+	if math.Abs(atkRelMorale) >= 2.0 || math.Abs(defRelMorale) >= 2.0 {
+		modifiersSummary += fmt.Sprintf(" | Faith Morale: %s %+.0f vs %s %+.0f", atk.Name, atkRelMorale, dfn.Name, defRelMorale)
+	}
+	if event.Terrain == "coastal" && (event.AttackerFleet > 0 || event.DefenderFleet > 0) {
 		modifiersSummary += fmt.Sprintf(" | Fleet: %d %s vs %d %s",
 			event.AttackerFleet, Pluralize(event.AttackerFleet, "ship", "ships"),
 			event.DefenderFleet, Pluralize(event.DefenderFleet, "ship", "ships"))
@@ -891,6 +1060,32 @@ func ResolveBattle(
 			0.04+moraleGap*0.0045+lowMorale*0.0045+trainGap*0.0040+lowTrain*0.0030+outnum*0.09,
 			0.04, 0.55,
 		)
+	}
+
+	syncSideSplit := func(s *BattleSideState) {
+		if s.MilitiaTroops <= 0 {
+			s.RegularTroops = s.Troops
+			return
+		}
+		if s.Troops <= 0 {
+			s.RegularTroops = 0
+			s.MilitiaTroops = 0
+			return
+		}
+		if s.RegularTroops <= 0 {
+			s.MilitiaTroops = s.Troops
+			return
+		}
+		tot := s.RegularTroops + s.MilitiaTroops
+		if tot <= 0 {
+			s.RegularTroops = s.Troops
+			s.MilitiaTroops = 0
+			return
+		}
+		// Keep RegularTroops + MilitiaTroops == Troops in sync as casualties accrue
+		newMil := Clamp(int(math.Round(float64(s.Troops)*float64(s.MilitiaTroops)/float64(tot))), 0, s.Troops)
+		s.MilitiaTroops = newMil
+		s.RegularTroops = s.Troops - newMil
 	}
 
 	if dfn.Troops <= 0 {
@@ -963,10 +1158,16 @@ func ResolveBattle(
 			} else {
 				atkTac = ChooseGeneralTactic(atk, dfn, event.Terrain, rnd, rng, reports)
 			}
+			if !slices.Contains(AllowedTacticsForSide(atk), atkTac) {
+				atkTac = AllowedCombatTacticsForSide(atk)[0]
+			}
 			if playerCommandsThisRound && event.PlayerSide == "defender" {
 				defTac = tacticChooser(dfn, atk, event.Terrain, rnd, reports)
 			} else {
 				defTac = ChooseGeneralTactic(dfn, atk, event.Terrain, rnd, rng, reports)
+			}
+			if !slices.Contains(AllowedTacticsForSide(dfn), defTac) {
+				defTac = AllowedCombatTacticsForSide(dfn)[0]
 			}
 
 			// Handle withdrawal
@@ -1014,12 +1215,15 @@ func ResolveBattle(
 
 			atkTerrain := atkDoc.TerrainBonuses[event.Terrain]
 			defTerrain := defDoc.TerrainBonuses[event.Terrain]
-			homeEdges := map[string]float64{"siege": 0.22, "pass": 0.16, "river": 0.12, "hills": 0.10}
-			baseHome, ok := homeEdges[event.Terrain]
-			if !ok {
-				baseHome = 0.03
+			defHomeEdge := 0.0
+			if !event.IsMeetingEngagement {
+				homeEdges := map[string]float64{"siege": 0.22, "pass": 0.16, "river": 0.12, "hills": 0.10}
+				baseHome, ok := homeEdges[event.Terrain]
+				if !ok {
+					baseHome = 0.03
+				}
+				defHomeEdge = baseHome + fortBonus
 			}
-			defHomeEdge := baseHome + fortBonus
 
 			atkMatch := TacticMatchups[tacticPair{atkTac, defTac}]
 			defMatch := TacticMatchups[tacticPair{defTac, atkTac}]
@@ -1041,12 +1245,13 @@ func ResolveBattle(
 			atkPower := math.Pow(float64(max(1, atk.Troops)), frontageExp) *
 				doctrineTacticFit(atk.DoctrineID, atkTac) *
 				atkTrainMult *
+				(1.0 + atkVetBonus) *
 				(0.75 + atk.Morale/240.0) *
 				(1.0 + atkTerrain + atkMatch + atkCmd + navalEdgeAtk) *
 				rng.Uniform(0.88, 1.14)
 			defPower := math.Pow(float64(max(1, dfn.Troops)), frontageExp) *
 				doctrineTacticFit(dfn.DoctrineID, defTac) *
-				defTrainMult *
+				defCombinedSkillMult *
 				(0.75 + dfn.Morale/240.0) *
 				(1.0 + defTerrain + defMatch + defCmd + defHomeEdge - navalEdgeAtk) *
 				rng.Uniform(0.88, 1.14)
@@ -1088,6 +1293,8 @@ func ResolveBattle(
 			defCas := min(dfn.Troops, min(maxAtkInflict, max(1, int(float64(dfn.Troops)*defLossRate))))
 			atk.Troops = max(0, atk.Troops-atkCas)
 			dfn.Troops = max(0, dfn.Troops-defCas)
+			syncSideSplit(&atk)
+			syncSideSplit(&dfn)
 
 			var atkMoraleDelta, defMoraleDelta float64
 			if ratio >= 1.0 {
@@ -1112,6 +1319,7 @@ func ResolveBattle(
 				)
 				surrendered := min(atk.Troops, max(1, int(float64(atk.Troops)*surrFrac)))
 				atk.Troops = max(0, atk.Troops-surrendered)
+				syncSideSplit(&atk)
 				atkCapRnd += surrendered
 				surrenderNotes = append(surrenderNotes, fmt.Sprintf("%s %s soldiers laid down their arms and surrendered!", FormatComma(surrendered), atk.Name))
 			}
@@ -1122,6 +1330,7 @@ func ResolveBattle(
 				)
 				surrendered := min(dfn.Troops, max(1, int(float64(dfn.Troops)*surrFrac)))
 				dfn.Troops = max(0, dfn.Troops-surrendered)
+				syncSideSplit(&dfn)
 				defCapRnd += surrendered
 				surrenderNotes = append(surrenderNotes, fmt.Sprintf("%s %s soldiers laid down their arms and surrendered!", FormatComma(surrendered), dfn.Name))
 			}
@@ -1147,14 +1356,14 @@ func ResolveBattle(
 
 			var capParts []string
 			if atkCapRnd > 0 {
-				capParts = append(capParts, fmt.Sprintf("%s %s", atk.Name, FormatComma(atkCapRnd)))
+				capParts = append(capParts, fmt.Sprintf("%s from %s", FormatComma(atkCapRnd), atk.Name))
 			}
 			if defCapRnd > 0 {
-				capParts = append(capParts, fmt.Sprintf("%s %s", dfn.Name, FormatComma(defCapRnd)))
+				capParts = append(capParts, fmt.Sprintf("%s from %s", FormatComma(defCapRnd), dfn.Name))
 			}
 			capTag := ""
 			if len(capParts) > 0 {
-				capTag = fmt.Sprintf(" [Captured: %s]", strings.Join(capParts, ", "))
+				capTag = fmt.Sprintf(" [Prisoners taken: %s]", strings.Join(capParts, ", "))
 			}
 			surrTag := ""
 			if len(surrenderNotes) > 0 {
@@ -1281,55 +1490,99 @@ func ResolveBattle(
 		defCapStr = fmt.Sprintf(", %s captured", FormatComma(defTotalCaptured))
 	}
 
+	meetPrefix := ""
+	if event.IsMeetingEngagement {
+		meetPrefix = "MEETING ENGAGEMENT: "
+	}
+	terrainLoc := fmt.Sprintf("on %s ground", event.Terrain)
+	if event.Terrain == "siege" {
+		terrainLoc = "in the siege"
+	}
 	var summary string
 	switch winnerSide {
 	case "attacker":
 		summary = fmt.Sprintf(
-			"VICTORY FOR %s on %s ground! (%s lost %s%s; %s lost %s%s).",
-			strings.ToUpper(atk.Name), event.Terrain, atk.Name, FormatComma(atkTotalLoss), atkCapStr, dfn.Name, FormatComma(defTotalLoss), defCapStr,
+			"%sVICTORY FOR %s %s! (%s lost %s%s; %s lost %s%s).",
+			meetPrefix, strings.ToUpper(atk.Name), terrainLoc, atk.Name, FormatComma(atkTotalLoss), atkCapStr, dfn.Name, FormatComma(defTotalLoss), defCapStr,
 		)
 	case "defender":
 		summary = fmt.Sprintf(
-			"VICTORY FOR %s on %s ground! (%s lost %s%s; %s lost %s%s).",
-			strings.ToUpper(dfn.Name), event.Terrain, dfn.Name, FormatComma(defTotalLoss), defCapStr, atk.Name, FormatComma(atkTotalLoss), atkCapStr,
+			"%sVICTORY FOR %s %s! (%s lost %s%s; %s lost %s%s).",
+			meetPrefix, strings.ToUpper(dfn.Name), terrainLoc, dfn.Name, FormatComma(defTotalLoss), defCapStr, atk.Name, FormatComma(atkTotalLoss), atkCapStr,
 		)
 	default:
 		summary = fmt.Sprintf(
-			"BLOODY STALEMATE between %s and %s! (%s lost %s%s; %s lost %s%s).",
-			atk.Name, dfn.Name, atk.Name, FormatComma(atkTotalLoss), atkCapStr, dfn.Name, FormatComma(defTotalLoss), defCapStr,
+			"%sBLOODY STALEMATE between %s and %s! (%s lost %s%s; %s lost %s%s).",
+			meetPrefix, atk.Name, dfn.Name, atk.Name, FormatComma(atkTotalLoss), atkCapStr, dfn.Name, FormatComma(defTotalLoss), defCapStr,
 		)
 	}
 
+	// Split defender casualties & captures between regulars and militia (unarmored militia bleed ~1.15x faster)
+	defMilLoss := 0
+	defMilCap := 0
+	if defMil > 0 && defTotalLoss > 0 {
+		if defReg <= 0 {
+			defMilLoss = min(defMil, defTotalLoss)
+			defMilCap = min(defMilLoss, defTotalCaptured)
+		} else {
+			milWeight := float64(defMil) * 1.15
+			regWeight := float64(defReg)
+			milShare := milWeight / math.Max(1.0, milWeight+regWeight)
+			defMilLoss = int(math.Round(float64(defTotalLoss) * milShare))
+			defMilLoss = Clamp(defMilLoss, max(0, defTotalLoss-defReg), min(defMil, defTotalLoss))
+			if defTotalCaptured > 0 {
+				defRegLoss := defTotalLoss - defMilLoss
+				defMilCap = int(math.Round(float64(defTotalCaptured) * float64(defMilLoss) / float64(max(1, defTotalLoss))))
+				defMilCap = Clamp(defMilCap, max(0, defTotalCaptured-defRegLoss), min(defMilLoss, defTotalCaptured))
+			}
+		}
+	}
+
 	return BattleResult{
-		AttackerID:          atk.NationID,
-		DefenderID:          dfn.NationID,
-		Terrain:             event.Terrain,
-		WinnerSide:          winnerSide,
-		AttackerLosses:      atkTotalLoss,
-		DefenderLosses:      defTotalLoss,
-		AttackerFleetLosses: atkFleetLoss,
-		DefenderFleetLosses: defFleetLoss,
-		RoundsFought:        len(reports),
-		PlayerVisitedLate:   visitedLate,
-		RoundReports:        reports,
-		Summary:             summary,
-		NavalReport:         navalReport,
-		ModifiersSummary:    modifiersSummary,
-		OverwhelmingVictory: overwhelmingVictory,
-		AttackerCaptured:    atkTotalCaptured,
-		DefenderCaptured:    defTotalCaptured,
+		AttackerID:              atk.NationID,
+		DefenderID:              dfn.NationID,
+		Terrain:                 event.Terrain,
+		WinnerSide:              winnerSide,
+		AttackerLosses:          atkTotalLoss,
+		DefenderLosses:          defTotalLoss,
+		DefenderMilitiaInitial:  defMil,
+		DefenderMilitiaLosses:   defMilLoss,
+		DefenderMilitiaCaptured: defMilCap,
+		AttackerFleetLosses:     atkFleetLoss,
+		DefenderFleetLosses:     defFleetLoss,
+		RoundsFought:            len(reports),
+		PlayerVisitedLate:       visitedLate,
+		RoundReports:            reports,
+		Summary:                 summary,
+		NavalReport:             navalReport,
+		ModifiersSummary:        modifiersSummary,
+		OverwhelmingVictory:     overwhelmingVictory,
+		AttackerCaptured:        atkTotalCaptured,
+		DefenderCaptured:        defTotalCaptured,
+		IsMeetingEngagement:     event.IsMeetingEngagement,
+		AttackerVeteranBonus:    atkVetBonus,
+		DefenderVeteranBonus:    defVetBonus,
 	}
 }
 
 func liberateVictorsCaptives(world *WorldState, victor, defeated *Nation) string {
-	freedMil := world.ReleaseMilitaryPrisoners(defeated.ID, victor.ID, -1)
+	freedMil, toArm, toCiv := world.ReleaseMilitaryPrisonersDetailed(defeated.ID, victor.ID, -1)
 	freedCiv := world.ReleaseCivilianCaptives(defeated.ID, victor.ID, -1)
+	freedPriests := world.ReleaseCapturedPriests(defeated.ID, victor.ID, -1)
 	var parts []string
 	if freedMil > 0 {
-		parts = append(parts, fmt.Sprintf("%s captured soldiers", FormatComma(freedMil)))
+		if toCiv > 0 {
+			parts = append(parts, fmt.Sprintf("%s captured soldiers (%s to ranks, %s demobilized as civilians)",
+				FormatComma(freedMil), FormatComma(toArm), FormatComma(toCiv)))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s captured soldiers", FormatComma(freedMil)))
+		}
 	}
 	if freedCiv > 0.0 {
 		parts = append(parts, fmt.Sprintf("%.1fk raided civilians", freedCiv))
+	}
+	if freedPriests > 0 {
+		parts = append(parts, fmt.Sprintf("%d captured %s", freedPriests, Pluralize(freedPriests, "priest", "priests")))
 	}
 	if len(parts) == 0 {
 		return ""
@@ -1340,17 +1593,66 @@ func liberateVictorsCaptives(world *WorldState, victor, defeated *Nation) string
 	return msg
 }
 
-// ApplyBattleAndCampaignOutcome applies casualties, prisoners, plunder, conquest, tribute, and campaign progress.
+func endCampaignAndReturnRuler(world *WorldState, camp *Campaign, notes *[]string) {
+	atk := world.Nations[camp.AttackerID]
+	world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool { return c == camp })
+	if atk != nil && atk.RulerLocation == camp.ID {
+		if camp.DistanceYears <= 1 || camp.ReturningHome {
+			atk.RulerLocation = "capital"
+			*notes = append(*notes, fmt.Sprintf("The ruler of %s marched back to %s with the returning host.", atk.ShortName, atk.Capital))
+		} else {
+			atk.RulerLocation = "returning"
+			*notes = append(*notes, fmt.Sprintf(
+				"The distant campaign ended, but the long journey home means %s's ruler will not reach %s before next spring's council!",
+				atk.ShortName, atk.Capital,
+			))
+		}
+	}
+}
+
+// ApplyBattleAndCampaignOutcome applies casualties, prisoners/slaves, plunder, conquest, tribute, and campaign progress.
 func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result BattleResult, rng *RNG) []string {
 	var notes []string
 	atk := world.Nations[campaign.AttackerID]
 	dfn := world.Nations[campaign.DefenderID]
 
 	if result.AttackerCaptured > 0 {
-		world.AddMilitaryPrisoners(dfn.ID, atk.ID, result.AttackerCaptured)
+		enslaved := world.CaptureMilitary(dfn.ID, atk.ID, result.AttackerCaptured)
+		if dfn.ID == world.PlayerID {
+			if enslaved {
+				notes = append(notes, fmt.Sprintf("Enslaved %s captured %s soldiers (added %.2fk foreign slaves; Slave Unrest %.0f).",
+					FormatComma(result.AttackerCaptured), atk.ShortName, float64(result.AttackerCaptured)/1000.0, dfn.SlaveUnrest))
+			} else {
+				notes = append(notes, fmt.Sprintf("Held %s captured %s soldiers in prisoner camps (annual guard & ration upkeep applies).",
+					FormatComma(result.AttackerCaptured), atk.ShortName))
+			}
+		}
 	}
-	if result.DefenderCaptured > 0 {
-		world.AddMilitaryPrisoners(atk.ID, dfn.ID, result.DefenderCaptured)
+	defMilCap := min(result.DefenderCaptured, result.DefenderMilitiaCaptured)
+	defRegCap := max(0, result.DefenderCaptured-defMilCap)
+	if defRegCap > 0 {
+		enslaved := world.CaptureMilitary(atk.ID, dfn.ID, defRegCap)
+		if atk.ID == world.PlayerID {
+			if enslaved {
+				notes = append(notes, fmt.Sprintf("Enslaved %s captured %s soldiers (added %.2fk foreign slaves; Slave Unrest %.0f).",
+					FormatComma(defRegCap), dfn.ShortName, float64(defRegCap)/1000.0, atk.SlaveUnrest))
+			} else {
+				notes = append(notes, fmt.Sprintf("Held %s captured %s soldiers in prisoner camps (annual guard & ration upkeep applies).",
+					FormatComma(defRegCap), dfn.ShortName))
+			}
+		}
+	}
+	if defMilCap > 0 {
+		enslaved := world.CaptureCivilians(atk.ID, dfn.ID, float64(defMilCap)/1000.0)
+		if atk.ID == world.PlayerID {
+			if enslaved {
+				notes = append(notes, fmt.Sprintf("Enslaved %s captured %s militiamen as civilian captives (added %.2fk foreign slaves; Slave Unrest %.0f).",
+					FormatComma(defMilCap), dfn.ShortName, float64(defMilCap)/1000.0, atk.SlaveUnrest))
+			} else {
+				notes = append(notes, fmt.Sprintf("Held %s captured %s militiamen as civilian prisoners (annual upkeep applies).",
+					FormatComma(defMilCap), dfn.ShortName))
+			}
+		}
 	}
 
 	atkPermFrac := 0.72
@@ -1362,21 +1664,46 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 		defPermFrac = 0.92
 	}
 	atkNonCap := max(0, result.AttackerLosses-result.AttackerCaptured)
-	defNonCap := max(0, result.DefenderLosses-result.DefenderCaptured)
 	atkPermLoss := int(float64(atkNonCap) * atkPermFrac)
-	defPermLoss := int(float64(defNonCap) * defPermFrac)
 	atkRecovered := atkNonCap - atkPermLoss
-	defRecovered := defNonCap - defPermLoss
-	atk.StandingTroops = max(0, atk.StandingTroops-atkPermLoss-result.AttackerCaptured)
-	dfn.StandingTroops = max(0, dfn.StandingTroops-defPermLoss-result.DefenderCaptured)
+
+	defRegLoss := max(0, result.DefenderLosses-result.DefenderMilitiaLosses)
+	defRegNonCap := max(0, defRegLoss-defRegCap)
+	defRegPermLoss := int(float64(defRegNonCap) * defPermFrac)
+	defRegRecovered := defRegNonCap - defRegPermLoss
+
+	defMilNonCap := max(0, result.DefenderMilitiaLosses-defMilCap)
+	defMilPermLoss := int(float64(defMilNonCap) * defPermFrac)
+	defMilRecovered := defMilNonCap - defMilPermLoss
+	defRecovered := defRegRecovered + defMilRecovered
+
+	atkTotalRemoved := min(atk.StandingTroops, atkPermLoss+result.AttackerCaptured)
+	defRegTotalRemoved := min(dfn.StandingTroops, defRegPermLoss+defRegCap)
+	defMilTotalRemoved := min(dfn.MilitiaTroops, defMilPermLoss+defMilCap)
+
+	atk.StandingTroops = max(0, atk.StandingTroops-atkTotalRemoved)
+	dfn.StandingTroops = max(0, dfn.StandingTroops-defRegTotalRemoved)
+	dfn.MilitiaTroops = max(0, dfn.MilitiaTroops-defMilTotalRemoved)
+	atk.RemoveTroopsProportionally(atkTotalRemoved)
+	dfn.RemoveTroopsProportionally(defRegTotalRemoved)
+	atk.BattleDeathsThisYearK = RoundTo(atk.BattleDeathsThisYearK+float64(atkPermLoss)/1000.0, 3)
+	dfn.BattleDeathsThisYearK = RoundTo(dfn.BattleDeathsThisYearK+float64(defRegPermLoss+defMilPermLoss)/1000.0, 3)
+	atk.LastDeathsK = RoundTo(atk.LastDeathsK+float64(atkPermLoss)/1000.0, 2)
+	dfn.LastDeathsK = RoundTo(dfn.LastDeathsK+float64(defRegPermLoss+defMilPermLoss)/1000.0, 2)
+
+	if result.DefenderMilitiaInitial > 0 && (dfn.ID == world.PlayerID || atk.ID == world.PlayerID) {
+		notes = append(notes, fmt.Sprintf(
+			"Home militia toll (%s): %s engaged, %s killed, %s captured, %s still under arms until year's end.",
+			dfn.ShortName, FormatComma(result.DefenderMilitiaInitial), FormatComma(defMilPermLoss), FormatComma(defMilCap), FormatComma(dfn.MilitiaTroops),
+		))
+	}
+
 	if atk.ID == world.PlayerID && atkRecovered >= 100 {
 		notes = append(notes, fmt.Sprintf("After the battle, ~%s lightly wounded and scattered %s soldiers rejoined the ranks.", FormatComma(atkRecovered), atk.ShortName))
 	}
 	if dfn.ID == world.PlayerID && defRecovered >= 100 {
 		notes = append(notes, fmt.Sprintf("After the battle, ~%s lightly wounded and scattered %s soldiers rejoined the ranks.", FormatComma(defRecovered), dfn.ShortName))
 	}
-	atk.Smallholders = math.Max(6.0, atk.Smallholders-float64(atkNonCap)/1800.0)
-	dfn.Smallholders = math.Max(6.0, dfn.Smallholders-float64(defNonCap)/1800.0)
 	atk.Fleet = max(0, atk.Fleet-result.AttackerFleetLosses)
 	dfn.Fleet = max(0, dfn.Fleet-result.DefenderFleetLosses)
 
@@ -1399,7 +1726,7 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 			progressGain = 55.0
 		}
 		if result.OverwhelmingVictory {
-			if dfn.StandingTroops < 900 {
+			if dfn.StandingTroops+dfn.MilitiaTroops < 900 {
 				if campaign.Objective == "conquer_border" {
 					progressGain += 30.0
 				} else if campaign.Objective == "besiege_capital" {
@@ -1436,38 +1763,118 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 	} else if (campaign.Objective == "raid" || campaign.Objective == "naval_raid") && result.WinnerSide == "attacker" {
 		plunderCoin := math.Min(dfn.Treasury*0.25, rng.Uniform(35.0, 85.0))
 		plunderGrain := math.Min(dfn.GrainStores*0.22, rng.Uniform(18.0, 42.0))
-		captives := math.Min(rng.Uniform(1.8, 4.5), math.Max(0.0, dfn.Smallholders-5.0))
+		captives := RoundTo(math.Min(rng.Uniform(1.8, 4.5), math.Max(0.0, dfn.Smallholders-5.0)), 3)
 		dfn.Treasury = math.Max(0.0, dfn.Treasury-plunderCoin)
 		atk.Treasury += plunderCoin
 		dfn.GrainStores = math.Max(0.0, dfn.GrainStores-plunderGrain)
 		atk.GrainStores += plunderGrain
 		dfn.Smallholders -= captives
-		atk.Slaves += captives
-		world.AddCivilianCaptives(atk.ID, dfn.ID, captives)
+		enslaved := world.CaptureCivilians(atk.ID, dfn.ID, captives)
 		raidCapLoss := math.Min(2.5, math.Max(0.0, dfn.Greer.Capital-12.0))
 		dfn.Greer.Capital -= raidCapLoss
 		dfn.Greer.Waste += raidCapLoss
+		capDisp := "held as prisoners"
+		if enslaved {
+			capDisp = "enslaved"
+		}
 		notes = append(notes, fmt.Sprintf(
-			"RAID SUCCEEDED! %s carried off %.0f %s, %.0fk grain, and %.1fk captives from %s.",
-			atk.ShortName, plunderCoin, atk.CurrencyName, plunderGrain, captives, dfn.ShortName,
+			"RAID SUCCEEDED! %s carried off %.0f %s, %.0fk grain, and %.1fk captives (%s) from %s.",
+			atk.ShortName, plunderCoin, dfn.CurrencyName, plunderGrain, captives, capDisp, dfn.ShortName,
 		))
+
+		// Possible temple raid: plunder temple treasuries & capture high-value priests for ransom
+		templeChance := 0.25 + (dfn.Religion.TempleNetwork/100.0)*0.30
+		if atk.Religion.StateReligionID == dfn.Religion.StateReligionID {
+			templeChance *= 0.35
+		} else if ReligionsShareParent(atk.Religion.StateReligionID, dfn.Religion.StateReligionID) {
+			templeChance *= 0.65
+		} else if Religions[atk.Religion.StateReligionID].Intolerant {
+			templeChance *= 1.25
+		}
+		if (dfn.Religion.TempleWealth >= 8.0 || dfn.Religion.TempleNetwork >= 15.0) && rng.Float64() < Clamp(templeChance, 0.10, 0.72) {
+			templeLoot := RoundTo(math.Min(120.0, dfn.Religion.TempleWealth*rng.Uniform(0.22, 0.42)), 1)
+			dfn.Religion.TempleWealth = math.Max(0.0, dfn.Religion.TempleWealth-templeLoot)
+			atk.Treasury += templeLoot
+			dfn.Religion.TempleNetwork = Clamp(dfn.Religion.TempleNetwork-rng.Uniform(2.0, 4.5), 5.0, 100.0)
+
+			// Same-faith sacrilege angers the raider's own priesthood; rival-faith spoils please zealous priests
+			sacrilegeNote := ""
+			if atk.Religion.StateReligionID == dfn.Religion.StateReligionID {
+				atk.Religion.PriesthoodSatisfaction = Clamp(atk.Religion.PriesthoodSatisfaction-6.0, 0.0, 100.0)
+				sacrilegeNote = fmt.Sprintf(" (Sacrilege angered %s's own priests: -6 Satisfaction)", atk.ShortName)
+			} else if Religions[atk.Religion.StateReligionID].UrgesConquest {
+				share := RoundTo(templeLoot*0.25, 1)
+				atk.Religion.TempleWealth += share
+				atk.Religion.PriesthoodSatisfaction = Clamp(atk.Religion.PriesthoodSatisfaction+4.0, 0.0, 100.0)
+			}
+
+			priestsCaptured := 0
+			if rng.Float64() < 0.68 {
+				maxPriests := max(5, int(dfn.Religion.TempleNetwork/7.5))
+				priestsCaptured = rng.Range(3, min(14, maxPriests))
+				world.CapturePriests(atk.ID, dfn.ID, priestsCaptured)
+			}
+			satDrop := RoundTo(5.0+float64(priestsCaptured)*0.85, 1)
+			dfn.Religion.PriesthoodSatisfaction = Clamp(dfn.Religion.PriesthoodSatisfaction-satDrop, 0.0, 100.0)
+			dfn.Stability = Clamp(dfn.Stability-2.5, 0.0, 100.0)
+			world.AdjustRelation(atk.ID, dfn.ID, -8)
+
+			var templeMsg string
+			lootDesc := fmt.Sprintf("%.0f %s", templeLoot, dfn.CurrencyName)
+			if templeLoot < 1.0 {
+				lootDesc = "sacred relics"
+			}
+			if priestsCaptured > 0 {
+				templeMsg = fmt.Sprintf(
+					"TEMPLE RAIDED! %s looted %s from sanctuaries of %s in %s and captured %d %s for high ransom (%s outraged: -%.0f Satisfaction)!%s",
+					atk.ShortName, lootDesc, Religions[dfn.Religion.StateReligionID].ShortName, dfn.ShortName,
+					priestsCaptured, Pluralize(priestsCaptured, "priest", "priests"), thePriesthood(dfn.Religion.PriesthoodName), satDrop, sacrilegeNote,
+				)
+			} else {
+				templeMsg = fmt.Sprintf(
+					"TEMPLE RAIDED! %s plundered %s from shrines of %s in %s (%s outraged: -%.0f Satisfaction)!%s",
+					atk.ShortName, lootDesc, Religions[dfn.Religion.StateReligionID].ShortName, dfn.ShortName,
+					thePriesthood(dfn.Religion.PriesthoodName), satDrop, sacrilegeNote,
+				)
+			}
+			notes = append(notes, templeMsg)
+			if atk.ID == world.PlayerID || dfn.ID == world.PlayerID {
+				world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, templeMsg))
+			}
+		}
 		campaignEnded = true
 	} else if campaign.Objective == "conquer_border" && campaign.Progress >= 75.0 {
 		if dfn.Provinces > 1 {
 			dfn.Provinces--
 			atk.Provinces++
-			shiftedFarmers := dfn.Smallholders * 0.16
-			dfn.Smallholders = math.Max(6.0, dfn.Smallholders-shiftedFarmers)
-			atk.Smallholders += shiftedFarmers * 0.65
-			atk.Slaves += shiftedFarmers * 0.35
+			conqueredProvName := world.TransferBorderProvince(atk.ID, dfn.ID)
+			shiftedFarmers := RoundTo(math.Min(dfn.Smallholders*0.16, math.Max(0.0, dfn.Smallholders-6.0)), 3)
+			dfn.Smallholders -= shiftedFarmers
+			capturedK := RoundTo(shiftedFarmers*0.35, 3)
+			annexedK := shiftedFarmers - capturedK
+			atk.Smallholders += annexedK
+			atk.Religion.BlendForeignPopulation(dfn.Religion.StateReligionID, annexedK, atk.TotalPopulation())
+			enslavedProv := world.CaptureCivilians(atk.ID, dfn.ID, capturedK)
+			provCapDisp := "held as prisoners"
+			if enslavedProv {
+				provCapDisp = "enslaved"
+			}
+			atk.AssimilationUnrest = Clamp(atk.AssimilationUnrest+2.5, 0.0, 25.0)
 			atk.Greer.VirginLand = Clamp(atk.Greer.VirginLand+10.0, 0.0, 100.0)
 			atk.Greer.SoilFertility = Clamp(atk.Greer.SoilFertility+4.0, 15.0, 120.0)
 			atk.Prestige = Clamp(atk.Prestige+8.0, 0.0, 100.0)
 			dfn.Stability = Clamp(dfn.Stability-8.0, 0.0, 100.0)
+			provLabel := "a border province"
+			if conqueredProvName != "" {
+				provLabel = conqueredProvName
+			}
 			notes = append(notes, fmt.Sprintf(
-				"PROVINCE CONQUERED! %s annexed a border province from %s (now %d vs %d provinces)!",
-				atk.ShortName, dfn.ShortName, atk.Provinces, dfn.Provinces,
+				"PROVINCE CONQUERED! %s annexed %s from %s (now %d vs %d provinces) and took %.1fk war captives (%s)!",
+				atk.ShortName, provLabel, dfn.ShortName, atk.Provinces, dfn.Provinces, capturedK, provCapDisp,
 			))
+			if urgeMsg := CheckConquestUrgeFulfilled(world, atk, dfn); urgeMsg != "" {
+				notes = append(notes, urgeMsg)
+			}
 		} else {
 			tributeAmt := RoundTo(math.Max(25.0, dfn.Treasury*0.15+22.0), 1)
 			world.Tributes[dfn.ID] = Tribute{Overlord: atk.ID, Amount: tributeAmt}
@@ -1526,19 +1933,7 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 	}
 
 	if campaignEnded {
-		world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool { return c == campaign })
-		if atk.RulerLocation == campaign.ID {
-			if campaign.DistanceYears <= 1 || campaign.ReturningHome {
-				atk.RulerLocation = "capital"
-				notes = append(notes, fmt.Sprintf("The ruler of %s marched back to %s with the returning host.", atk.ShortName, atk.Capital))
-			} else {
-				atk.RulerLocation = "returning"
-				notes = append(notes, fmt.Sprintf(
-					"The distant campaign ended, but the long journey home means %s's ruler will not reach %s before next spring's council!",
-					atk.ShortName, atk.Capital,
-				))
-			}
-		}
+		endCampaignAndReturnRuler(world, campaign, &notes)
 	} else if campaign.RulerPresent && atk.RulerLocation == campaign.ID {
 		notes = append(notes, fmt.Sprintf("With the campaign ongoing in %s, %s's ruler winters in the field camp!", dfn.ShortName, atk.ShortName))
 	}
@@ -1547,13 +1942,464 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 	return notes
 }
 
-// CampaignBattlePair pairs a live Campaign pointer with its BattleEvent.
-type CampaignBattlePair struct {
-	Campaign *Campaign
-	Event    BattleEvent
+// ApplyMeetingEngagementOutcome applies the outcome when two opposing armies cross paths in the field.
+// The defeated army's campaign is repulsed while the victor retains initiative on the route.
+func ApplyMeetingEngagementOutcome(world *WorldState, campA, campB *Campaign, result BattleResult, rng *RNG) []string {
+	_ = rng
+	var notes []string
+	atk := world.Nations[campA.AttackerID]
+	dfn := world.Nations[campB.AttackerID]
+
+	if result.AttackerCaptured > 0 {
+		enslaved := world.CaptureMilitary(dfn.ID, atk.ID, result.AttackerCaptured)
+		if dfn.ID == world.PlayerID {
+			if enslaved {
+				notes = append(notes, fmt.Sprintf("Enslaved %s captured %s soldiers (added %.2fk foreign slaves; Slave Unrest %.0f).",
+					FormatComma(result.AttackerCaptured), atk.ShortName, float64(result.AttackerCaptured)/1000.0, dfn.SlaveUnrest))
+			} else {
+				notes = append(notes, fmt.Sprintf("Held %s captured %s soldiers in prisoner camps (annual guard & ration upkeep applies).",
+					FormatComma(result.AttackerCaptured), atk.ShortName))
+			}
+		}
+	}
+	if result.DefenderCaptured > 0 {
+		enslaved := world.CaptureMilitary(atk.ID, dfn.ID, result.DefenderCaptured)
+		if atk.ID == world.PlayerID {
+			if enslaved {
+				notes = append(notes, fmt.Sprintf("Enslaved %s captured %s soldiers (added %.2fk foreign slaves; Slave Unrest %.0f).",
+					FormatComma(result.DefenderCaptured), dfn.ShortName, float64(result.DefenderCaptured)/1000.0, atk.SlaveUnrest))
+			} else {
+				notes = append(notes, fmt.Sprintf("Held %s captured %s soldiers in prisoner camps (annual guard & ration upkeep applies).",
+					FormatComma(result.DefenderCaptured), dfn.ShortName))
+			}
+		}
+	}
+
+	atkPermFrac := 0.72
+	if result.OverwhelmingVictory && result.WinnerSide == "defender" {
+		atkPermFrac = 0.92
+	}
+	defPermFrac := 0.72
+	if result.OverwhelmingVictory && result.WinnerSide == "attacker" {
+		defPermFrac = 0.92
+	}
+	atkNonCap := max(0, result.AttackerLosses-result.AttackerCaptured)
+	defNonCap := max(0, result.DefenderLosses-result.DefenderCaptured)
+	atkPermLoss := int(float64(atkNonCap) * atkPermFrac)
+	defPermLoss := int(float64(defNonCap) * defPermFrac)
+	atkRecovered := atkNonCap - atkPermLoss
+	defRecovered := defNonCap - defPermLoss
+
+	atkRem := min(atk.StandingTroops, atkPermLoss+result.AttackerCaptured)
+	defRem := min(dfn.StandingTroops, defPermLoss+result.DefenderCaptured)
+	atk.StandingTroops = max(0, atk.StandingTroops-atkRem)
+	dfn.StandingTroops = max(0, dfn.StandingTroops-defRem)
+	atk.RemoveTroopsProportionally(atkRem)
+	dfn.RemoveTroopsProportionally(defRem)
+	atk.BattleDeathsThisYearK = RoundTo(atk.BattleDeathsThisYearK+float64(atkPermLoss)/1000.0, 3)
+	dfn.BattleDeathsThisYearK = RoundTo(dfn.BattleDeathsThisYearK+float64(defPermLoss)/1000.0, 3)
+	atk.LastDeathsK = RoundTo(atk.LastDeathsK+float64(atkPermLoss)/1000.0, 2)
+	dfn.LastDeathsK = RoundTo(dfn.LastDeathsK+float64(defPermLoss)/1000.0, 2)
+
+	if atk.ID == world.PlayerID && atkRecovered >= 100 {
+		notes = append(notes, fmt.Sprintf("After the battle, ~%s lightly wounded and scattered %s soldiers rejoined the ranks.", FormatComma(atkRecovered), atk.ShortName))
+	}
+	if dfn.ID == world.PlayerID && defRecovered >= 100 {
+		notes = append(notes, fmt.Sprintf("After the battle, ~%s lightly wounded and scattered %s soldiers rejoined the ranks.", FormatComma(defRecovered), dfn.ShortName))
+	}
+
+	atk.Fleet = max(0, atk.Fleet-result.AttackerFleetLosses)
+	dfn.Fleet = max(0, dfn.Fleet-result.DefenderFleetLosses)
+
+	campA.TroopsCommitted = min(atk.StandingTroops, max(0, campA.TroopsCommitted-result.AttackerLosses))
+	campA.FleetCommitted = min(atk.Fleet, max(0, campA.FleetCommitted-result.AttackerFleetLosses))
+	campA.TurnsActive++
+	campA.SurpriseAttack = false
+
+	campB.TroopsCommitted = min(dfn.StandingTroops, max(0, campB.TroopsCommitted-result.DefenderLosses))
+	campB.FleetCommitted = min(dfn.Fleet, max(0, campB.FleetCommitted-result.DefenderFleetLosses))
+	campB.TurnsActive++
+	campB.SurpriseAttack = false
+
+	world.AdjustRelation(atk.ID, dfn.ID, -6)
+
+	var aEnded, bEnded bool
+	switch result.WinnerSide {
+	case "attacker":
+		atk.General.BattlesWon++
+		dfn.General.BattlesLost++
+		atk.Prestige = Clamp(atk.Prestige+5.0, 0.0, 100.0)
+		dfn.Prestige = Clamp(dfn.Prestige-4.5, 0.0, 100.0)
+		dfn.Stability = Clamp(dfn.Stability-4.5, 0.0, 100.0)
+		gain := 30.0
+		if result.OverwhelmingVictory {
+			gain = 45.0
+		}
+		campA.Progress = Clamp(campA.Progress+gain, 0.0, 95.0)
+		bEnded = true
+		if campA.TroopsCommitted < 900 {
+			aEnded = true
+			notes = append(notes, fmt.Sprintf(
+				"FIELD INTERCEPTION: %s drove back %s's advancing army on the %s road, though heavy losses forced %s to withdraw as well.",
+				atk.ShortName, dfn.ShortName, result.Terrain, atk.ShortName,
+			))
+		} else {
+			notes = append(notes, fmt.Sprintf(
+				"FIELD INTERCEPTION: %s shattered %s's counter-march on the %s road! %s's offensive was repulsed while %s holds the field (%s troops, progress %.0f%%).",
+				atk.ShortName, dfn.ShortName, result.Terrain, dfn.ShortName, atk.ShortName, FormatComma(campA.TroopsCommitted), campA.Progress,
+			))
+		}
+	case "defender":
+		dfn.General.BattlesWon++
+		atk.General.BattlesLost++
+		dfn.Prestige = Clamp(dfn.Prestige+5.0, 0.0, 100.0)
+		atk.Prestige = Clamp(atk.Prestige-4.5, 0.0, 100.0)
+		atk.Stability = Clamp(atk.Stability-4.5, 0.0, 100.0)
+		gain := 30.0
+		if result.OverwhelmingVictory {
+			gain = 45.0
+		}
+		campB.Progress = Clamp(campB.Progress+gain, 0.0, 95.0)
+		aEnded = true
+		if campB.TroopsCommitted < 900 {
+			bEnded = true
+			notes = append(notes, fmt.Sprintf(
+				"FIELD INTERCEPTION: %s drove back %s's advancing army on the %s road, though heavy losses forced %s to withdraw as well.",
+				dfn.ShortName, atk.ShortName, result.Terrain, dfn.ShortName,
+			))
+		} else {
+			notes = append(notes, fmt.Sprintf(
+				"FIELD INTERCEPTION: %s shattered %s's advance on the %s road! %s's offensive was repulsed while %s holds the field (%s troops, progress %.0f%%).",
+				dfn.ShortName, atk.ShortName, result.Terrain, atk.ShortName, dfn.ShortName, FormatComma(campB.TroopsCommitted), campB.Progress,
+			))
+		}
+	default:
+		campA.Progress = Clamp(campA.Progress+5.0, 0.0, 95.0)
+		campB.Progress = Clamp(campB.Progress+5.0, 0.0, 95.0)
+		if campA.TroopsCommitted < 900 {
+			aEnded = true
+		}
+		if campB.TroopsCommitted < 900 {
+			bEnded = true
+		}
+		notes = append(notes, fmt.Sprintf(
+			"FIELD INTERCEPTION STALEMATE: %s and %s clashed head-on along the %s corridor, stalling both offensives for the season.",
+			atk.ShortName, dfn.ShortName, result.Terrain,
+		))
+	}
+
+	if aEnded {
+		endCampaignAndReturnRuler(world, campA, &notes)
+	} else if campA.RulerPresent && atk.RulerLocation == campA.ID {
+		notes = append(notes, fmt.Sprintf("With the campaign ongoing in %s, %s's ruler winters in the field camp!", world.Nations[campA.DefenderID].ShortName, atk.ShortName))
+	}
+	if bEnded {
+		endCampaignAndReturnRuler(world, campB, &notes)
+	} else if campB.RulerPresent && dfn.RulerLocation == campB.ID {
+		notes = append(notes, fmt.Sprintf("With the campaign ongoing in %s, %s's ruler winters in the field camp!", world.Nations[campB.DefenderID].ShortName, dfn.ShortName))
+	}
+
+	world.ReconcileCampaignForces()
+	return notes
 }
 
-// BuildBattleEvents builds battle events for all active campaigns this year.
+// CampaignBattlePair pairs a live Campaign pointer (and optional CounterCampaign for meeting engagements) with its BattleEvent.
+type CampaignBattlePair struct {
+	Campaign        *Campaign
+	CounterCampaign *Campaign
+	Event           BattleEvent
+}
+
+func campaignPathNodes(c *Campaign) []string {
+	if len(c.TransitPath) >= 2 {
+		return c.TransitPath
+	}
+	if IsDirectNeighbor(c.AttackerID, c.DefenderID) {
+		return []string{c.AttackerID, c.DefenderID}
+	}
+	r := GetRouteInfo(c.AttackerID, c.DefenderID)
+	if len(r.Path) >= 2 {
+		return r.Path
+	}
+	return []string{c.AttackerID, c.DefenderID}
+}
+
+// CampaignInterceptionChance returns the probability (0..0.95) and shared terrain when two opposing
+// campaigns cross paths along the same route corridor.
+func CampaignInterceptionChance(world *WorldState, c1, c2 *Campaign) (float64, string) {
+	if c1 == c2 || c1.AttackerID == c2.AttackerID {
+		return 0.0, ""
+	}
+	if !world.AtWar(c1.AttackerID, c2.AttackerID) {
+		return 0.0, ""
+	}
+
+	directMutual := c1.AttackerID == c2.DefenderID && c1.DefenderID == c2.AttackerID
+	sharedTerrain := ""
+	if directMutual {
+		sharedTerrain = c1.Terrain
+		if sharedTerrain == "siege" || sharedTerrain == "" {
+			sharedTerrain = GetRouteInfo(c1.AttackerID, c1.DefenderID).Terrain
+		}
+	} else {
+		// Check if two hostile campaigns traverse the same route edge in opposite directions
+		p1 := campaignPathNodes(c1)
+		p2 := campaignPathNodes(c2)
+		for i := 0; i < len(p1)-1 && sharedTerrain == ""; i++ {
+			u1, v1 := p1[i], p1[i+1]
+			for j := 0; j < len(p2)-1; j++ {
+				if p2[j] == v1 && p2[j+1] == u1 {
+					sharedTerrain = Geography[u1][v1].Terrain
+					break
+				}
+			}
+		}
+		if sharedTerrain == "" {
+			return 0.0, ""
+		}
+	}
+
+	// If one army is already besieging the other's capital and the besieged nation marches out against them,
+	// they almost always meet in the field rather than walking past each other!
+	if directMutual && ((c1.Objective == "besiege_capital" && c1.Progress >= 35.0) || (c2.Objective == "besiege_capital" && c2.Progress >= 35.0)) {
+		return 0.95, sharedTerrain
+	}
+
+	var chance float64
+	switch sharedTerrain {
+	case "pass", "river":
+		chance = 0.85
+	case "hills", "plain":
+		chance = 0.72
+	case "coastal":
+		chance = 0.48
+	default:
+		chance = 0.65
+	}
+
+	bothMajor := (c1.Objective == "conquer_border" || c1.Objective == "besiege_capital") &&
+		(c2.Objective == "conquer_border" || c2.Objective == "besiege_capital")
+	if bothMajor {
+		chance += 0.10
+	}
+	if c1.Objective == "raid" || c1.Objective == "naval_raid" || c2.Objective == "raid" || c2.Objective == "naval_raid" {
+		chance -= 0.12
+	}
+	// One coastal/naval raid vs an overland march on a land/coast border slips past more easily
+	if (c1.Objective == "naval_raid") != (c2.Objective == "naval_raid") {
+		chance -= 0.18
+	}
+	if !directMutual {
+		chance -= 0.15
+	}
+	return Clamp(chance, 0.15, 0.95), sharedTerrain
+}
+
+func isMilitiaEligibleObjective(objective string) bool {
+	return objective == "conquer_border" || objective == "besiege_capital"
+}
+
+// RefreshBattleEventForces refreshes live troop, militia, and fleet counts on a BattleEvent
+// immediately before resolution so earlier battles in the same year are accurately reflected.
+func RefreshBattleEventForces(world *WorldState, camp, counterCamp *Campaign, ev *BattleEvent) {
+	if ev == nil || camp == nil {
+		return
+	}
+	if counterCamp != nil {
+		updated := buildMeetingEngagementPair(world, camp, counterCamp, ev.Terrain).Event
+		*ev = updated
+		return
+	}
+	updated := buildSingleCampaignBattlePair(world, camp).Event
+	*ev = updated
+}
+
+// RefreshDefenderMilitiaOnEvent updates a single-campaign BattleEvent to include any active defender militia.
+func RefreshDefenderMilitiaOnEvent(world *WorldState, camp *Campaign, ev *BattleEvent) {
+	if ev == nil || camp == nil || ev.IsMeetingEngagement || !isMilitiaEligibleObjective(camp.Objective) {
+		return
+	}
+	atk := world.Nations[camp.AttackerID]
+	dfn := world.Nations[camp.DefenderID]
+	if atk == nil || dfn == nil {
+		return
+	}
+	ev.DefenderMilitiaTroops = max(0, dfn.MilitiaTroops)
+	defTotal := ev.DefenderTroops + ev.DefenderMilitiaTroops
+	if ev.PlayerSide == "defender" {
+		ev.PlayerAlreadyPresent = camp.Objective == "besiege_capital" && dfn.RulerLocation == "capital" && defTotal > 0
+	}
+	totalMen := ev.AttackerTroops + defTotal
+	ev.Complicated = defTotal > 0 && (totalMen >= 4000 ||
+		camp.Terrain == "pass" || camp.Terrain == "river" || camp.Terrain == "siege" || camp.Terrain == "coastal" ||
+		camp.Objective == "conquer_border" || camp.Objective == "besiege_capital" ||
+		camp.SurpriseAttack)
+
+	prefix := ""
+	if camp.SurpriseAttack {
+		prefix = "[SURPRISE ATTACK!] "
+	}
+	fleetTxt := ""
+	if ev.AttackerFleet > 0 || ev.DefenderFleet > 0 {
+		fleetTxt = fmt.Sprintf(" | Ships: %d vs %d", ev.AttackerFleet, ev.DefenderFleet)
+	}
+	defForceTxt := fmt.Sprintf("%s troops", FormatComma(ev.DefenderTroops))
+	defTrainShow := dfn.ArmyTraining
+	if ev.DefenderMilitiaTroops > 0 {
+		defForceTxt = fmt.Sprintf("%s regulars + %s militia", FormatComma(ev.DefenderTroops), FormatComma(ev.DefenderMilitiaTroops))
+		mCap := dfn.EstimateMilitiaCapability(camp.Objective)
+		if defTotal > 0 {
+			defTrainShow = RoundTo((float64(ev.DefenderTroops)*dfn.ArmyTraining+float64(ev.DefenderMilitiaTroops)*mCap.Training)/float64(defTotal), 1)
+		}
+	}
+	ev.Description = fmt.Sprintf(
+		"%s%s (%s troops, Train %.0f, Gen. %s) clashes with %s (%s, Train %.0f, Forts %.0f, Gen. %s) on %s terrain [%s]%s.",
+		prefix, atk.Name, FormatComma(ev.AttackerTroops), atk.ArmyTraining, camp.GeneralName,
+		dfn.Name, defForceTxt, defTrainShow, dfn.Fortifications, dfn.General.Name,
+		ev.Terrain, FormatObjective(camp.Objective), fleetTxt,
+	)
+}
+
+func buildSingleCampaignBattlePair(world *WorldState, camp *Campaign) CampaignBattlePair {
+	atk := world.Nations[camp.AttackerID]
+	dfn := world.Nations[camp.DefenderID]
+
+	dfnDeployedElsewhere := 0
+	dfnFleetDeployed := 0
+	for _, c := range world.Campaigns {
+		if c.AttackerID == dfn.ID {
+			dfnDeployedElsewhere += c.TroopsCommitted
+			dfnFleetDeployed += c.FleetCommitted
+		}
+	}
+	dfnTroops := max(0, dfn.StandingTroops-dfnDeployedElsewhere)
+	dfnMilitia := 0
+	if isMilitiaEligibleObjective(camp.Objective) {
+		dfnMilitia = max(0, dfn.MilitiaTroops)
+	}
+	isNavalContext := camp.Terrain == "coastal" || camp.Objective == "naval_raid"
+	atkFleet := 0
+	dfnFleet := 0
+	if isNavalContext {
+		atkFleet = camp.FleetCommitted
+		if dfn.IsCoastal {
+			dfnFleet = max(0, dfn.Fleet-dfnFleetDeployed)
+		}
+	}
+
+	isPlayer := world.PlayerID == atk.ID || world.PlayerID == dfn.ID
+	playerSide := ""
+	if world.PlayerID == atk.ID {
+		playerSide = "attacker"
+	} else if world.PlayerID == dfn.ID {
+		playerSide = "defender"
+	}
+
+	terrain := camp.Terrain
+	if camp.Objective == "besiege_capital" && camp.Progress >= 35.0 {
+		terrain = "siege"
+	}
+
+	ev := BattleEvent{
+		CampaignID:            camp.ID,
+		AttackerID:            atk.ID,
+		DefenderID:            dfn.ID,
+		Terrain:               terrain,
+		AttackerTroops:        camp.TroopsCommitted,
+		DefenderTroops:        dfnTroops,
+		DefenderMilitiaTroops: dfnMilitia,
+		AttackerFleet:         atkFleet,
+		DefenderFleet:         dfnFleet,
+		IsPlayerInvolved:      isPlayer,
+		PlayerSide:            playerSide,
+		IsSurpriseAttack:      camp.SurpriseAttack,
+	}
+	RefreshDefenderMilitiaOnEvent(world, camp, &ev)
+	if !isMilitiaEligibleObjective(camp.Objective) {
+		// Ensure non-militia objectives (raids) still compute flags & description cleanly
+		if playerSide == "attacker" {
+			ev.PlayerAlreadyPresent = camp.RulerPresent && atk.RulerLocation == camp.ID
+		}
+		totalMen := camp.TroopsCommitted + dfnTroops
+		ev.Complicated = dfnTroops > 0 && (totalMen >= 4000 ||
+			camp.Terrain == "pass" || camp.Terrain == "river" || camp.Terrain == "siege" || camp.Terrain == "coastal" ||
+			camp.SurpriseAttack)
+		prefix := ""
+		if camp.SurpriseAttack {
+			prefix = "[SURPRISE ATTACK!] "
+		}
+		fleetTxt := ""
+		if camp.FleetCommitted > 0 || dfnFleet > 0 {
+			fleetTxt = fmt.Sprintf(" | Ships: %d vs %d", camp.FleetCommitted, dfnFleet)
+		}
+		ev.Description = fmt.Sprintf(
+			"%s%s (%s troops, Train %.0f, Gen. %s) clashes with %s (%s troops, Train %.0f, Forts %.0f, Gen. %s) on %s terrain [%s]%s.",
+			prefix, atk.Name, FormatComma(camp.TroopsCommitted), atk.ArmyTraining, camp.GeneralName,
+			dfn.Name, FormatComma(dfnTroops), dfn.ArmyTraining, dfn.Fortifications, dfn.General.Name,
+			terrain, FormatObjective(camp.Objective), fleetTxt,
+		)
+	} else if playerSide == "attacker" {
+		ev.PlayerAlreadyPresent = camp.RulerPresent && atk.RulerLocation == camp.ID
+	}
+	return CampaignBattlePair{Campaign: camp, Event: ev}
+}
+
+func buildMeetingEngagementPair(world *WorldState, c1, c2 *Campaign, sharedTerrain string) CampaignBattlePair {
+	atk := world.Nations[c1.AttackerID]
+	dfn := world.Nations[c2.AttackerID]
+
+	isPlayer := world.PlayerID == atk.ID || world.PlayerID == dfn.ID
+	playerSide := ""
+	playerAlreadyPresent := false
+	if world.PlayerID == atk.ID {
+		playerSide = "attacker"
+		playerAlreadyPresent = c1.RulerPresent && atk.RulerLocation == c1.ID
+	} else if world.PlayerID == dfn.ID {
+		playerSide = "defender"
+		playerAlreadyPresent = c2.RulerPresent && dfn.RulerLocation == c2.ID
+	}
+
+	atkFleet := 0
+	defFleet := 0
+	if sharedTerrain == "coastal" {
+		atkFleet = c1.FleetCommitted
+		defFleet = c2.FleetCommitted
+	}
+	fleetTxt := ""
+	if atkFleet > 0 || defFleet > 0 {
+		fleetTxt = fmt.Sprintf(" | Ships: %d vs %d", atkFleet, defFleet)
+	}
+	desc := fmt.Sprintf(
+		"MEETING ENGAGEMENT! Advancing armies of %s (%s troops, Train %.0f, Gen. %s) and %s (%s troops, Train %.0f, Gen. %s) crossed paths on %s ground!%s",
+		atk.Name, FormatComma(c1.TroopsCommitted), atk.ArmyTraining, c1.GeneralName,
+		dfn.Name, FormatComma(c2.TroopsCommitted), dfn.ArmyTraining, c2.GeneralName,
+		sharedTerrain, fleetTxt,
+	)
+
+	ev := BattleEvent{
+		CampaignID:           c1.ID,
+		DefenderCampaignID:   c2.ID,
+		AttackerID:           atk.ID,
+		DefenderID:           dfn.ID,
+		Terrain:              sharedTerrain,
+		AttackerTroops:       c1.TroopsCommitted,
+		DefenderTroops:       c2.TroopsCommitted,
+		AttackerFleet:        atkFleet,
+		DefenderFleet:        defFleet,
+		IsPlayerInvolved:     isPlayer,
+		PlayerSide:           playerSide,
+		PlayerAlreadyPresent: playerAlreadyPresent,
+		Complicated:          true,
+		Description:          desc,
+		IsSurpriseAttack:     c1.SurpriseAttack || c2.SurpriseAttack,
+		IsMeetingEngagement:  true,
+		DefenderGeneralName:  c2.GeneralName,
+		DefenderRulerPresent: c2.RulerPresent && dfn.RulerLocation == c2.ID,
+	}
+	return CampaignBattlePair{Campaign: c1, CounterCampaign: c2, Event: ev}
+}
+
+// BuildBattleEvents builds single-campaign battle events for all active campaigns (without interception pairing).
 func BuildBattleEvents(world *WorldState) []CampaignBattlePair {
 	world.ReconcileCampaignForces()
 	var events []CampaignBattlePair
@@ -1568,80 +2414,59 @@ func BuildBattleEvents(world *WorldState) []CampaignBattlePair {
 			}
 			continue
 		}
+		events = append(events, buildSingleCampaignBattlePair(world, camp))
+	}
+	return events
+}
 
-		dfnDeployedElsewhere := 0
-		dfnFleetDeployed := 0
-		for _, c := range world.Campaigns {
-			if c.AttackerID == dfn.ID {
-				dfnDeployedElsewhere += c.TroopsCommitted
-				dfnFleetDeployed += c.FleetCommitted
+// BuildBattleEventsWithInterceptions checks for opposing campaigns crossing paths on shared routes,
+// pairing them into head-on Meeting Engagements so armies don't blindly walk past each other.
+func BuildBattleEventsWithInterceptions(world *WorldState, rng *RNG) []CampaignBattlePair {
+	world.ReconcileCampaignForces()
+	var events []CampaignBattlePair
+	snapshot := slices.Clone(world.Campaigns)
+
+	valid := make([]*Campaign, 0, len(snapshot))
+	for _, camp := range snapshot {
+		atk := world.Nations[camp.AttackerID]
+		dfn := world.Nations[camp.DefenderID]
+		if !atk.Alive || !dfn.Alive || !world.AtWar(atk.ID, dfn.ID) {
+			world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool { return c == camp })
+			if atk.RulerLocation == camp.ID {
+				atk.RulerLocation = "capital"
+			}
+			continue
+		}
+		valid = append(valid, camp)
+	}
+
+	paired := make(map[string]bool, len(valid))
+	for i, c1 := range valid {
+		if paired[c1.ID] {
+			continue
+		}
+		var bestMatch *Campaign
+		bestChance := 0.0
+		bestTerrain := ""
+		for j := i + 1; j < len(valid); j++ {
+			c2 := valid[j]
+			if paired[c2.ID] {
+				continue
+			}
+			chance, terrain := CampaignInterceptionChance(world, c1, c2)
+			if chance > bestChance {
+				bestChance = chance
+				bestMatch = c2
+				bestTerrain = terrain
 			}
 		}
-		dfnTroops := max(0, dfn.StandingTroops-dfnDeployedElsewhere)
-		isNavalContext := camp.Terrain == "coastal" || camp.Objective == "naval_raid" || camp.FleetCommitted > 0
-		dfnFleet := 0
-		if isNavalContext && dfn.IsCoastal {
-			dfnFleet = max(0, dfn.Fleet-dfnFleetDeployed)
+		if bestMatch != nil && rng != nil && rng.Float64() < bestChance {
+			paired[c1.ID] = true
+			paired[bestMatch.ID] = true
+			events = append(events, buildMeetingEngagementPair(world, c1, bestMatch, bestTerrain))
+			continue
 		}
-
-		isPlayer := world.PlayerID == atk.ID || world.PlayerID == dfn.ID
-		playerSide := ""
-		if world.PlayerID == atk.ID {
-			playerSide = "attacker"
-		} else if world.PlayerID == dfn.ID {
-			playerSide = "defender"
-		}
-
-		playerAlreadyPresent := false
-		if playerSide == "attacker" {
-			playerAlreadyPresent = camp.RulerPresent && atk.RulerLocation == camp.ID
-		} else if playerSide == "defender" {
-			playerAlreadyPresent = camp.Objective == "besiege_capital" && dfn.RulerLocation == "capital" && dfnTroops > 0
-		}
-
-		totalMen := camp.TroopsCommitted + dfnTroops
-		complicated := dfnTroops > 0 && (totalMen >= 4000 ||
-			camp.Terrain == "pass" || camp.Terrain == "river" || camp.Terrain == "siege" || camp.Terrain == "coastal" ||
-			camp.Objective == "conquer_border" || camp.Objective == "besiege_capital" ||
-			camp.SurpriseAttack)
-
-		terrain := camp.Terrain
-		if camp.Objective == "besiege_capital" && camp.Progress >= 35.0 {
-			terrain = "siege"
-		}
-
-		prefix := ""
-		if camp.SurpriseAttack {
-			prefix = "[SURPRISE ATTACK!] "
-		}
-		fleetTxt := ""
-		if camp.FleetCommitted > 0 || dfnFleet > 0 {
-			fleetTxt = fmt.Sprintf(" | Ships: %d vs %d", camp.FleetCommitted, dfnFleet)
-		}
-		desc := fmt.Sprintf(
-			"%s%s (%s troops, Train %.0f, Gen. %s) clashes with %s (%s troops, Train %.0f, Forts %.0f, Gen. %s) on %s terrain [%s]%s.",
-			prefix, atk.Name, FormatComma(camp.TroopsCommitted), atk.ArmyTraining, camp.GeneralName,
-			dfn.Name, FormatComma(dfnTroops), dfn.ArmyTraining, dfn.Fortifications, dfn.General.Name,
-			terrain, FormatObjective(camp.Objective), fleetTxt,
-		)
-
-		ev := BattleEvent{
-			CampaignID:           camp.ID,
-			AttackerID:           atk.ID,
-			DefenderID:           dfn.ID,
-			Terrain:              terrain,
-			AttackerTroops:       camp.TroopsCommitted,
-			DefenderTroops:       dfnTroops,
-			AttackerFleet:        camp.FleetCommitted,
-			DefenderFleet:        dfnFleet,
-			IsPlayerInvolved:     isPlayer,
-			PlayerSide:           playerSide,
-			PlayerAlreadyPresent: playerAlreadyPresent,
-			Complicated:          complicated,
-			Description:          desc,
-			IsSurpriseAttack:     camp.SurpriseAttack,
-		}
-		events = append(events, CampaignBattlePair{Campaign: camp, Event: ev})
+		events = append(events, buildSingleCampaignBattlePair(world, c1))
 	}
 	return events
 }
@@ -1907,6 +2732,10 @@ func LaunchPlayerCampaign(
 	if objective == "naval_raid" && target.IsCoastal {
 		terrain = "coastal"
 	}
+	pathNodes := slices.Clone(route.Path)
+	if len(pathNodes) < 2 {
+		pathNodes = []string{player.ID, actualTargetID}
+	}
 	cmdName := PickCampaignCommander(world, player)
 	camp := &Campaign{
 		ID:              fmt.Sprintf("C%d", world.NextCampaignNum),
@@ -1920,6 +2749,7 @@ func LaunchPlayerCampaign(
 		GeneralName:     cmdName,
 		RulerPresent:    rulerGoesWithArmy,
 		SupplyLevel:     100.0,
+		TransitPath:     pathNodes,
 	}
 	world.NextCampaignNum++
 	world.Campaigns = append(world.Campaigns, camp)

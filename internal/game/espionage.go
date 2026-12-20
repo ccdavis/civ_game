@@ -289,6 +289,8 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 			target.ArmyTraining = Clamp(target.ArmyTraining-trainLoss, 20.0, 100.0)
 			troopLoss := min(target.StandingTroops, max(150, int(float64(target.StandingTroops)*rng.Uniform(0.04, 0.09))))
 			target.StandingTroops = max(0, target.StandingTroops-troopLoss)
+			target.RemoveTroopsProportionally(troopLoss)
+			target.ReturnSoldiersToCivilians(troopLoss / 2) // bribed deserters scatter home or abroad
 			grainLoss := math.Min(target.GrainStores, rng.Uniform(10.0, 22.0))
 			target.GrainStores = math.Max(0.0, target.GrainStores-grainLoss)
 			world.ReconcileCampaignForces()

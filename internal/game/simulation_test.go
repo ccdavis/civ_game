@@ -175,6 +175,7 @@ func TestLegacySavesLoadAndSimulateCleanly(t *testing.T) {
 	}{
 		{filepath.Join("..", "..", "saves", "thalassos_yr12.json"), "thalassos", 12},
 		{filepath.Join("..", "..", "saves", "orestia_yr22.json"), "orestia", 22},
+		{filepath.Join("..", "..", "saves", "veldria_yr28.json"), "veldria", 28},
 	} {
 		if _, err := os.Stat(tc.relPath); err != nil {
 			continue

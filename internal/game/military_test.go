@@ -1,6 +1,7 @@
 package game
 
 import (
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1172,5 +1173,341 @@ func TestAIDoesNotLaunchCampaignAndSignPeaceSameTurn(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestSustainableTroopCapAndExactPopulationMathOnReturn(t *testing.T) {
+	w := mustNewWorld(t, "veldria", "frontier", 42, 50)
+	v := w.Nations["veldria"]
+	o := w.Nations["orestia"]
+
+	// Suppose Orestia has coin to ransom, is near its sustainable army ceiling, and Veldria enslaved 8,000 Orestian soldiers
+	o.Treasury = 2000.0 // plenty of coin to ransom all 8,000
+	sust := o.SustainableTroops(w)
+	o.StandingTroops = max(1000, sust-1000)
+	o.TroopCohorts = nil
+	o.InitTroopCohorts()
+
+	v.Policy.CaptivePolicy = "enslave"
+	vSlavesBefore := v.Slaves
+	w.CaptureMilitary("veldria", "orestia", 8000)
+	if RoundTo(v.Slaves-vSlavesBefore, 2) != 8.0 {
+		t.Fatalf("expected Veldria Slaves +8.0k on capture, got %.2f -> %.2f", vSlavesBefore, v.Slaves)
+	}
+
+	oTroopsBefore := o.StandingTroops
+	oFreeBefore := o.FreePopulation()
+
+	ok, msg := PrisonerExchangeAction(w, "orestia", "ransom_to_them", NewRNG(1))
+	if !ok {
+		t.Fatalf("ransom_to_them failed: %s", msg)
+	}
+	// Exact conservation on Veldria (slaves returned) and Orestia (capped at sustainable + excess to civilians)
+	if RoundTo(v.Slaves-vSlavesBefore, 2) != 0.0 {
+		t.Fatalf("Veldria Slaves should return to %.2f after full ransom, got %.2f", vSlavesBefore, v.Slaves)
+	}
+	addedArmy := o.StandingTroops - oTroopsBefore
+	addedCivK := o.FreePopulation() - oFreeBefore
+	if o.StandingTroops > sust {
+		t.Fatalf("Orestia standing troops %d exceeded sustainable limit %d", o.StandingTroops, sust)
+	}
+	if addedArmy != 1000 {
+		t.Fatalf("expected exactly 1,000 soldiers to rejoin ranks up to sustainable cap, got %d", addedArmy)
+	}
+	if RoundTo(addedCivK, 2) != 7.0 {
+		t.Fatalf("expected 7,000 excess soldiers (7.0k) to become civilians, got %.2fk", addedCivK)
+	}
+	if !strings.Contains(msg, "demobilized as civilians") {
+		t.Fatalf("expected ransom message to note excess soldiers demobilized as civilians, got: %q", msg)
+	}
+}
+
+func TestOpposingArmiesInterceptInMeetingEngagement(t *testing.T) {
+	// Veldria and Orestia marching against each other across the shared river route should intercept most of the time
+	intercepts := 0
+	const trials = 100
+	for s := range trials {
+		w := mustNewWorld(t, "veldria", "frontier", int64(500+s), 50)
+		w.Wars = append(w.Wars, MakePair("veldria", "orestia"))
+		c1 := &Campaign{ID: "C1", AttackerID: "veldria", DefenderID: "orestia", Objective: "conquer_border", TroopsCommitted: 4000, DistanceYears: 1, Terrain: "river", GeneralName: "Brenn"}
+		c2 := &Campaign{ID: "C2", AttackerID: "orestia", DefenderID: "veldria", Objective: "conquer_border", TroopsCommitted: 4500, DistanceYears: 1, Terrain: "river", GeneralName: "Marcus"}
+		w.Campaigns = []*Campaign{c1, c2}
+
+		pairs := BuildBattleEventsWithInterceptions(w, NewRNG(int64(700+s)))
+		if len(pairs) == 1 && pairs[0].Event.IsMeetingEngagement && pairs[0].CounterCampaign == c2 {
+			intercepts++
+			if pairs[0].Event.AttackerTroops != 4000 || pairs[0].Event.DefenderTroops != 4500 {
+				t.Fatalf("meeting engagement troop counts mismatch: %d vs %d", pairs[0].Event.AttackerTroops, pairs[0].Event.DefenderTroops)
+			}
+		}
+	}
+	if intercepts < 80 {
+		t.Fatalf("expected Veldria/Orestia river invasions to intercept >= 80/100 times, got %d", intercepts)
+	}
+
+	// Verify outcome dissolves loser's campaign while victor retains field initiative
+	w := mustNewWorld(t, "veldria", "frontier", 99, 50)
+	w.Wars = append(w.Wars, MakePair("veldria", "orestia"))
+	w.Nations["veldria"].StandingTroops = 8000
+	w.Nations["orestia"].StandingTroops = 2500
+	c1 := &Campaign{ID: "C1", AttackerID: "veldria", DefenderID: "orestia", Objective: "conquer_border", TroopsCommitted: 7000, DistanceYears: 1, Terrain: "river", GeneralName: "Brenn", RulerPresent: true}
+	c2 := &Campaign{ID: "C2", AttackerID: "orestia", DefenderID: "veldria", Objective: "besiege_capital", TroopsCommitted: 2000, DistanceYears: 1, Terrain: "river", GeneralName: "Marcus"}
+	w.Nations["veldria"].RulerLocation = "C1"
+	w.Campaigns = []*Campaign{c1, c2}
+
+	pair := buildMeetingEngagementPair(w, c1, c2, "river")
+	res := ResolveBattle(w, pair.Event, NewRNG(99), false, nil, nil)
+	if !res.IsMeetingEngagement || res.WinnerSide != "attacker" {
+		t.Fatalf("expected Veldria to win meeting engagement, got %+v", res)
+	}
+	notes := ApplyMeetingEngagementOutcome(w, c1, c2, res, NewRNG(99))
+	if slices.Contains(w.Campaigns, c2) {
+		t.Fatalf("defeated Orestia counter-campaign must be repulsed and removed")
+	}
+	if !slices.Contains(w.Campaigns, c1) || !(c1.Progress > 0) {
+		t.Fatalf("victorious Veldria campaign should remain active with progress, got %+v", c1)
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "FIELD INTERCEPTION") {
+		t.Fatalf("expected FIELD INTERCEPTION note, got %v", notes)
+	}
+}
+
+func TestVeteranCareerArmyOutperformsGreenRecruits(t *testing.T) {
+	vetWins := 0
+	for s := range 60 {
+		w := mustNewWorld(t, "orestia", "roman", int64(300+s), 50)
+		atk := w.Nations["orestia"]
+		dfn := w.Nations["ardasha"]
+		dfn.DoctrineID = "roman"
+		atk.ArmyTraining = 75.0
+		dfn.ArmyTraining = 75.0
+		atk.General.Competence = 7
+		dfn.General.Competence = 7
+		atk.General.Trait = "Tactician"
+		dfn.General.Trait = "Tactician"
+		atk.TroopCohorts = []TroopCohort{{Count: 5000, Term: "career", YearsServed: 15}}
+		atk.StandingTroops = 5000
+		dfn.TroopCohorts = []TroopCohort{{Count: 5000, Term: "short_term", YearsServed: 0}}
+		dfn.StandingTroops = 5000
+
+		ev := BattleEvent{
+			CampaignID:          "C1",
+			AttackerID:          "orestia",
+			DefenderID:          "ardasha",
+			Terrain:             "plain",
+			AttackerTroops:      5000,
+			DefenderTroops:      5000,
+			IsMeetingEngagement: true,
+		}
+		res := ResolveBattle(w, ev, NewRNG(int64(400+s)), false, nil, nil)
+		if res.AttackerVeteranBonus <= res.DefenderVeteranBonus+0.10 {
+			t.Fatalf("expected strong veteran bonus edge: %.3f vs %.3f", res.AttackerVeteranBonus, res.DefenderVeteranBonus)
+		}
+		if res.WinnerSide == "attacker" {
+			vetWins++
+		}
+	}
+	if vetWins < 38 {
+		t.Fatalf("expected 15-year career veterans to defeat equal green recruits >= 38/60 times, got %d", vetWins)
+	}
+}
+
+func TestMilitiaCapabilityVariesByDoctrineAndCountryAndRespectsFortyPercentCap(t *testing.T) {
+	w := mustNewWorld(t, "veldria", "frontier", 42, 50)
+	v := w.Nations["veldria"]
+	vCap := v.EstimateMilitiaCapability("conquer_border")
+	if vCap.MaxPopFraction != 0.40 {
+		t.Fatalf("expected Veldria+Frontier to hit 40%% cap, got %.3f", vCap.MaxPopFraction)
+	}
+
+	// Changing doctrine away from Frontier lowers capability on the same country
+	v.DoctrineID = "roman"
+	vRomCap := v.EstimateMilitiaCapability("conquer_border")
+	v.DoctrineID = "carthaginian"
+	vCarthCap := v.EstimateMilitiaCapability("conquer_border")
+	v.DoctrineID = "frontier"
+	if !(vCap.MaxPopFraction > vRomCap.MaxPopFraction && vRomCap.MaxPopFraction > vCarthCap.MaxPopFraction) {
+		t.Fatalf("frontier must outclass other doctrines: frontier=%.2f roman=%.2f carth=%.2f",
+			vCap.MaxPopFraction, vRomCap.MaxPopFraction, vCarthCap.MaxPopFraction)
+	}
+	if !(vCap.Effectiveness > vRomCap.Effectiveness && vRomCap.Effectiveness > vCarthCap.Effectiveness) {
+		t.Fatalf("frontier effectiveness must be highest: %.2f > %.2f > %.2f",
+			vCap.Effectiveness, vRomCap.Effectiveness, vCarthCap.Effectiveness)
+	}
+
+	// Non-frontier realms stay around 10-22% max and lower effectiveness
+	for _, nid := range []string{"orestia", "thalassos", "solyma", "ardasha", "qart_melqart", "kratos"} {
+		nc := w.Nations[nid].EstimateMilitiaCapability("conquer_border")
+		if nc.MaxPopFraction > 0.25 {
+			t.Fatalf("%s militia cap %.2f should be <= 0.25", nid, nc.MaxPopFraction)
+		}
+		if !(nc.Effectiveness < vCap.Effectiveness) {
+			t.Fatalf("%s militia effectiveness %.2f should be below Veldria+Frontier %.2f", nid, nc.Effectiveness, vCap.Effectiveness)
+		}
+	}
+
+	// Absolute 40% ceiling holds even on a 1-province capital last stand
+	v.Provinces = 1
+	lastStand := v.EstimateMilitiaCapability("besiege_capital")
+	maxAllowed40 := int(v.FreePopulation() * 1000.0 * 0.40)
+	if lastStand.MaxPopFraction > 0.40 || lastStand.MaxTroops > maxAllowed40 {
+		t.Fatalf("militia exceeded 40%% absolute cap: frac=%.3f troops=%d max40=%d",
+			lastStand.MaxPopFraction, lastStand.MaxTroops, maxAllowed40)
+	}
+
+	// Cannot raise militia against a raid (only province conquest or capital siege)
+	if ok, _ := RaiseMilitia(v, w, "raid", 1000); ok {
+		t.Fatalf("militia must not be raisable for raids")
+	}
+	if ok, _ := RaiseMilitia(v, w, "naval_raid", 1000); ok {
+		t.Fatalf("militia must not be raisable for naval raids")
+	}
+}
+
+func TestMilitiaOneYearDurationHighMoraleRestrictedTacticsAndPopulationLoss(t *testing.T) {
+	w := mustNewWorld(t, "veldria", "frontier", 77, 50)
+	v := w.Nations["veldria"]
+	k := w.Nations["kratos"] // Spartan elite with very high morale & training
+	v.StandingTroops = 0     // pure militia defense!
+	v.TroopCohorts = nil
+	k.StandingTroops = 6000
+	k.ArmyTraining = 95.0
+	k.Stability = 95.0
+	w.Wars = append(w.Wars, MakePair("kratos", "veldria"))
+	camp := &Campaign{
+		ID:              "C1",
+		AttackerID:      "kratos",
+		DefenderID:      "veldria",
+		Objective:       "conquer_border",
+		TroopsCommitted: 5000,
+		DistanceYears:   1,
+		Terrain:         "river",
+		GeneralName:     k.General.Name,
+	}
+	w.Campaigns = append(w.Campaigns, camp)
+
+	freeBeforeRaise := v.FreePopulation()
+	okRaise, msgRaise := RaiseMilitia(v, w, "conquer_border", 6000)
+	if !okRaise {
+		t.Fatalf("RaiseMilitia failed: %s", msgRaise)
+	}
+	if RoundTo(freeBeforeRaise-v.FreePopulation(), 3) != 6.0 {
+		t.Fatalf("raising 6,000 militia must draw 6.0k civilians, got -%.3fk", freeBeforeRaise-v.FreePopulation())
+	}
+	// Cannot raise twice in same year
+	if ok2, _ := RaiseMilitia(v, w, "conquer_border", 1000); ok2 {
+		t.Fatalf("should not allow raising militia twice in the same year")
+	}
+
+	ev := BuildBattleEvents(w)[0].Event
+	if ev.DefenderMilitiaTroops != 6000 || ev.DefenderTroops != 0 {
+		t.Fatalf("expected 0 regulars + 6000 militia in battle event, got %d + %d", ev.DefenderTroops, ev.DefenderMilitiaTroops)
+	}
+
+	// Verify militia side cannot use shield_wall / phalanx_push even if chooser tries, and starts with higher morale than invader
+	sawRound1 := false
+	res := ResolveBattle(w, ev, NewRNG(77), false, func(me, enemy BattleSideState, terrain string, rnd int, prev []BattleRoundReport) string {
+		if rnd == 1 {
+			sawRound1 = true
+			if !(me.Morale > enemy.Morale) {
+				t.Fatalf("militia morale (%.1f) must always be strictly higher than invader morale (%.1f)", me.Morale, enemy.Morale)
+			}
+			allowed := AllowedTacticsForSide(me)
+			for _, forbidden := range []string{"phalanx_push", "shield_wall", "flank_cavalry", "feigned_retreat"} {
+				if slices.Contains(allowed, forbidden) {
+					t.Fatalf("militia must not be allowed tactic %q, got %v", forbidden, allowed)
+				}
+			}
+		}
+		// Deliberately try to pick a disallowed solid-line tactic to confirm ResolveBattle rejects it
+		return "shield_wall"
+	}, nil)
+	_ = sawRound1
+	if len(res.RoundReports) == 0 {
+		t.Fatalf("expected at least 1 battle round")
+	}
+	for _, rr := range res.RoundReports {
+		if rr.DefenderTactic == "shield_wall" || rr.DefenderTactic == "phalanx_push" ||
+			rr.DefenderTactic == "flank_cavalry" || rr.DefenderTactic == "feigned_retreat" {
+			t.Fatalf("militia executed forbidden skilled formation %q in round %d", rr.DefenderTactic, rr.RoundNum)
+		}
+	}
+	if res.DefenderMilitiaInitial != 6000 || res.DefenderMilitiaLosses <= 0 {
+		t.Fatalf("expected militia casualties recorded, got init=%d loss=%d", res.DefenderMilitiaInitial, res.DefenderMilitiaLosses)
+	}
+
+	// Apply battle outcome: militia losses reduce MilitiaTroops (and captured militia become invader's civilian captives)
+	vProvBefore := v.Provinces
+	vFreePreBattle := v.FreePopulation()
+	ApplyBattleAndCampaignOutcome(w, camp, res, NewRNG(77))
+	if v.MilitiaTroops >= 6000 {
+		t.Fatalf("militia casualties must reduce active MilitiaTroops, still %d", v.MilitiaTroops)
+	}
+	if res.DefenderMilitiaCaptured > 0 {
+		if w.GetCivilianCaptives("kratos", "veldria") <= 0 {
+			t.Fatalf("captured militia should be tracked as civilian captives of invader")
+		}
+	}
+	annexedLossK := vFreePreBattle - v.FreePopulation()
+	if v.Provinces == vProvBefore && annexedLossK > 0.001 {
+		t.Fatalf("without province conquest, battle should not double-subtract from civilian pool (lost %.3fk)", annexedLossK)
+	}
+
+	// Stand down at year's end: surviving militia return to civilians, MilitiaTroops resets to 0, must re-raise next year
+	surviving := v.MilitiaTroops
+	freeBeforeStandDown := v.FreePopulation()
+	returned, standMsg := StandDownMilitia(v)
+	if returned != surviving || v.MilitiaTroops != 0 || v.MilitiaRaisedThisYear {
+		t.Fatalf("StandDownMilitia mismatch: returned=%d surviving=%d active=%d raised=%v", returned, surviving, v.MilitiaTroops, v.MilitiaRaisedThisYear)
+	}
+	if RoundTo(v.FreePopulation()-freeBeforeStandDown, 3) != RoundTo(float64(surviving)/1000.0, 3) {
+		t.Fatalf("returning surviving militia must restore exact civilian headcount")
+	}
+	if surviving > 0 && !strings.Contains(standMsg, "stood down") {
+		t.Fatalf("expected stand-down message, got %q", standMsg)
+	}
+	// Total civilian population permanently lost (excluding annexed border-province transfer) equals exact militia killed + captured
+	permLostK := (freeBeforeRaise - v.FreePopulation()) - annexedLossK
+	expectedLostK := float64(6000-surviving) / 1000.0
+	if math.Abs(permLostK-expectedLostK) > 0.002 {
+		t.Fatalf("militia population loss math mismatch: lost %.3fk vs expected %.3fk", permLostK, expectedLostK)
+	}
+}
+
+func TestFrontierMilitiaOutperformsWeakNonFrontierMilitia(t *testing.T) {
+	runTrials := func(defID, defDoc string) (wins int, avgAtkLoss float64) {
+		const trials = 50
+		totalAtkLoss := 0
+		for s := range trials {
+			w := mustNewWorld(t, defID, defDoc, int64(200+s), 50)
+			dfn := w.Nations[defID]
+			atk := w.Nations["orestia"]
+			atk.StandingTroops = 4500
+			atk.ArmyTraining = 76.0
+			dfn.Fortifications = 30.0
+			ev := BattleEvent{
+				CampaignID:            "C1",
+				AttackerID:            "orestia",
+				DefenderID:            defID,
+				Terrain:               "hills",
+				AttackerTroops:        4500,
+				DefenderTroops:        0,
+				DefenderMilitiaTroops: 6000,
+				Complicated:           true,
+			}
+			res := ResolveBattle(w, ev, NewRNG(int64(300+s)), false, nil, nil)
+			if res.WinnerSide == "defender" {
+				wins++
+			}
+			totalAtkLoss += res.AttackerLosses
+		}
+		return wins, float64(totalAtkLoss) / trials
+	}
+
+	frontierWins, frontierAtkLoss := runTrials("veldria", "frontier")
+	carthWins, carthAtkLoss := runTrials("qart_melqart", "carthaginian")
+	if !(frontierWins > carthWins || frontierAtkLoss > carthAtkLoss*1.25) {
+		t.Fatalf("expected Frontier militia (wins=%d, avgAtkLoss=%.0f) to strongly outperform Carthaginian militia (wins=%d, avgAtkLoss=%.0f)",
+			frontierWins, frontierAtkLoss, carthWins, carthAtkLoss)
 	}
 }
