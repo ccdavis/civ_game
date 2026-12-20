@@ -1,10 +1,17 @@
-__pycache__/
-*.py[cod]
-*$py.class
-.venv/
-.pytest_cache/
-*.egg-info/
+# Compiled binaries & build artifacts
+/kalyria
+*.exe
+*.test
+*.out
 dist/
 build/
+
+# Generated runtime data
 saves/
 maps/
+
+# Leftover local Python caches (if switching branches)
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/

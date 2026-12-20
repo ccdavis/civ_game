@@ -1,26 +1,36 @@
 # Kalyria: Chronicles of the Long Descent
 
-A high-level ancient civilization strategy and simulation game with a text interface, set on the invented continent of **Kalyria** at a Peloponnesian-War / late Republican level of technology and society.
+A high-level ancient civilization strategy and simulation game with a text interface, rewritten in **Go 1.27** with zero external dependencies, set on the invented continent of **Kalyria** at a Peloponnesian-War / late Republican level of technology and society.
 
 Societies accumulate **Civic Capital** (roads, canals, granaries, fleets, walls, administration) that demands rising annual **Maintenance**. When depleted **Resources** (soil fertility, forests, non-renewable mines) or shocks cause **Production** to fall below **Maintenance**, civilizations suffer a **Maintenance Crisis** or a stair-step **Imperial Decline**—converting neglected infrastructure into ruin unless rulers retrench, invest in productivity and technology, restore the land, trade, or expand.
 
 ## Quick Start
 
-Run the game with `uv`:
+Requires **Go 1.27+**.
+
+Run directly:
 
 ```bash
-uv run kalyria
+go run ./cmd/kalyria
+```
+
+Or build a standalone binary:
+
+```bash
+go build -o kalyria ./cmd/kalyria
+./kalyria
 ```
 
 Optional flags:
-- `uv run kalyria --no-color` — plain text without ANSI colors
-- `uv run kalyria --load saves/<file>.json` — resume a saved chronicle
-- `uv run kalyria --seed 42` — start a new game with a deterministic seed
+- `--no-color` — plain text without ANSI colors
+- `--load saves/<file>.json` — resume a saved chronicle (compatible with existing Python JSON saves)
+- `--seed 42` — start a new game with a deterministic seed
 
-Run the test suite:
+Run the test suite and benchmarks:
 
 ```bash
-uv run pytest -v
+go test -v -race ./...
+go test -bench=. -benchmem ./internal/game
 ```
 
 ## Key Features
@@ -30,7 +40,20 @@ uv run pytest -v
 - **Ruler Presence, Deputies & Generals**:
   - **March with the army**: Command every battle starting from **Round 1**, but if still away from the capital next spring, your **Deputy** runs domestic policy according to their personality.
   - **Stay in the capital**: Direct policy yourself while your **Generals** command in the field—or ride out to **visit a complicated battlefield**, arriving late (**missing Round 1 decision-making**) to assume command from **Round 2** onward.
-- **Diplomacy, Alliances, Truces & Covert Operations**: Sign trade pacts (bringing coin and grain), forge defensive alliances that honor calls to arms, negotiate white peace or war indemnities with 4-year truces, and run covert sabotage operations (walls, fleets, barracks, infrastructure, domestic unrest, or undermining foreign alliances—with wartime difficulty, exposure risk, and blow-back).
+- **Diplomacy, Alliances, Truces, Military Transit, Prisoners & Covert Operations**: Sign trade pacts (bringing coin and grain), forge defensive alliances that honor calls to arms, negotiate white peace or war indemnities with 4-year truces, negotiate military transit rights across neutral realms, exchange military and civilian captives, and run covert sabotage operations (walls, fleets, barracks, infrastructure, domestic unrest, or undermining foreign alliances—with wartime difficulty, exposure risk, and blow-back).
 - **Ancient Economy, Food Security & Slow Technology**: Smallholders vs. aristocratic latifundia estates, slavery, partial monetization, local currencies & coin debasement, transparent grain and production/maintenance ledgers, farmland investments, civic festivals, and slow technological breakthroughs held back in heavily enslaved economies.
 - **Weather, Climate & Historical Shocks**: Multi-year climate phases, droughts, storms, plagues, locusts, earthquakes, soil-enriching river floods, slave uprisings, and ore discoveries.
 - **Reference Maps**: View an annotated ASCII map anytime in-game and an automatically generated parchment SVG reference map in `maps/kalyria_map.svg`.
+
+## Project Structure & Go 1.27 Highlights
+
+- `cmd/kalyria/` — CLI entry point
+- `internal/game/` — Core simulation engine, models, Greer economy, weather/events, military tactics & transit, covert espionage, AI realms, save/load, and ASCII/SVG map rendering
+- `internal/cli/` — Interactive terminal interface and scripted CLI tests
+
+Go 1.27 features leveraged:
+- **Generic Methods**: Type-safe sampling methods on `*game.RNG` (`Range[Int]`, `Pick[T]`, `WeightedPick[T]`, backed by `math/rand/v2`'s generic `(*Rand).N`) and interactive menu selection on `*cli.CLI` (`PickIndexed[T]`).
+- **Promoted Field Selectors in Struct Literals**: Clean composition via embedded `Officer` (`General`, `Deputy`) and `NationIdentity`/`NationTraits` (`Nation`) structs initialized directly in flat struct literals.
+- **Generalized Function Type Inference**: Generic helpers such as `game.Clamp` used directly in typed function fields and expressions without explicit type arguments.
+- **`encoding/json/v2` & `encoding/json/jsontext`**: Deterministic, indented JSON save/load (`json.MarshalWrite` / `json.UnmarshalRead`) with full backwards compatibility for existing Python save files.
+- **Modern Go Standard Library**: `iter.Seq2` deterministic world iterators, `math/rand/v2`, `new(expr)`, and `testing.(*B).Loop()` benchmarks.

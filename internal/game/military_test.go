@@ -1,0 +1,927 @@
+package game
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestVisitingBattlefieldMissesRoundOneThenCommandsRoundTwo(t *testing.T) {
+	world := mustNewWorld(t, "orestia", "roman", 42, 50)
+	ok, msg := LaunchPlayerCampaign(world, "kratos", "conquer_border", 5000, 0, false, "", false)
+	if !ok {
+		t.Fatalf("LaunchPlayerCampaign failed: %s", msg)
+	}
+	if world.Nations["orestia"].RulerLocation != "capital" {
+		t.Fatalf("expected ruler in capital, got %s", world.Nations["orestia"].RulerLocation)
+	}
+
+	events := BuildBattleEvents(world)
+	if len(events) != 1 {
+		t.Fatalf("expected 1 battle event, got %d", len(events))
+	}
+	ev := events[0].Event
+	if !ev.IsPlayerInvolved || ev.PlayerAlreadyPresent || !ev.Complicated {
+		t.Fatalf("unexpected event flags: %+v", ev)
+	}
+
+	var roundsCommanded []int
+	chooser := func(me, enemy BattleSideState, terrain string, rnd int, prev []BattleRoundReport) string {
+		roundsCommanded = append(roundsCommanded, rnd)
+		return "shield_wall"
+	}
+
+	res := ResolveBattle(world, ev, NewRNG(42), true, chooser, nil)
+	if !res.PlayerVisitedLate || res.RoundsFought < 2 {
+		t.Fatalf("expected late visit with >=2 rounds, got visited=%v rounds=%d", res.PlayerVisitedLate, res.RoundsFought)
+	}
+	if slices.Contains(roundsCommanded, 1) {
+		t.Fatalf("visiting battlefield must miss Round 1, got rounds=%v", roundsCommanded)
+	}
+	if !slices.Contains(roundsCommanded, 2) {
+		t.Fatalf("player should command starting Round 2, got rounds=%v", roundsCommanded)
+	}
+	if res.RoundReports[0].CommanderControlledPlayer {
+		t.Fatalf("round 1 report should not be player controlled")
+	}
+	if !res.RoundReports[1].CommanderControlledPlayer {
+		t.Fatalf("round 2 report should be player controlled")
+	}
+}
+
+func TestMarchingWithArmyCommandsRoundOneAndTriggersDeputyNextYear(t *testing.T) {
+	world := mustNewWorld(t, "orestia", "roman", 88, 50)
+	ok, msg := LaunchPlayerCampaign(world, "solyma", "conquer_border", 5000, 0, true, "", false)
+	if !ok {
+		t.Fatalf("LaunchPlayerCampaign failed: %s", msg)
+	}
+	if world.Nations["orestia"].RulerLocation == "capital" {
+		t.Fatalf("expected ruler away from capital")
+	}
+
+	ev := BuildBattleEvents(world)[0].Event
+	if !ev.PlayerAlreadyPresent {
+		t.Fatalf("expected PlayerAlreadyPresent=true")
+	}
+
+	var roundsCommanded []int
+	chooser := func(me, enemy BattleSideState, terrain string, rnd int, prev []BattleRoundReport) string {
+		roundsCommanded = append(roundsCommanded, rnd)
+		return "phalanx_push"
+	}
+	ResolveBattle(world, ev, NewRNG(88), false, chooser, nil)
+	if !slices.Contains(roundsCommanded, 1) {
+		t.Fatalf("marching with army must command Round 1, got %v", roundsCommanded)
+	}
+
+	world2 := mustNewWorld(t, "orestia", "roman", 99, 50)
+	LaunchPlayerCampaign(world2, "solyma", "besiege_capital", 5000, 0, true, "", false)
+	s1 := SimulateYear(world2, SimulateOptions{DeputyAlreadyRan: true})
+	if s1.Year != 1 || world2.Nations["orestia"].RulerLocation == "capital" {
+		t.Fatalf("expected ruler still away after year 1, loc=%s", world2.Nations["orestia"].RulerLocation)
+	}
+
+	s2 := SimulateYear(world2, SimulateOptions{DeputyAlreadyRan: false})
+	if len(s2.DeputyReport) < 2 || !strings.Contains(s2.DeputyReport[0], "DISPATCH FROM ORESTIUM") {
+		t.Fatalf("expected deputy report in year 2, got %v", s2.DeputyReport)
+	}
+}
+
+func TestGeneralHandlesBattleWhenPlayerStaysInCapital(t *testing.T) {
+	world := mustNewWorld(t, "thalassos", "athenian", 17, 50)
+	LaunchPlayerCampaign(world, "orestia", "raid", 3500, 20, false, "", false)
+	ev := BuildBattleEvents(world)[0].Event
+
+	called := false
+	chooser := func(me, enemy BattleSideState, terrain string, rnd int, prev []BattleRoundReport) string {
+		called = true
+		return "phalanx_push"
+	}
+	res := ResolveBattle(world, ev, NewRNG(17), false, chooser, nil)
+	if called {
+		t.Fatalf("general should handle all rounds when player neither marches nor visits")
+	}
+	if res.RoundsFought < 1 {
+		t.Fatalf("expected at least 1 round fought")
+	}
+}
+
+func TestMilitaryDoctrineReformIsSlowAndExpensive(t *testing.T) {
+	world := mustNewWorld(t, "veldria", "frontier", 23, 50)
+	p := world.Nations["veldria"]
+	p.Treasury = 500.0
+	ok, msg := StartMilitaryReform(p, "roman")
+	if !ok {
+		t.Fatalf("StartMilitaryReform failed: %s", msg)
+	}
+	if p.ReformTargetID == nil || *p.ReformTargetID != "roman" || p.ReformYearsLeft != 6 || !(p.Treasury < 500.0) {
+		t.Fatalf("unexpected reform state: target=%v yrs=%d treasury=%.1f", p.ReformTargetID, p.ReformYearsLeft, p.Treasury)
+	}
+
+	rng := NewRNG(23)
+	for range 5 {
+		RunAnnualEconomy(p, world, rng, 1.0, "Normal")
+	}
+	if p.DoctrineID != "frontier" {
+		t.Fatalf("reform should not finish early, got %s", p.DoctrineID)
+	}
+	notes := RunAnnualEconomy(p, world, rng, 1.0, "Normal")
+	if p.DoctrineID != "roman" {
+		t.Fatalf("reform should complete after 6 years, got %s", p.DoctrineID)
+	}
+	found := false
+	for _, line := range notes {
+		if strings.Contains(line, "MILITARY REFORM COMPLETE") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected MILITARY REFORM COMPLETE note")
+	}
+}
+
+func TestDeputyPersonalitiesApplyDistinctPolicies(t *testing.T) {
+	world := mustNewWorld(t, "orestia", "", 5, 50)
+	n := world.Nations["orestia"]
+	n.Deputy.Personality = "Ambitious Oligarch"
+	report := RunDeputyCapitalTurn(n, world, NewRNG(5))
+	if n.Policy.LandPolicy != "favor_estates" {
+		t.Fatalf("expected favor_estates, got %s", n.Policy.LandPolicy)
+	}
+	found := false
+	for _, line := range report {
+		if strings.Contains(strings.ToLower(line), "estates") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected estates mention in deputy report")
+	}
+}
+
+func TestCannotMarchWithTwoArmiesAndCannotVisitWhileAway(t *testing.T) {
+	world := mustNewWorld(t, "orestia", "roman", 41, 50)
+	p := world.Nations["orestia"]
+	p.StandingTroops = 8000
+	ok1, _ := LaunchPlayerCampaign(world, "kratos", "raid", 3500, 0, true, "", false)
+	if !ok1 {
+		t.Fatalf("first campaign should succeed")
+	}
+	ok2, msg2 := LaunchPlayerCampaign(world, "ardasha", "raid", 3500, 0, true, "", false)
+	if ok2 || !strings.Contains(strings.ToLower(msg2), "already committed") {
+		t.Fatalf("second campaign with ruler should fail, got ok=%v msg=%q", ok2, msg2)
+	}
+
+	world.Wars = append(world.Wars, MakePair("orestia", "ardasha"))
+	world.Campaigns = append(world.Campaigns, &Campaign{
+		ID:              "C99",
+		AttackerID:      "ardasha",
+		DefenderID:      "orestia",
+		Objective:       "raid",
+		TroopsCommitted: 4000,
+		DistanceYears:   1,
+		Terrain:         "plain",
+		GeneralName:     "Artaphernes",
+	})
+	visitAsked := false
+	SimulateYear(world, SimulateOptions{
+		DeputyAlreadyRan: true,
+		VisitPrompt: func(ev BattleEvent, camp *Campaign) bool {
+			visitAsked = true
+			return true
+		},
+	})
+	if visitAsked {
+		t.Fatalf("ruler already away on campaign must not be offered to visit from capital")
+	}
+}
+
+func TestWarhawkDeputyRespectsManpowerCeiling(t *testing.T) {
+	world := mustNewWorld(t, "kratos", "", 19, 50)
+	n := world.Nations["kratos"]
+	capPool := n.MaxLevyPool(Doctrines[n.DoctrineID])
+	n.StandingTroops = capPool
+	n.Treasury = 500.0
+	n.Deputy.Personality = "Warhawk"
+	RunDeputyCapitalTurn(n, world, NewRNG(19))
+	if n.StandingTroops > capPool {
+		t.Fatalf("standing troops %d exceeded manpower ceiling %d", n.StandingTroops, capPool)
+	}
+}
+
+func TestNoPhantomTroopsWhenStandingArmyIsLowOrZero(t *testing.T) {
+	world := mustNewWorld(t, "thalassos", "athenian", 51, 50)
+	player := world.Nations["thalassos"]
+	player.StandingTroops = 400
+	world.Wars = append(world.Wars, MakePair("thalassos", "veldria"))
+	world.Campaigns = append(world.Campaigns, &Campaign{
+		ID:              "C50",
+		AttackerID:      "veldria",
+		DefenderID:      "thalassos",
+		Objective:       "raid",
+		TroopsCommitted: 3000,
+		DistanceYears:   1,
+		Terrain:         "hills",
+		GeneralName:     "Brenn",
+	})
+
+	ev := BuildBattleEvents(world)[0].Event
+	if ev.DefenderTroops > 400 {
+		t.Fatalf("defender got phantom troops: %d", ev.DefenderTroops)
+	}
+	res := ResolveBattle(world, ev, NewRNG(51), false, nil, nil)
+	if res.DefenderLosses > 400 {
+		t.Fatalf("defender losses %d exceeded 400", res.DefenderLosses)
+	}
+
+	player.StandingTroops = 0
+	ev0 := BuildBattleEvents(world)[0].Event
+	if ev0.DefenderTroops != 0 || ev0.Complicated {
+		t.Fatalf("expected 0 troops & non-complicated, got %+v", ev0)
+	}
+	res0 := ResolveBattle(world, ev0, NewRNG(51), false, nil, nil)
+	if res0.WinnerSide != "attacker" || res0.DefenderLosses != 0 || !strings.Contains(strings.ToLower(res0.RoundReports[0].Narrative), "no standing troops") {
+		t.Fatalf("unexpected 0-troop battle result: %+v", res0)
+	}
+}
+
+func TestFortificationsShipsAndTrainingFactorIntoBattles(t *testing.T) {
+	runBorder := func(fortLevel, trainLevel float64, defFleet int, terrain string) (int, string, string) {
+		wins := 0
+		lastNaval, lastMod := "", ""
+		for s := range 30 {
+			w := mustNewWorld(t, "orestia", "roman", int64(100+s), 50)
+			atk := w.Nations["kratos"]
+			dfn := w.Nations["orestia"]
+			atk.StandingTroops = 6000
+			dfn.StandingTroops = 4000
+			atk.ArmyTraining = 70.0
+			dfn.ArmyTraining = trainLevel
+			dfn.Fortifications = fortLevel
+			if terrain == "coastal" {
+				atk.Fleet = 10
+			} else {
+				atk.Fleet = 0
+			}
+			dfn.Fleet = defFleet
+			w.Wars = append(w.Wars, MakePair("kratos", "orestia"))
+			fleetCommit := 0
+			if terrain == "coastal" {
+				fleetCommit = 8
+			}
+			w.Campaigns = append(w.Campaigns, &Campaign{
+				ID:              "C1",
+				AttackerID:      "kratos",
+				DefenderID:      "orestia",
+				Objective:       "conquer_border",
+				TroopsCommitted: 5500,
+				FleetCommitted:  fleetCommit,
+				DistanceYears:   1,
+				Terrain:         terrain,
+				GeneralName:     atk.General.Name,
+			})
+			ev := BuildBattleEvents(w)[0].Event
+			res := ResolveBattle(w, ev, NewRNG(int64(200+s)), false, nil, nil)
+			lastNaval = res.NavalReport
+			lastMod = res.ModifiersSummary
+			if res.WinnerSide == "defender" {
+				wins++
+			}
+		}
+		return wins, lastNaval, lastMod
+	}
+
+	lowFortWins, _, _ := runBorder(10.0, 70.0, 0, "hills")
+	highFortWins, _, modHigh := runBorder(95.0, 70.0, 0, "hills")
+	if !(highFortWins > lowFortWins) {
+		t.Fatalf("border fortifications must help defender: high=%d low=%d", highFortWins, lowFortWins)
+	}
+	if !strings.Contains(modHigh, "Forts 95") || !strings.Contains(modHigh, "Training:") {
+		t.Fatalf("unexpected modifiers summary: %s", modHigh)
+	}
+
+	lowTrainWins, _, _ := runBorder(50.0, 45.0, 0, "hills")
+	highTrainWins, _, _ := runBorder(50.0, 95.0, 0, "hills")
+	if !(highTrainWins > lowTrainWins) {
+		t.Fatalf("training must improve battle results: high=%d low=%d", highTrainWins, lowTrainWins)
+	}
+
+	weakFleetWins, _, _ := runBorder(50.0, 70.0, 4, "coastal")
+	strongFleetWins, navalStrong, _ := runBorder(50.0, 70.0, 60, "coastal")
+	if !(strongFleetWins > weakFleetWins) {
+		t.Fatalf("dominant fleet must help coastal defense: strong=%d weak=%d", strongFleetWins, weakFleetWins)
+	}
+	if !strings.Contains(navalStrong, "NAVAL CLASH:") || !strings.Contains(navalStrong, "sank transports") {
+		t.Fatalf("unexpected naval report: %s", navalStrong)
+	}
+}
+
+func TestSurpriseAttackAnnouncesBeforeVisitPrompt(t *testing.T) {
+	world := mustNewWorld(t, "thalassos", "athenian", 71, 50)
+	world.Wars = append(world.Wars, MakePair("thalassos", "kratos"))
+	world.Campaigns = append(world.Campaigns, &Campaign{
+		ID:              "C77",
+		AttackerID:      "kratos",
+		DefenderID:      "thalassos",
+		Objective:       "raid",
+		TroopsCommitted: 4000,
+		FleetCommitted:  10,
+		DistanceYears:   2,
+		Terrain:         "coastal",
+		GeneralName:     "Leonydas",
+		SurpriseAttack:  true,
+	})
+	var order []string
+	SimulateYear(world, SimulateOptions{
+		DeputyAlreadyRan: true,
+		BattleAnnounce: func(ev BattleEvent, camp *Campaign) {
+			if !ev.IsSurpriseAttack {
+				t.Fatalf("expected IsSurpriseAttack=true")
+			}
+			order = append(order, "announce")
+		},
+		VisitPrompt: func(ev BattleEvent, camp *Campaign) bool {
+			order = append(order, "visit")
+			return false
+		},
+	})
+	if !slices.Equal(order, []string{"announce", "visit"}) {
+		t.Fatalf("expected [announce visit], got %v", order)
+	}
+}
+
+func TestHomeDefenseDoesNotDoubleCountDeployedTroopsOrShips(t *testing.T) {
+	world := mustNewWorld(t, "thalassos", "athenian", 82, 50)
+	p := world.Nations["thalassos"]
+	p.StandingTroops = 5000
+	p.Fleet = 50
+	ok, msg := LaunchPlayerCampaign(world, "kratos", "raid", 4000, 35, false, "", false)
+	if !ok {
+		t.Fatalf("LaunchPlayerCampaign failed: %s", msg)
+	}
+	world.Campaigns = append(world.Campaigns, &Campaign{
+		ID:              "C90",
+		AttackerID:      "kratos",
+		DefenderID:      "thalassos",
+		Objective:       "naval_raid",
+		TroopsCommitted: 3000,
+		FleetCommitted:  8,
+		DistanceYears:   2,
+		Terrain:         "coastal",
+		GeneralName:     "Leonydas",
+	})
+
+	events := BuildBattleEvents(world)
+	var homeEv *BattleEvent
+	for i := range events {
+		if events[i].Event.CampaignID == "C90" {
+			homeEv = &events[i].Event
+			break
+		}
+	}
+	if homeEv == nil {
+		t.Fatalf("missing C90 event")
+	}
+	if homeEv.DefenderTroops != 1000 || homeEv.DefenderFleet != 15 {
+		t.Fatalf("expected 1000 troops & 15 ships at home, got %d / %d", homeEv.DefenderTroops, homeEv.DefenderFleet)
+	}
+}
+
+func TestOverwhelmingFleetTakesMinimalLossesAndBriefsBeforeTactics(t *testing.T) {
+	world := mustNewWorld(t, "thalassos", "athenian", 93, 50)
+	world.Wars = append(world.Wars, MakePair("thalassos", "kratos"))
+	world.Nations["thalassos"].Fleet = 48
+	world.Nations["kratos"].Fleet = 8
+	world.Campaigns = append(world.Campaigns, &Campaign{
+		ID:              "C91",
+		AttackerID:      "kratos",
+		DefenderID:      "thalassos",
+		Objective:       "naval_raid",
+		TroopsCommitted: 4000,
+		FleetCommitted:  8,
+		DistanceYears:   2,
+		Terrain:         "coastal",
+		GeneralName:     "Leonydas",
+	})
+	ev := BuildBattleEvents(world)[0].Event
+	ev.PlayerAlreadyPresent = true
+
+	var sequence []string
+	brief := func(modStr, navStr string) {
+		if !strings.Contains(navStr, "NAVAL CLASH:") {
+			t.Fatalf("expected NAVAL CLASH in brief, got %q", navStr)
+		}
+		sequence = append(sequence, "brief")
+	}
+	chooser := func(me, enemy BattleSideState, terrain string, rnd int, prev []BattleRoundReport) string {
+		sequence = append(sequence, "round")
+		return "shield_wall"
+	}
+
+	res := ResolveBattle(world, ev, NewRNG(93), false, chooser, brief)
+	if len(sequence) < 2 || sequence[0] != "brief" || sequence[1] != "round" {
+		t.Fatalf("expected brief before round 1, got %v", sequence)
+	}
+	if res.DefenderFleetLosses > 1 {
+		t.Fatalf("48 Athenian triremes lost too many ships: %d", res.DefenderFleetLosses)
+	}
+	if res.AttackerFleetLosses < 3 {
+		t.Fatalf("8 outclassed ships lost too few: %d", res.AttackerFleetLosses)
+	}
+}
+
+func TestSkilledRomanGeneralPrefersInfantryTacticsOnPlainsNotCavalry(t *testing.T) {
+	rng := NewRNG(101)
+	roman := BattleSideState{
+		NationID:       "orestia",
+		Name:           "Orestia",
+		DoctrineID:     "roman",
+		Troops:         6000,
+		InitialTroops:  6000,
+		Morale:         70.0,
+		Training:       90.0,
+		CommanderSkill: 8,
+		CommanderTrait: "Siegecraft",
+		CommanderName:  "Marcus Valerios",
+		Fortifications: 85.0,
+	}
+	persian := BattleSideState{
+		NationID:       "ardasha",
+		Name:           "Ardasha",
+		DoctrineID:     "persian",
+		Troops:         7500,
+		InitialTroops:  7500,
+		Morale:         62.0,
+		Training:       60.0,
+		CommanderSkill: 7,
+		CommanderTrait: "Aggressive",
+		CommanderName:  "Artaphernes",
+	}
+
+	infantryCnt, cavCnt := 0, 0
+	for range 300 {
+		pick := ChooseGeneralTactic(roman, persian, "plain", 1, rng, nil)
+		if pick == "shield_wall" || pick == "phalanx_push" {
+			infantryCnt++
+		}
+		if pick == "flank_cavalry" {
+			cavCnt++
+		}
+	}
+	if float64(infantryCnt)/300.0 < 0.75 {
+		t.Fatalf("Roman general should favor infantry tactics on plains, got %.2f", float64(infantryCnt)/300.0)
+	}
+	if float64(cavCnt)/300.0 > 0.10 {
+		t.Fatalf("Roman general should not spam flank_cavalry, got %.2f", float64(cavCnt)/300.0)
+	}
+
+	pFlank, pPhalanx, pFeigned := 0, 0, 0
+	for range 300 {
+		pick := ChooseGeneralTactic(persian, roman, "plain", 1, rng, nil)
+		switch pick {
+		case "flank_cavalry":
+			pFlank++
+		case "phalanx_push":
+			pPhalanx++
+		case "feigned_retreat":
+			pFeigned++
+		}
+	}
+	if pFlank <= pPhalanx || float64(pFeigned)/300.0 > 0.15 {
+		t.Fatalf("unexpected Persian picks: flank=%d phalanx=%d feigned=%d", pFlank, pPhalanx, pFeigned)
+	}
+}
+
+func TestFortifiedWellTrainedRomanGeneralHoldsAgainstArdashaInvasion(t *testing.T) {
+	defWins := 0
+	for s := range 40 {
+		w := mustNewWorld(t, "orestia", "roman", int64(300+s), 50)
+		atk := w.Nations["ardasha"]
+		dfn := w.Nations["orestia"]
+		atk.StandingTroops = 7500
+		atk.ArmyTraining = 60.0
+		dfn.StandingTroops = 5500
+		dfn.ArmyTraining = 90.0
+		dfn.Fortifications = 88.0
+		w.Wars = append(w.Wars, MakePair("ardasha", "orestia"))
+		w.Campaigns = append(w.Campaigns, &Campaign{
+			ID:              "C1",
+			AttackerID:      "ardasha",
+			DefenderID:      "orestia",
+			Objective:       "conquer_border",
+			TroopsCommitted: 7500,
+			DistanceYears:   1,
+			Terrain:         "plain",
+			GeneralName:     atk.General.Name,
+		})
+		ev := BuildBattleEvents(w)[0].Event
+		res := ResolveBattle(w, ev, NewRNG(int64(400+s)), false, nil, nil)
+		if res.WinnerSide == "defender" {
+			defWins++
+		}
+	}
+	if defWins < 24 {
+		t.Fatalf("expected fortified well-trained Roman general to win >=24/40, won %d", defWins)
+	}
+}
+
+func TestGeneralBattleAdviceExplainsDoctrineTerrainForces(t *testing.T) {
+	orestia := BattleSideState{
+		NationID:        "orestia",
+		Name:            "Orestia",
+		DoctrineID:      "roman",
+		Troops:          5500,
+		InitialTroops:   5500,
+		Morale:          65.0,
+		Training:        90.0,
+		CommanderSkill:  8,
+		CommanderTrait:  "Siegecraft",
+		CommanderName:   "Marcus Valerios",
+		RulerCommanding: true,
+		Fortifications:  88.0,
+	}
+	ardasha := BattleSideState{
+		NationID:       "ardasha",
+		Name:           "Ardasha",
+		DoctrineID:     "persian",
+		Troops:         7500,
+		InitialTroops:  7500,
+		Morale:         61.0,
+		Training:       60.0,
+		CommanderSkill: 7,
+		CommanderTrait: "Aggressive",
+		CommanderName:  "Artaphernes",
+	}
+
+	rec, advice := AdviseBattleTactic(orestia, ardasha, "plain", 1, nil)
+	if rec != "shield_wall" {
+		t.Fatalf("expected shield_wall, got %s", rec)
+	}
+	for _, want := range []string{"Persian doctrine", "open plains", "lacks strong cavalry", "outnumbered", "fortifications"} {
+		if !strings.Contains(advice, want) {
+			t.Fatalf("advice missing %q: %s", want, advice)
+		}
+	}
+
+	broken := orestia
+	broken.Troops = 1500
+	broken.Morale = 22.0
+	recW, adviceW := AdviseBattleTactic(broken, ardasha, "plain", 2, nil)
+	if recW != "orderly_withdraw" || !strings.Contains(adviceW, "Orderly Withdrawal") {
+		t.Fatalf("expected orderly_withdraw advice, got %s: %s", recW, adviceW)
+	}
+}
+
+func TestOverwhelmingForceShattersTinyAttackerAndFinishesSieges(t *testing.T) {
+	w := mustNewWorld(t, "orestia", "roman", 42, 50)
+	w.Nations["orestia"].StandingTroops = 1000
+	w.Nations["ardasha"].StandingTroops = 8000
+	w.Wars = append(w.Wars, MakePair("orestia", "ardasha"))
+	c := &Campaign{ID: "C1", AttackerID: "orestia", DefenderID: "ardasha", Objective: "raid", TroopsCommitted: 1000, DistanceYears: 1, Terrain: "plain", GeneralName: "Marcus Valerios", RulerPresent: true}
+	w.Nations["orestia"].RulerLocation = "C1"
+	w.Campaigns = append(w.Campaigns, c)
+	ev := BuildBattleEvents(w)[0].Event
+	res := ResolveBattle(w, ev, NewRNG(15), false, func(BattleSideState, BattleSideState, string, int, []BattleRoundReport) string { return "phalanx_push" }, nil)
+	if res.WinnerSide != "defender" || !res.OverwhelmingVictory || res.RoundsFought != 1 || res.AttackerLosses < 750 || res.DefenderLosses > 240 {
+		t.Fatalf("unexpected overwhelming battle result: %+v", res)
+	}
+	ApplyBattleAndCampaignOutcome(w, c, res, NewRNG(15))
+	if w.Nations["orestia"].StandingTroops > 250 {
+		t.Fatalf("expected <=250 remaining troops, got %d", w.Nations["orestia"].StandingTroops)
+	}
+
+	tiny := BattleSideState{NationID: "orestia", Name: "Orestia", DoctrineID: "roman", Troops: 1000, InitialTroops: 1000, Morale: 70.0, Training: 85.0, CommanderSkill: 8, CommanderTrait: "Siegecraft", CommanderName: "Marcus Valerios", RulerCommanding: true}
+	huge := BattleSideState{NationID: "ardasha", Name: "Ardasha", DoctrineID: "persian", Troops: 8000, InitialTroops: 8000, Morale: 65.0, Training: 65.0, CommanderSkill: 7, CommanderTrait: "Aggressive", CommanderName: "Artaphernes", Fortifications: 65.0}
+	rec, advice := AdviseBattleTactic(tiny, huge, "plain", 1, nil)
+	if rec != "orderly_withdraw" || !strings.Contains(strings.ToLower(advice), "hopelessly outnumbered") {
+		t.Fatalf("expected hopeless withdrawal advice, got %s: %s", rec, advice)
+	}
+
+	w2 := mustNewWorld(t, "orestia", "roman", 42, 50)
+	w2.Nations["orestia"].StandingTroops = 8000
+	w2.Nations["veldria"].StandingTroops = 600
+	w2.Nations["veldria"].Fortifications = 48.0
+	w2.Wars = append(w2.Wars, MakePair("orestia", "veldria"))
+	c2 := &Campaign{ID: "C2", AttackerID: "orestia", DefenderID: "veldria", Objective: "besiege_capital", TroopsCommitted: 8000, DistanceYears: 1, Terrain: "river", GeneralName: "Marcus Valerios", RulerPresent: true}
+	w2.Nations["orestia"].RulerLocation = "C2"
+	w2.Campaigns = append(w2.Campaigns, c2)
+	ev2 := BuildBattleEvents(w2)[0].Event
+	res2 := ResolveBattle(w2, ev2, NewRNG(16), false, func(BattleSideState, BattleSideState, string, int, []BattleRoundReport) string { return "phalanx_push" }, nil)
+	if res2.WinnerSide != "attacker" || !res2.OverwhelmingVictory || res2.AttackerLosses > 180 {
+		t.Fatalf("unexpected siege collapse battle result: %+v", res2)
+	}
+	notes2 := ApplyBattleAndCampaignOutcome(w2, c2, res2, NewRNG(16))
+	joined := strings.Join(notes2, "\n")
+	if !strings.Contains(joined, "DECISIVE COLLAPSE") || !strings.Contains(joined, "HUMBLED") || slices.Contains(w2.Campaigns, c2) {
+		t.Fatalf("expected decisive collapse & humbled capital, notes=%v", notes2)
+	}
+}
+
+func TestNarrowFrontageInPassAndSiegeHelpsOutnumberedDefenders(t *testing.T) {
+	defenderWinsOn := func(terrain string) int {
+		wins := 0
+		for s := range 40 {
+			w := mustNewWorld(t, "orestia", "roman", int64(600+s), 50)
+			w.Nations["orestia"].ArmyTraining = 75.0
+			w.Nations["orestia"].Fortifications = 70.0
+			w.Nations["ardasha"].DoctrineID = "roman"
+			w.Nations["ardasha"].ArmyTraining = 75.0
+			ev := BattleEvent{
+				CampaignID:     "C1",
+				AttackerID:     "ardasha",
+				DefenderID:     "orestia",
+				Terrain:        terrain,
+				AttackerTroops: 6800,
+				DefenderTroops: 4000,
+				Complicated:    true,
+			}
+			res := ResolveBattle(w, ev, NewRNG(int64(700+s)), false, nil, nil)
+			if res.WinnerSide == "defender" {
+				wins++
+			}
+		}
+		return wins
+	}
+
+	plainWins := defenderWinsOn("plain")
+	passWins := defenderWinsOn("pass")
+	siegeWins := defenderWinsOn("siege")
+	if !(passWins > plainWins) || !(siegeWins > plainWins) {
+		t.Fatalf("expected pass (%d) and siege (%d) > plain (%d)", passWins, siegeWins, plainWins)
+	}
+}
+
+func TestPlayerTransitPermissionAllowDenyAndForcePassage(t *testing.T) {
+	if !IsDirectNeighbor("orestia", "kratos") || len(FindTransitRoutes("orestia", "kratos", true)) != 0 {
+		t.Fatalf("orestia->kratos should be direct neighbor")
+	}
+	if IsDirectNeighbor("veldria", "kratos") {
+		t.Fatalf("veldria->kratos should not be direct neighbor")
+	}
+	routes := FindTransitRoutes("veldria", "kratos", true)
+	foundOrestiaLand := false
+	for _, r := range routes {
+		if slices.Equal(r.TransitIDs, []string{"orestia"}) && !r.NeedsSea {
+			foundOrestiaLand = true
+		}
+	}
+	if !foundOrestiaLand {
+		t.Fatalf("expected land transit route via orestia, got %+v", routes)
+	}
+
+	w := mustNewWorld(t, "veldria", "", 42, 50)
+	w.Nations["veldria"].StandingTroops = 4000
+	w.SetRelation("orestia", "veldria", -20)
+	okDeny, msgDeny := LaunchPlayerCampaign(w, "kratos", "raid", 3000, 0, false, "orestia", false)
+	if okDeny || !strings.Contains(msgDeny, "TRANSIT DENIED") || len(w.Campaigns) != 0 {
+		t.Fatalf("expected TRANSIT DENIED, got ok=%v msg=%q", okDeny, msgDeny)
+	}
+
+	w.SetTruce("veldria", "orestia", 3)
+	chronLen := len(w.Chronicle)
+	okTruce, msgTruce := LaunchPlayerCampaign(w, "kratos", "raid", 3000, 0, false, "orestia", true)
+	if okTruce || !strings.Contains(msgTruce, "Peace Truce") || len(w.Chronicle) != chronLen {
+		t.Fatalf("expected truce block without mutating chronicle, got ok=%v msg=%q", okTruce, msgTruce)
+	}
+	clear(w.Truces)
+
+	okForce, msgForce := LaunchPlayerCampaign(w, "kratos", "raid", 3000, 0, false, "orestia", true)
+	if !okForce || !strings.Contains(msgForce, "PASSAGE FORCED") || !w.AtWar("veldria", "orestia") || w.Campaigns[0].DefenderID != "orestia" {
+		t.Fatalf("expected forced passage war vs orestia, got ok=%v msg=%q", okForce, msgForce)
+	}
+
+	w2 := mustNewWorld(t, "veldria", "", 42, 50)
+	w2.Nations["veldria"].StandingTroops = 4000
+	w2.SetRelation("orestia", "veldria", 45)
+	okAllow, msgAllow := LaunchPlayerCampaign(w2, "kratos", "raid", 3000, 0, false, "orestia", false)
+	if !okAllow || !strings.Contains(msgAllow, "Granted military passage through Orestia") || w2.Campaigns[0].DefenderID != "kratos" {
+		t.Fatalf("expected granted passage to kratos, got ok=%v msg=%q", okAllow, msgAllow)
+	}
+}
+
+func TestAITransitThroughPlayerGrantDetourBlockAndForce(t *testing.T) {
+	setupWorld := func() *WorldState {
+		w := mustNewWorld(t, "orestia", "", 55, 50)
+		w.Wars = append(w.Wars, MakePair("kratos", "ardasha"))
+		w.SetRelation("solyma", "kratos", -40)
+		w.SetRelation("orestia", "kratos", -15)
+		w.Nations["kratos"].StandingTroops = 8000
+		w.Nations["kratos"].Fleet = 0
+		w.Nations["orestia"].StandingTroops = 3000
+		return w
+	}
+
+	// 1. Grant
+	w1 := setupWorld()
+	prompted := false
+	eff, route, notes := ResolveAITransit(w1, "kratos", "ardasha", 5000, 0, NewRNG(1), func(a, tg string, tr int, detour bool) bool {
+		prompted = a == "kratos" && tg == "ardasha" && tr == 5000 && !detour
+		return true
+	})
+	if !prompted || eff != "ardasha" || route == nil || !strings.Contains(strings.Join(notes, " "), "PASSAGE GRANTED") {
+		t.Fatalf("grant failed: prompted=%v eff=%q notes=%v", prompted, eff, notes)
+	}
+	if w1.Relations["orestia"]["kratos"] != -7 || w1.Relations["orestia"]["ardasha"] != -34 {
+		t.Fatalf("unexpected relations after grant: kratos=%d ardasha=%d", w1.Relations["orestia"]["kratos"], w1.Relations["orestia"]["ardasha"])
+	}
+
+	// 2. Deny with detour via Solyma
+	w2 := setupWorld()
+	w2.SetRelation("solyma", "kratos", 10)
+	w2.SetRelation("solyma", "ardasha", -50)
+	w2.SetRelation("orestia", "kratos", 8)
+	eff2, route2, notes2 := ResolveAITransit(w2, "kratos", "ardasha", 5000, 0, NewRNG(1), func(string, string, int, bool) bool { return false })
+	if eff2 != "ardasha" || route2 == nil || !slices.Equal(route2.TransitIDs, []string{"solyma"}) || !strings.Contains(strings.Join(notes2, " "), "marched around through Solyma") {
+		t.Fatalf("detour failed: eff=%q route=%+v notes=%v", eff2, route2, notes2)
+	}
+
+	// 3. Deny, no detour, peaceful Veldria backs down
+	w3 := mustNewWorld(t, "orestia", "", 55, 50)
+	w3.Wars = append(w3.Wars, MakePair("veldria", "kratos"))
+	w3.Nations["veldria"].Fleet = 0
+	w3.Nations["orestia"].StandingTroops = 7000
+	eff3, route3, notes3 := ResolveAITransit(w3, "veldria", "kratos", 3000, 0, NewRNG(1), func(string, string, int, bool) bool { return false })
+	if eff3 != "" || route3 != nil || !strings.Contains(strings.Join(notes3, " "), "PASSAGE BLOCKED") || w3.AtWar("veldria", "orestia") {
+		t.Fatalf("block failed: eff=%q notes=%v", eff3, notes3)
+	}
+
+	// 4. Deny, no detour, hostile strong warlike Kratos forces passage
+	forcedHappened := false
+	for seed := range 20 {
+		w4 := setupWorld()
+		w4.SetRelation("orestia", "kratos", -40)
+		eff4, _, notes4 := ResolveAITransit(w4, "kratos", "ardasha", 6000, 0, NewRNG(int64(seed)), func(string, string, int, bool) bool { return false })
+		if eff4 == "orestia" {
+			forcedHappened = true
+			if !w4.AtWar("kratos", "orestia") || !strings.Contains(strings.Join(notes4, " "), "PASSAGE FORCED!") {
+				t.Fatalf("expected war & PASSAGE FORCED!, notes=%v", notes4)
+			}
+			break
+		}
+	}
+	if !forcedHappened {
+		t.Fatalf("hostile strong Kratos with no detour should sometimes force passage")
+	}
+}
+
+func TestBattleCapturesScaleWithTrainingMoraleAndOutnumberedSurrender(t *testing.T) {
+	avgCaptured := func(defTrain, defStab float64, atkTroops, defTroops int) float64 {
+		const trials = 100
+		total := 0
+		for s := range trials {
+			w := mustNewWorld(t, "orestia", "roman", int64(800+s), 50)
+			w.Nations["orestia"].ArmyTraining = 90.0
+			w.Nations["orestia"].Stability = 85.0
+			w.Nations["ardasha"].ArmyTraining = defTrain
+			w.Nations["ardasha"].Stability = defStab
+			ev := BattleEvent{CampaignID: "C1", AttackerID: "orestia", DefenderID: "ardasha", Terrain: "plain", AttackerTroops: atkTroops, DefenderTroops: defTroops, Complicated: true}
+			res := ResolveBattle(w, ev, NewRNG(int64(900+s)), false, nil, nil)
+			total += res.DefenderCaptured
+		}
+		return float64(total) / trials
+	}
+
+	capWeak := avgCaptured(42.0, 20.0, 6500, 4000)
+	capStrong := avgCaptured(88.0, 85.0, 6500, 4000)
+	if !(capWeak > capStrong*1.30) {
+		t.Fatalf("expected weak host captures (%.1f) > 1.30x strong (%.1f)", capWeak, capStrong)
+	}
+
+	w := mustNewWorld(t, "orestia", "roman", 42, 50)
+	w.Nations["orestia"].StandingTroops = 7000
+	w.Nations["orestia"].ArmyTraining = 88.0
+	w.Nations["ardasha"].StandingTroops = 2500
+	w.Nations["ardasha"].ArmyTraining = 45.0
+	w.Nations["ardasha"].Stability = 15.0
+	w.Wars = append(w.Wars, MakePair("orestia", "ardasha"))
+	camp := &Campaign{ID: "C1", AttackerID: "orestia", DefenderID: "ardasha", Objective: "raid", TroopsCommitted: 7000, DistanceYears: 1, Terrain: "plain", GeneralName: "Marcus Valerios", RulerPresent: true}
+	w.Nations["orestia"].RulerLocation = "C1"
+	w.Campaigns = append(w.Campaigns, camp)
+	ev := BuildBattleEvents(w)[0].Event
+	res := ResolveBattle(w, ev, NewRNG(77), false, func(BattleSideState, BattleSideState, string, int, []BattleRoundReport) string { return "shield_wall" }, nil)
+	if res.DefenderCaptured <= 200 {
+		t.Fatalf("expected >200 captured, got %d", res.DefenderCaptured)
+	}
+	ApplyBattleAndCampaignOutcome(w, camp, res, NewRNG(77))
+	if w.GetMilitaryPrisoners("orestia", "ardasha") != res.DefenderCaptured {
+		t.Fatalf("military prisoners mismatch")
+	}
+	if !(w.GetCivilianCaptives("orestia", "ardasha") > 0.0) {
+		t.Fatalf("raid should record civilian captives")
+	}
+}
+
+func TestPrisonerExchangeModesPeaceReturnAndSiegeLiberation(t *testing.T) {
+	w := mustNewWorld(t, "orestia", "", 42, 50)
+	w.Wars = append(w.Wars, MakePair("orestia", "ardasha"))
+	w.AddMilitaryPrisoners("orestia", "ardasha", 300)
+	w.AddMilitaryPrisoners("ardasha", "orestia", 900)
+	w.AddCivilianCaptives("orestia", "ardasha", 4.0)
+	w.AddCivilianCaptives("ardasha", "orestia", 2.0)
+
+	oBefore := w.Nations["orestia"].StandingTroops
+	aBefore := w.Nations["ardasha"].StandingTroops
+	okEM, msgEM := PrisonerExchangeAction(w, "ardasha", "equal_military", NewRNG(1))
+	if !okEM {
+		t.Fatalf("equal_military failed: %s", msgEM)
+	}
+	if w.Nations["orestia"].StandingTroops != oBefore+300 || w.Nations["ardasha"].StandingTroops != aBefore+300 {
+		t.Fatalf("troop counts mismatch after equal_military")
+	}
+	if w.GetMilitaryPrisoners("orestia", "ardasha") != 0 || w.GetMilitaryPrisoners("ardasha", "orestia") != 600 {
+		t.Fatalf("remaining military prisoners mismatch")
+	}
+
+	w.TurnActionsUsed = nil
+	oSmall := w.Nations["orestia"].Smallholders
+	aSmall := w.Nations["ardasha"].Smallholders
+	okEC, msgEC := PrisonerExchangeAction(w, "ardasha", "equal_civilian", NewRNG(1))
+	if !okEC {
+		t.Fatalf("equal_civilian failed: %s", msgEC)
+	}
+	if RoundTo(w.Nations["orestia"].Smallholders-oSmall, 2) != 2.0 || RoundTo(w.Nations["ardasha"].Smallholders-aSmall, 2) != 2.0 {
+		t.Fatalf("smallholder return mismatch after equal_civilian")
+	}
+	if RoundTo(w.GetCivilianCaptives("orestia", "ardasha"), 2) != 2.0 || w.GetCivilianCaptives("ardasha", "orestia") != 0.0 {
+		t.Fatalf("remaining civilian captives mismatch")
+	}
+
+	// Lopsided all_military refused without locking out follow-up all_both
+	w.TurnActionsUsed = nil
+	okAM, msgAM := PrisonerExchangeAction(w, "ardasha", "all_military", NewRNG(1))
+	if okAM || !strings.Contains(strings.ToLower(msgAM), "declined") {
+		t.Fatalf("expected declined all_military, got ok=%v msg=%q", okAM, msgAM)
+	}
+	okAB, msgAB := PrisonerExchangeAction(w, "ardasha", "all_both", NewRNG(1))
+	if !okAB {
+		t.Fatalf("all_both failed: %s", msgAB)
+	}
+	if w.GetMilitaryPrisoners("ardasha", "orestia") != 0 || w.GetCivilianCaptives("orestia", "ardasha") != 0.0 {
+		t.Fatalf("expected all prisoners cleared after all_both")
+	}
+
+	// Peace returns all prisoners + JSON v2 roundtrip check
+	w2 := mustNewWorld(t, "orestia", "", 42, 50)
+	w2.Wars = append(w2.Wars, MakePair("orestia", "veldria"))
+	w2.SetRelation("orestia", "veldria", 10)
+	w2.Nations["orestia"].StandingTroops = 9000
+	w2.Nations["veldria"].StandingTroops = 2000
+	w2.AddMilitaryPrisoners("orestia", "veldria", 450)
+	w2.AddMilitaryPrisoners("veldria", "orestia", 250)
+	w2.AddCivilianCaptives("orestia", "veldria", 1.5)
+	w2.AddCivilianCaptives("veldria", "orestia", 3.0)
+
+	savePath := filepath.Join(t.TempDir(), "prisoners_test.json")
+	if _, err := SaveWorld(w2, savePath); err != nil {
+		t.Fatalf("SaveWorld failed: %v", err)
+	}
+	loaded, err := LoadWorld(savePath)
+	if err != nil {
+		t.Fatalf("LoadWorld failed: %v", err)
+	}
+	w2 = loaded
+	if w2.GetMilitaryPrisoners("veldria", "orestia") != 250 || w2.GetCivilianCaptives("veldria", "orestia") != 3.0 {
+		t.Fatalf("prisoners not preserved across SaveWorld/LoadWorld")
+	}
+
+	oTr, vTr := w2.Nations["orestia"].StandingTroops, w2.Nations["veldria"].StandingTroops
+	oSm, vSm := w2.Nations["orestia"].Smallholders, w2.Nations["veldria"].Smallholders
+	okP, msgP := DiplomacyAction(w2, "veldria", "peace", NewRNG(1))
+	if !okP || !strings.Contains(msgP, "All prisoners returned") {
+		t.Fatalf("peace failed: ok=%v msg=%q", okP, msgP)
+	}
+	if w2.Nations["orestia"].StandingTroops != oTr+250 || w2.Nations["veldria"].StandingTroops != vTr+450 {
+		t.Fatalf("military prisoner return on peace mismatch")
+	}
+	if RoundTo(w2.Nations["orestia"].Smallholders-oSm, 2) != 3.0 || RoundTo(w2.Nations["veldria"].Smallholders-vSm, 2) != 1.5 {
+		t.Fatalf("civilian prisoner return on peace mismatch")
+	}
+
+	// Siege & tribute liberates winner's captives while keeping winner's own prisoners
+	w3 := mustNewWorld(t, "orestia", "", 42, 50)
+	w3.Wars = append(w3.Wars, MakePair("orestia", "ardasha"))
+	w3.AddMilitaryPrisoners("ardasha", "orestia", 500)
+	w3.AddCivilianCaptives("ardasha", "orestia", 3.5)
+	w3.AddMilitaryPrisoners("orestia", "ardasha", 200)
+	oTr3 := w3.Nations["orestia"].StandingTroops
+	oSm3 := w3.Nations["orestia"].Smallholders
+	aSl3 := w3.Nations["ardasha"].Slaves
+	camp := &Campaign{ID: "C9", AttackerID: "orestia", DefenderID: "ardasha", Objective: "besiege_capital", TroopsCommitted: 6000, DistanceYears: 1, Terrain: "siege", GeneralName: "Marcus Valerios", Progress: 50.0}
+	w3.Campaigns = append(w3.Campaigns, camp)
+	fakeRes := BattleResult{AttackerID: "orestia", DefenderID: "ardasha", Terrain: "siege", WinnerSide: "attacker", RoundsFought: 1}
+	notes := ApplyBattleAndCampaignOutcome(w3, camp, fakeRes, NewRNG(1))
+	if !strings.Contains(strings.Join(notes, "\n"), "CAPTIVES LIBERATED!") {
+		t.Fatalf("expected CAPTIVES LIBERATED!, got %v", notes)
+	}
+	if w3.Nations["orestia"].StandingTroops != oTr3+500 ||
+		RoundTo(w3.Nations["orestia"].Smallholders-oSm3, 2) != 3.5 ||
+		RoundTo(aSl3-w3.Nations["ardasha"].Slaves, 2) != 3.5 ||
+		w3.GetMilitaryPrisoners("ardasha", "orestia") != 0 ||
+		w3.GetCivilianCaptives("ardasha", "orestia") != 0.0 ||
+		w3.GetMilitaryPrisoners("orestia", "ardasha") != 200 {
+		t.Fatalf("siege liberation state mismatch")
+	}
+}

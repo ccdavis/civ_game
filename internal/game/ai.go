@@ -1,0 +1,672 @@
+package game
+
+import (
+	"cmp"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+)
+
+// TransitPromptFn asks the player whether to allow an AI nation military passage across their realm.
+type TransitPromptFn func(attackerID, targetID string, troops int, canGoAround bool) bool
+
+// RunAIDomesticPolicy chooses yearly domestic policy for an AI civilization.
+func RunAIDomesticPolicy(nation *Nation, world *WorldState, rng *RNG) []string {
+	var notes []string
+	p := &nation.Policy
+	g := &nation.Greer
+	doc := Doctrines[nation.DoctrineID]
+
+	// 1. Capital stance
+	if g.CollapseStage >= 3 {
+		if nation.Industriousness >= 7 || rng.Float64() < 0.65 {
+			p.CapitalStance = "retrench"
+		} else {
+			p.CapitalStance = "maintain"
+		}
+	} else if g.LastSurplus < 2.0 {
+		if g.CollapseStage >= 2 {
+			p.CapitalStance = "retrench"
+		} else {
+			p.CapitalStance = "maintain"
+		}
+	} else if g.LastSurplus > 10.0 && g.SoilFertility > 65.0 && g.Forests > 55.0 {
+		p.CapitalStance = "expand"
+	} else {
+		p.CapitalStance = "maintain"
+	}
+
+	// 2. Land & Soil stewardship
+	if g.SoilFertility < 55.0 && nation.GrainStores > 60.0 {
+		p.LandPolicy = "fallow_restoration"
+	} else if (nation.ID == "kratos" || nation.ID == "qart_melqart") && nation.GrainStores < 70.0 {
+		p.LandPolicy = "favor_estates"
+	} else if (nation.ID == "veldria" || nation.ID == "orestia") && nation.EstateShare > 0.42 {
+		p.LandPolicy = "favor_smallholders"
+	} else {
+		p.LandPolicy = "balanced"
+	}
+
+	// 3. Taxation & Coinage
+	if nation.Treasury < 50.0 {
+		p.TaxLevel = "heavy"
+		if nation.Treasury < 20.0 && doc.MercenaryReliance >= 0.4 {
+			p.CoinPolicy = "mild_debase"
+		}
+	} else if nation.Stability < 48.0 {
+		p.TaxLevel = "low"
+		p.CoinPolicy = "sound_coin"
+	} else {
+		p.TaxLevel = "moderate"
+		p.CoinPolicy = "sound_coin"
+	}
+
+	// 4. Slavery & Tech patronage
+	if nation.SlaveUnrest > 48.0 {
+		p.SlaveryPolicy = "restrict_manumit"
+	} else if nation.Warlikeness >= 8 && nation.SlaveUnrest < 30.0 {
+		p.SlaveryPolicy = "expand_slavery"
+	} else {
+		p.SlaveryPolicy = "status_quo"
+	}
+
+	if nation.Treasury > 180.0 && nation.Industriousness >= 7 {
+		if nation.SlaveRatio() < 0.32 {
+			p.TechPatronage = "generous"
+		} else {
+			p.TechPatronage = "modest"
+		}
+	} else if nation.Treasury < 60.0 {
+		p.TechPatronage = "none"
+	} else {
+		p.TechPatronage = "modest"
+	}
+
+	// 5. Army recruitment & fleet building
+	maxPool := nation.MaxLevyPool(doc)
+	desiredTroops := int(math.Min(float64(maxPool)*0.65, float64(3500+nation.Warlikeness*800+len(world.EnemiesOf(nation.ID))*2500)))
+	if nation.StandingTroops < desiredTroops && nation.Treasury > 110.0 && nation.GrainStores > 50.0 {
+		recruit := min(1500, desiredTroops-nation.StandingTroops)
+		cost := (float64(recruit) / 1000.0) * 32.0
+		if nation.Treasury > cost+50.0 {
+			nation.Treasury -= cost
+			nation.StandingTroops += recruit
+		}
+	}
+
+	if nation.IsCoastal && doc.Naval >= 1.2 && nation.Fleet < 55 && nation.Treasury > 140.0 && g.Forests > 40.0 {
+		ships := min(8, int((nation.Treasury-100.0)/16.0))
+		if ships > 0 {
+			nation.Treasury -= float64(ships) * 16.0
+			nation.Fleet += ships
+			g.Forests = math.Max(12.0, g.Forests-float64(ships)*0.4)
+		}
+	}
+
+	// Occasional AI military reform if rich and lagging
+	if nation.ReformTargetID == nil && world.Year >= 12 && nation.Treasury > 360.0 && rng.Float64() < 0.04 {
+		if nation.DoctrineID == "frontier" {
+			nation.ReformTargetID = new("roman")
+			nation.ReformYearsLeft = Doctrines["roman"].ReformYears
+			notes = append(notes, fmt.Sprintf("%s began sweeping military reforms toward Manipular Citizen-Levy cohorts.", nation.ShortName))
+		}
+	}
+
+	return notes
+}
+
+func declareAIWar(world *WorldState, attackerID, targetID string) []string {
+	world.RemoveTradePact(attackerID, targetID)
+	world.RemoveAlliance(attackerID, targetID)
+	for _, tid := range []string{attackerID, targetID} {
+		if info, ok := world.Tributes[tid]; ok && (info.Overlord == attackerID || info.Overlord == targetID) {
+			delete(world.Tributes, tid)
+		}
+	}
+	if !world.AtWar(attackerID, targetID) {
+		world.Wars = append(world.Wars, MakePair(attackerID, targetID))
+	}
+	world.SetRelation(attackerID, targetID, min(-40, world.Relations[attackerID][targetID]-60))
+	return CallDefensiveAllies(world, attackerID, targetID)
+}
+
+// ResolveAITransit negotiates transit permission for a non-adjacent AI campaign.
+// Returns (effectiveTargetID, chosenRoute, notes).
+func ResolveAITransit(
+	world *WorldState,
+	nid, enemyID string,
+	commit, availShips int,
+	rng *RNG,
+	transitPrompt TransitPromptFn,
+) (string, *RouteInfo, []string) {
+	nation := world.Nations[nid]
+	enemy := world.Nations[enemyID]
+	routes := FindTransitRoutes(nid, enemyID, availShips >= 8)
+	if len(routes) == 0 {
+		return "", nil, nil
+	}
+
+	playerID := world.PlayerID
+	player := world.Nations[playerID]
+
+	var aiOnlyRoutes, playerRoutes []RouteInfo
+	for _, r := range routes {
+		if slices.Contains(r.TransitIDs, playerID) {
+			playerRoutes = append(playerRoutes, r)
+		} else {
+			aiOnlyRoutes = append(aiOnlyRoutes, r)
+		}
+	}
+
+	routeWillingAI := func(r RouteInfo) bool {
+		for _, m := range r.TransitIDs {
+			if ok, _ := EvaluateTransitPermission(world, nid, enemyID, m); !ok {
+				return false
+			}
+		}
+		return true
+	}
+
+	routeMinRel := func(r RouteInfo) int {
+		minRel := 100
+		hasAlive := false
+		for _, m := range r.TransitIDs {
+			if world.Nations[m].Alive {
+				hasAlive = true
+				if rel := world.Relations[nid][m]; rel < minRel {
+					minRel = rel
+				}
+			}
+		}
+		if !hasAlive {
+			return 100
+		}
+		return minRel
+	}
+
+	var willingAI []RouteInfo
+	for _, r := range aiOnlyRoutes {
+		if routeWillingAI(r) {
+			willingAI = append(willingAI, r)
+		}
+	}
+	slices.SortFunc(willingAI, func(a, b RouteInfo) int {
+		if a.NeedsSea != b.NeedsSea {
+			if !a.NeedsSea {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(routeMinRel(b), routeMinRel(a))
+	})
+
+	var bestWillingAI *RouteInfo
+	if len(willingAI) > 0 {
+		bestWillingAI = &willingAI[0]
+	}
+
+	if bestWillingAI != nil {
+		allPlayerSea := true
+		for _, r := range playerRoutes {
+			if !r.NeedsSea {
+				allPlayerSea = false
+				break
+			}
+		}
+		preferAIRoute := len(playerRoutes) == 0 ||
+			!player.Alive ||
+			world.AtWar(nid, playerID) ||
+			(!bestWillingAI.NeedsSea && allPlayerSea)
+		if !preferAIRoute {
+			aiMid := bestWillingAI.TransitIDs[0]
+			if world.IsAllied(nid, aiMid) || world.Relations[nid][aiMid] >= world.Relations[nid][playerID]+10 {
+				preferAIRoute = true
+			}
+		}
+		if preferAIRoute {
+			var livingMids []string
+			for _, m := range bestWillingAI.TransitIDs {
+				if world.Nations[m].Alive {
+					livingMids = append(livingMids, world.Nations[m].ShortName)
+				}
+			}
+			viaStr := ""
+			if len(livingMids) > 0 {
+				viaStr = " through " + strings.Join(livingMids, ", ")
+			}
+			return enemyID, bestWillingAI, []string{
+				fmt.Sprintf("%s secured passage%s to march %s troops against %s.", nation.ShortName, viaStr, FormatComma(commit), enemy.ShortName),
+			}
+		}
+	}
+
+	if len(playerRoutes) > 0 && player.Alive && !world.AtWar(nid, playerID) {
+		pRoute := playerRoutes[0]
+		otherOK := true
+		for _, m := range pRoute.TransitIDs {
+			if m == playerID {
+				continue
+			}
+			if ok, _ := EvaluateTransitPermission(world, nid, enemyID, m); !ok {
+				otherOK = false
+				break
+			}
+		}
+		if otherOK {
+			canGoAround := bestWillingAI != nil
+			var granted bool
+			if transitPrompt != nil {
+				granted = transitPrompt(nid, enemyID, commit, canGoAround)
+			} else {
+				granted, _ = EvaluateTransitPermission(world, nid, enemyID, playerID)
+			}
+
+			if granted {
+				world.AdjustRelation(playerID, nid, 8)
+				world.AdjustRelation(playerID, enemyID, -12)
+				return enemyID, &pRoute, []string{
+					fmt.Sprintf("PASSAGE GRANTED: %s marched %s troops through %s toward %s (relations: %s +8, %s -12).",
+						nation.ShortName, FormatComma(commit), player.ShortName, enemy.ShortName, nation.ShortName, enemy.ShortName),
+				}
+			}
+
+			// Player denied passage
+			world.AdjustRelation(playerID, nid, -10)
+			world.AdjustRelation(playerID, enemyID, 6)
+
+			if bestWillingAI != nil {
+				var altNames []string
+				for _, m := range bestWillingAI.TransitIDs {
+					if world.Nations[m].Alive {
+						altNames = append(altNames, world.Nations[m].ShortName)
+					}
+				}
+				return enemyID, bestWillingAI, []string{
+					fmt.Sprintf("PASSAGE DENIED: Barred from %s, %s marched around through %s to reach %s (relations: %s -10, %s +6).",
+						player.ShortName, nation.ShortName, strings.Join(altNames, ", "), enemy.ShortName, nation.ShortName, enemy.ShortName),
+				}
+			}
+
+			playerDeployed := 0
+			for _, c := range world.Campaigns {
+				if c.AttackerID == playerID {
+					playerDeployed += c.TroopsCommitted
+				}
+			}
+			playerHome := max(0, player.StandingTroops-playerDeployed)
+			directToPlayer := IsDirectNeighbor(nid, playerID)
+			var directRoute *RouteInfo
+			if directToPlayer {
+				r := GetRouteInfo(nid, playerID)
+				directRoute = &r
+			}
+			canReachPlayer := directRoute != nil && (directRoute.Route != "sea" || availShips >= 8)
+			canForce := canReachPlayer &&
+				world.TruceYears(nid, playerID) == 0 &&
+				!world.IsAllied(nid, playerID) &&
+				nation.Warlikeness >= 7 &&
+				world.Relations[nid][playerID] <= -5 &&
+				len(world.EnemiesOf(nid)) <= 2 &&
+				commit >= max(2000, int(float64(playerHome)*0.90))
+			forceProb := 0.30
+			if world.Relations[nid][playerID] <= -25 {
+				forceProb = 0.55
+			}
+			if canForce && rng.Float64() < forceProb {
+				allyNotes := declareAIWar(world, nid, playerID)
+				notes := append([]string{
+					fmt.Sprintf("PASSAGE FORCED! Defying %s's refusal, %s violated your borders with %s troops under %s—sparking war!",
+						player.ShortName, nation.Name, FormatComma(commit), nation.General.Name),
+				}, allyNotes...)
+				return playerID, directRoute, notes
+			}
+
+			return "", nil, []string{
+				fmt.Sprintf("PASSAGE BLOCKED: Respecting %s's refusal, %s called off its march against %s (relations: %s -10, %s +6).",
+					player.ShortName, nation.ShortName, enemy.ShortName, nation.ShortName, enemy.ShortName),
+			}
+		}
+	}
+
+	if len(aiOnlyRoutes) > 0 && nation.Warlikeness >= 8 && len(world.EnemiesOf(nid)) <= 1 {
+		for _, r := range aiOnlyRoutes {
+			blockerID := r.TransitIDs[0]
+			blocker := world.Nations[blockerID]
+			if blocker.Alive &&
+				IsDirectNeighbor(nid, blockerID) &&
+				!world.IsAllied(nid, blockerID) &&
+				world.TruceYears(nid, blockerID) == 0 &&
+				world.Relations[nid][blockerID] <= -15 &&
+				commit >= max(2500, int(float64(blocker.StandingTroops)*1.25)) {
+				bRoute := GetRouteInfo(nid, blockerID)
+				if (bRoute.Route != "sea" || availShips >= 8) && rng.Float64() < 0.20 {
+					allyNotes := declareAIWar(world, nid, blockerID)
+					notes := append([]string{
+						fmt.Sprintf("PASSAGE FORCED: Denied transit by %s, %s marched across their border with %s troops, sparking war!",
+							blocker.ShortName, nation.ShortName, FormatComma(commit)),
+					}, allyNotes...)
+					return blockerID, &bRoute, notes
+				}
+			}
+		}
+	}
+
+	return "", nil, nil
+}
+
+// RunAIDiplomacyAndCampaigns handles AI trade pacts, alliances, war declarations, campaigns, and peace treaties.
+func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt TransitPromptFn) []string {
+	var chronicleNotes []string
+	newlyDeclared := make(map[NationPair]bool)
+
+	for nid, nation := range world.AliveNations() {
+		if nid == world.PlayerID {
+			continue
+		}
+		var neighbors []string
+		for _, nb := range OrderedNeighbors(nid) {
+			if n, ok := world.Nations[nb]; ok && n.Alive {
+				neighbors = append(neighbors, nb)
+			}
+		}
+		if len(neighbors) == 0 {
+			continue
+		}
+
+		// 1. Trade pacts with friendly neighbors
+		if len(world.TradePartnersOf(nid)) < 3 && rng.Float64() < 0.18 {
+			var candidates []string
+			for _, nb := range neighbors {
+				if !world.AtWar(nid, nb) && !world.HasTradePact(nid, nb) && world.Relations[nid][nb] >= 12 && nb != world.PlayerID {
+					candidates = append(candidates, nb)
+				}
+			}
+			if len(candidates) > 0 {
+				partner := rng.Pick(candidates)
+				world.TradePacts = append(world.TradePacts, MakePair(nid, partner))
+				world.AdjustRelation(nid, partner, 8)
+				chronicleNotes = append(chronicleNotes, fmt.Sprintf("%s and %s signed a maritime/overland trade pact.", nation.ShortName, world.Nations[partner].ShortName))
+			}
+		}
+
+		// 1b. Defensive alliances with very friendly neighbors
+		if len(world.AlliesOf(nid)) < 2 && rng.Float64() < 0.14 {
+			var allyCandidates []string
+			for _, nb := range neighbors {
+				if nb != world.PlayerID && !world.AtWar(nid, nb) && !world.IsAllied(nid, nb) &&
+					world.Relations[nid][nb] >= 22 && world.AllianceStrain(nid, nb) == 0 && len(world.AlliesOf(nb)) < 2 {
+					allyCandidates = append(allyCandidates, nb)
+				}
+			}
+			if len(allyCandidates) > 0 {
+				partner := rng.Pick(allyCandidates)
+				world.Alliances = append(world.Alliances, MakePair(nid, partner))
+				world.AdjustRelation(nid, partner, 10)
+				chronicleNotes = append(chronicleNotes, fmt.Sprintf("ALLIANCE FORGED: %s and %s swore a Defensive Alliance!", nation.ShortName, world.Nations[partner].ShortName))
+			}
+		}
+
+		// 2. Consider declaring war
+		if len(world.EnemiesOf(nid)) == 0 && nation.Stability > 46.0 && nation.StandingTroops >= 4000 && nation.GrainStores > 35.0 {
+			warDrive := (float64(nation.Warlikeness) / 10.0) * 0.18
+			if (nation.Greer.CollapseStage == 1 || nation.Greer.CollapseStage == 2) && nation.Warlikeness >= 6 {
+				warDrive += 0.06
+			}
+			if rng.Float64() < warDrive {
+				type scoredTarget struct {
+					score float64
+					id    string
+				}
+				var targets []scoredTarget
+				for _, nb := range neighbors {
+					if world.IsAllied(nid, nb) || world.TruceYears(nid, nb) > 0 {
+						continue
+					}
+					rel := world.Relations[nid][nb]
+					targetN := world.Nations[nb]
+					allyTroops := 0
+					for _, a := range world.AlliesOf(nb) {
+						if a != nid && !world.IsAllied(a, nid) && world.AllianceStrain(nb, a) == 0 {
+							allyTroops += world.Nations[a].StandingTroops
+						}
+					}
+					score := float64(-rel) + float64(nation.StandingTroops-targetN.StandingTroops)/300.0 - float64(allyTroops)/450.0
+					if targetN.Greer.CollapseStage >= 2 {
+						score += 18.0
+					}
+					if score > 6.0 {
+						targets = append(targets, scoredTarget{score: score, id: nb})
+					}
+				}
+				if len(targets) > 0 {
+					slices.SortFunc(targets, func(a, b scoredTarget) int {
+						return cmp.Compare(b.score, a.score)
+					})
+					targetID := targets[0].id
+					world.RemoveTradePact(nid, targetID)
+					for _, tid := range []string{nid, targetID} {
+						if info, ok := world.Tributes[tid]; ok && (info.Overlord == nid || info.Overlord == targetID) {
+							delete(world.Tributes, tid)
+						}
+					}
+					pair := MakePair(nid, targetID)
+					world.Wars = append(world.Wars, pair)
+					world.SetRelation(nid, targetID, min(-40, world.Relations[nid][targetID]-60))
+					newlyDeclared[pair] = true
+
+					alreadyTroops := 0
+					alreadyShips := 0
+					for _, c := range world.Campaigns {
+						if c.AttackerID == nid {
+							alreadyTroops += c.TroopsCommitted
+							alreadyShips += c.FleetCommitted
+						}
+					}
+					availTroops := max(0, nation.StandingTroops-alreadyTroops)
+					availShips := max(0, nation.Fleet-alreadyShips)
+					route := GetRouteInfo(nid, targetID)
+					canStrikeNow := availTroops >= 2500 && nation.GrainStores > 30.0 && !(route.Route == "sea" && availShips < 8)
+					surpriseChance := 0.0
+					if nation.Warlikeness >= 7 {
+						surpriseChance = 0.25
+					} else if nation.Warlikeness >= 5 {
+						surpriseChance = 0.12
+					}
+					if canStrikeNow && rng.Float64() < surpriseChance {
+						commit := int(float64(availTroops) * rng.Uniform(0.55, 0.78))
+						fleetCommit := 0
+						if route.Route == "sea" {
+							fleetCommit = max(8, int(float64(availShips)*0.6))
+						} else if route.Route == "land/coast" {
+							fleetCommit = int(float64(availShips) * 0.6)
+						}
+						fleetCommit = min(fleetCommit, availShips)
+						objective := rng.Pick([]string{"raid", "conquer_border"})
+						if route.Route == "sea" && rng.Float64() < 0.5 {
+							objective = "naval_raid"
+						}
+						terrain := route.Terrain
+						if objective == "naval_raid" && world.Nations[targetID].IsCoastal {
+							terrain = "coastal"
+						}
+						camp := &Campaign{
+							ID:              fmt.Sprintf("C%d", world.NextCampaignNum),
+							AttackerID:      nid,
+							DefenderID:      targetID,
+							Objective:       objective,
+							TroopsCommitted: commit,
+							FleetCommitted:  fleetCommit,
+							DistanceYears:   route.Distance,
+							Terrain:         terrain,
+							GeneralName:     nation.General.Name,
+							SupplyLevel:     100.0,
+							SurpriseAttack:  true,
+						}
+						world.NextCampaignNum++
+						world.Campaigns = append(world.Campaigns, camp)
+						chronicleNotes = append(chronicleNotes, fmt.Sprintf(
+							"SURPRISE ATTACK! %s broke the peace without warning and struck %s with %s troops under %s (%s)!",
+							nation.Name, world.Nations[targetID].Name, FormatComma(commit), nation.General.Name, FormatObjective(objective),
+						))
+					} else {
+						chronicleNotes = append(chronicleNotes, fmt.Sprintf(
+							"WAR DECLARED! %s declared war on %s and is mustering forces!",
+							nation.Name, world.Nations[targetID].Name,
+						))
+					}
+
+					allyNotes := CallDefensiveAllies(world, nid, targetID)
+					chronicleNotes = append(chronicleNotes, allyNotes...)
+					for _, allyID := range world.AlliesOf(targetID) {
+						newlyDeclared[MakePair(nid, allyID)] = true
+					}
+				}
+			}
+		}
+
+		// 3. Launch campaigns against existing enemies if none active
+		for _, enemyID := range world.EnemiesOf(nid) {
+			if newlyDeclared[MakePair(nid, enemyID)] {
+				continue
+			}
+			alreadyMarching := false
+			alreadyTroops := 0
+			alreadyShips := 0
+			for _, c := range world.Campaigns {
+				if c.AttackerID == nid {
+					alreadyTroops += c.TroopsCommitted
+					alreadyShips += c.FleetCommitted
+					if c.DefenderID == enemyID {
+						alreadyMarching = true
+					}
+				}
+			}
+			availTroops := max(0, nation.StandingTroops-alreadyTroops)
+			if !alreadyMarching && availTroops >= 2500 && nation.GrainStores > 30.0 {
+				if rng.Float64() >= 0.65 {
+					continue
+				}
+				availShips := max(0, nation.Fleet-alreadyShips)
+				commit := int(float64(availTroops) * rng.Uniform(0.55, 0.78))
+
+				effTargetID := enemyID
+				var route RouteInfo
+				var transitNotes []string
+				if IsDirectNeighbor(nid, enemyID) {
+					route = GetRouteInfo(nid, enemyID)
+					if route.Route == "sea" && availShips < 8 {
+						continue
+					}
+				} else {
+					var chosenRoute *RouteInfo
+					effTargetID, chosenRoute, transitNotes = ResolveAITransit(world, nid, enemyID, commit, availShips, rng, transitPrompt)
+					chronicleNotes = append(chronicleNotes, transitNotes...)
+					if effTargetID == "" || chosenRoute == nil {
+						continue
+					}
+					route = *chosenRoute
+					if effTargetID != enemyID {
+						dup := false
+						for _, c := range world.Campaigns {
+							if c.AttackerID == nid && c.DefenderID == effTargetID {
+								dup = true
+								break
+							}
+						}
+						if dup {
+							continue
+						}
+					}
+				}
+
+				needsSea := route.NeedsSea || route.Route == "sea"
+				fleetCommit := 0
+				if needsSea {
+					fleetCommit = max(8, int(float64(availShips)*0.6))
+				} else if route.Route == "land/coast" {
+					fleetCommit = int(float64(availShips) * 0.6)
+				}
+				fleetCommit = min(fleetCommit, availShips)
+				objective := rng.Pick([]string{"raid", "conquer_border", "conquer_border", "besiege_capital"})
+				terrain := route.Terrain
+				if objective == "naval_raid" && world.Nations[effTargetID].IsCoastal {
+					terrain = "coastal"
+				}
+				camp := &Campaign{
+					ID:              fmt.Sprintf("C%d", world.NextCampaignNum),
+					AttackerID:      nid,
+					DefenderID:      effTargetID,
+					Objective:       objective,
+					TroopsCommitted: commit,
+					FleetCommitted:  fleetCommit,
+					DistanceYears:   route.Distance,
+					Terrain:         terrain,
+					GeneralName:     nation.General.Name,
+					SupplyLevel:     100.0,
+				}
+				world.NextCampaignNum++
+				world.Campaigns = append(world.Campaigns, camp)
+				if len(transitNotes) == 0 {
+					chronicleNotes = append(chronicleNotes, fmt.Sprintf(
+						"%s dispatched %s troops under %s to %s against %s.",
+						nation.ShortName, FormatComma(commit), nation.General.Name, FormatObjective(objective), world.Nations[effTargetID].ShortName,
+					))
+				}
+			}
+		}
+
+		// 4. Consider suing for peace with AI enemies if exhausted or blocked
+		for _, enemyID := range world.EnemiesOf(nid) {
+			if enemyID == world.PlayerID {
+				continue
+			}
+			if newlyDeclared[MakePair(nid, enemyID)] {
+				continue
+			}
+			enemy := world.Nations[enemyID]
+			exhausted := nation.Stability < 42.0 || nation.GrainStores < 20.0 || nation.StandingTroops < 2500 || nation.Greer.CollapseStage >= 3
+			blockedDistant := false
+			if !IsDirectNeighbor(nid, enemyID) {
+				candRoutes := FindTransitRoutes(nid, enemyID, nation.Fleet >= 8)
+				hasOpen := false
+				for _, r := range candRoutes {
+					okRoute := true
+					for _, m := range r.TransitIDs {
+						if m == world.PlayerID {
+							okRoute = false
+							break
+						}
+						if allowed, _ := EvaluateTransitPermission(world, nid, enemyID, m); !allowed {
+							okRoute = false
+							break
+						}
+					}
+					if okRoute {
+						hasOpen = true
+						break
+					}
+				}
+				blockedDistant = !hasOpen
+			}
+			if (exhausted && rng.Float64() < 0.40) || (blockedDistant && rng.Float64() < 0.35) {
+				world.RemoveWar(nid, enemyID)
+				world.SetTruce(nid, enemyID, 4)
+				world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool {
+					return MakePair(c.AttackerID, c.DefenderID) == MakePair(nid, enemyID)
+				})
+				world.ReturnAllPrisonersBetween(nid, enemyID)
+				reasonTxt := "Exhausted by strife"
+				if blockedDistant && !exhausted {
+					reasonTxt = "Unable to reach each other across neutral borders"
+				}
+				chronicleNotes = append(chronicleNotes, fmt.Sprintf(
+					"PEACE TREATY: %s, %s and %s agreed to lay down arms and return all prisoners (4-yr truce).",
+					reasonTxt, nation.ShortName, enemy.ShortName,
+				))
+			}
+		}
+	}
+
+	return chronicleNotes
+}
