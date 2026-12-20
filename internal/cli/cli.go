@@ -102,7 +102,7 @@ func (c *CLI) pause(msg string) {
 	if msg == "" {
 		msg = "Press Enter to continue..."
 	}
-	if c.isTTYIn {
+	if c.isTTYIn && c.promptFn == nil {
 		c.printf("%s", c.Style.Dim(msg))
 		_, _ = c.in.ReadString('\n')
 	}
