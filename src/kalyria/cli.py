@@ -14,6 +14,8 @@ from kalyria.military import (
     TACTICS,
     BattleRoundReport,
     BattleSideState,
+    advise_battle_tactic,
+    evaluate_transit_permission,
     launch_player_campaign,
     run_deputy_capital_turn,
 )
@@ -21,6 +23,7 @@ from kalyria.models import BattleEvent, Campaign, Nation, WorldState
 from kalyria.simulation import (
     DEPUTY_CANDIDATE_POOL,
     GENERAL_CANDIDATE_POOL,
+    PRISONER_EXCHANGE_MODES,
     YearSummary,
     appoint_new_deputy,
     appoint_new_general,
@@ -30,16 +33,26 @@ from kalyria.simulation import (
     disband_troops,
     drill_army,
     evaluate_peace_willingness,
+    evaluate_prisoner_exchange,
     hold_civic_festival,
     invest_in_agriculture,
     load_world,
+    prisoner_exchange_action,
     recruit_troops,
     save_world,
     simulate_year,
     start_military_reform,
     strengthen_fortifications,
 )
-from kalyria.world_data import DOCTRINES, WORLD_OVERVIEW, create_initial_nations, create_new_world, get_route_info
+from kalyria.world_data import (
+    DOCTRINES,
+    WORLD_OVERVIEW,
+    create_initial_nations,
+    create_new_world,
+    find_transit_routes,
+    get_route_info,
+    is_direct_neighbor,
+)
 
 
 class Style:
@@ -261,6 +274,7 @@ class KalyriaCLI:
                 deputy_already_ran=(deputy_ran or started_in_capital),
                 battle_announce_fn=self.announce_incoming_battle,
                 pre_battle_brief_fn=self.print_pre_battle_brief,
+                transit_prompt_fn=self.prompt_transit_request,
             )
             if deputy_ran:
                 summary.deputy_report = deputy_lines
@@ -696,14 +710,50 @@ class KalyriaCLI:
         for idx, t in enumerate(targets, 1):
             route = get_route_info(p.id, t.id)
             war_tag = self.s.red(" [AT WAR]") if w.at_war(p.id, t.id) else ""
+            if is_direct_neighbor(p.id, t.id):
+                route_desc = f"{route['route']} ({route['distance']} yr, {route['terrain']})"
+            else:
+                t_routes = find_transit_routes(p.id, t.id, allow_sea=True)
+                via_opts = "/".join(
+                    w.nations[r["transit_ids"][0]].short_name  # type: ignore[index]
+                    for r in t_routes
+                    if r["transit_ids"]
+                )
+                route_desc = f"via {via_opts} ({route['distance']} yr, {route['terrain']})"
             print(
-                f"  [{idx}] {t.short_name:<13} | Route: {route['route']} ({route['distance']} yr, {route['terrain']}) "
+                f"  [{idx}] {t.short_name:<13} | Route: {route_desc:<34} "
                 f"| Army ~{t.standing_troops:,} | Fleet {t.fleet}{war_tag}"
             )
         raw = self.ask("Target number (or 0 to cancel): ")
         if not raw.isdigit() or not (1 <= int(raw) <= len(targets)):
             return
         target = targets[int(raw) - 1]
+
+        chosen_transit_id: str | None = None
+        selected_needs_sea = False
+        if not is_direct_neighbor(p.id, target.id):
+            t_routes = find_transit_routes(p.id, target.id, allow_sea=True)
+            if not t_routes:
+                print(self.s.red(f"  No route exists to reach {target.short_name}."))
+                return
+            print(f"\n  {self.s.gold(f'MILITARY TRANSIT REQUIRED TO REACH {target.short_name.upper()}')}")
+            print("  Your forces must cross another realm's territory (permission required):")
+            for r_idx, r in enumerate(t_routes, 1):
+                mid_id = r["transit_ids"][0]  # type: ignore[index]
+                mid = w.nations[mid_id]
+                allowed, reason = evaluate_transit_permission(w, p.id, target.id, mid_id)
+                stance = self.s.green("Will Allow") if allowed else self.s.red("Will Deny")
+                sea_note = " [needs >= 8 ships]" if r["needs_sea"] else ""
+                print(f"  [{r_idx}] Cross {mid.short_name:<13} ({r['route']}, {r['terrain']}){sea_note} — {stance} ({reason})")
+            if len(t_routes) == 1:
+                chosen_route = t_routes[0]
+            else:
+                raw_r = self.ask(f"Choose transit route (1-{len(t_routes)}, or 0 to cancel): ")
+                if not raw_r.isdigit() or not (1 <= int(raw_r) <= len(t_routes)):
+                    return
+                chosen_route = t_routes[int(raw_r) - 1]
+            chosen_transit_id = str(chosen_route["transit_ids"][0])  # type: ignore[index]
+            selected_needs_sea = bool(chosen_route["needs_sea"])
 
         objective = self._pick_option(
             "Campaign Objective",
@@ -726,7 +776,7 @@ class KalyriaCLI:
         already_fleet = sum(c.fleet_committed for c in w.campaigns if c.attacker_id == p.id)
         avail_fleet = max(0, p.fleet - already_fleet)
         fleet = 0
-        if avail_fleet > 0 and (route["route"] in ("sea", "land/coast") or objective == "naval_raid"):
+        if avail_fleet > 0 and (selected_needs_sea or route["route"] in ("sea", "land/coast") or objective == "naval_raid"):
             raw_f = self.ask(f"Warships to commit (0 to {avail_fleet}; sea routes need >= 8): ")
             fleet = int(raw_f) if raw_f.isdigit() else 0
 
@@ -736,7 +786,34 @@ class KalyriaCLI:
                 f"March personally with the army? (y = you command from Round 1, but {p.deputy.title} {p.deputy.name} "
                 f"governs if still away next year / n = Gen. {p.general.name} commands, you may visit later): "
             ).lower()
-        ok, msg = launch_player_campaign(w, target.id, objective, troops, fleet, ruler_goes_with_army=(march_ans == "y"))
+        ok, msg = launch_player_campaign(
+            w,
+            target.id,
+            objective,
+            troops,
+            fleet,
+            ruler_goes_with_army=(march_ans == "y"),
+            transit_id=chosen_transit_id,
+        )
+        if not ok and msg.startswith("TRANSIT DENIED") and chosen_transit_id is not None:
+            print(self.s.red(msg))
+            blocker = w.nations[chosen_transit_id]
+            force_ans = self.ask(
+                f"Force passage anyway—declaring war on {blocker.short_name} and marching into their realm? (y/n): "
+            ).lower()
+            if force_ans == "y":
+                ok, msg = launch_player_campaign(
+                    w,
+                    target.id,
+                    objective,
+                    troops,
+                    fleet,
+                    ruler_goes_with_army=(march_ans == "y"),
+                    transit_id=chosen_transit_id,
+                    force_passage=True,
+                )
+            else:
+                return
         print(self.s.green(msg) if ok else self.s.red(msg))
 
     def _recall_campaign_flow(self, w: WorldState, p: Nation) -> None:
@@ -846,8 +923,21 @@ class KalyriaCLI:
                 f"  Doctrine: {DOCTRINES[target.doctrine_id].name} | Friendly {target.friendliness}/10 | Warlike {target.warlikeness}/10\n"
                 f"  Intel: {' | '.join(intel_parts)}"
             )
+            p_mil = w.get_military_prisoners(p.id, target.id)
+            t_mil = w.get_military_prisoners(target.id, p.id)
+            p_civ = w.get_civilian_captives(p.id, target.id)
+            t_civ = w.get_civilian_captives(target.id, p.id)
+            has_prisoners = (p_mil + t_mil) > 0 or (p_civ + t_civ) > 0.01
+            if has_prisoners:
+                print(
+                    self.s.cyan(
+                        f"  Prisoners: You hold {p_mil:,} {target.short_name} soldiers & {p_civ:.1f}k civilians | "
+                        f"{target.short_name} holds {t_mil:,} of your soldiers & {t_civ:.1f}k civilians"
+                    )
+                )
             gift_done = " (sent this yr)" if f"gift:{target.id}" in w.turn_actions_used else ""
             covert_done = " (used this yr)" if f"covert:{target.id}" in w.turn_actions_used else ""
+            exch_done = " (used this yr)" if f"exchange:{target.id}" in w.turn_actions_used else ""
             if at_war_now:
                 pinfo = evaluate_peace_willingness(w, p.id, target.id)
                 outlook = self.s.green("Favorable") if pinfo["score"] >= 0 else self.s.red("Resistant")
@@ -856,13 +946,16 @@ class KalyriaCLI:
                     f"  {self.s.red('STATUS: AT WAR')} | White Peace Outlook: {outlook} (score {pinfo['score']:+.1f}, need >= 0){reasons_txt}"
                 )
                 indem = max(60.0, float(pinfo["required_indemnity"]))
-                print(
-                    f"  [1] Send Wartime Appeasement Gifts (40 coin, small +rel){gift_done}\n"
-                    f"  [5] Sue for White Peace\n"
-                    f"  [6] Offer Peace with War Indemnity ({indem:.0f} {p.currency_name})\n"
-                    f"  [7] Covert Operations & Sabotage (harder during war){covert_done}\n"
-                    f"  [0] Back"
-                )
+                opts = [
+                    f"  [1] Send Wartime Appeasement Gifts (40 coin, small +rel){gift_done}",
+                    "  [5] Sue for White Peace",
+                    f"  [6] Offer Peace with War Indemnity ({indem:.0f} {p.currency_name})",
+                    f"  [7] Covert Operations & Sabotage (harder during war){covert_done}",
+                ]
+                if has_prisoners:
+                    opts.append(f"  [8] Prisoner Exchange (military & civilian captives){exch_done}")
+                opts.append("  [0] Back")
+                print("\n".join(opts))
             else:
                 opts = [f"  [1] Send Diplomatic Gifts (40 coin, 1/yr){gift_done}"]
                 if not w.has_trade_pact(p.id, target.id):
@@ -874,11 +967,16 @@ class KalyriaCLI:
                 else:
                     opts.append("  [4] Declare War")
                 opts.append(f"  [7] Covert Operations & Sabotage (risk of discovery & blow-back){covert_done}")
+                if has_prisoners:
+                    opts.append(f"  [8] Prisoner Exchange (military & civilian captives){exch_done}")
                 opts.append("  [0] Back")
                 print("\n".join(opts))
             act = self.ask("Diplomatic action: ")
             if act == "7":
                 self._covert_ops_flow(w, p, target, rng)
+                continue
+            if act == "8" and has_prisoners:
+                self._prisoner_exchange_flow(w, p, target, rng)
                 continue
             act_map = {
                 "1": "gift",
@@ -891,6 +989,44 @@ class KalyriaCLI:
             if act in act_map:
                 ok, msg = diplomacy_action(w, target.id, act_map[act], rng)
                 print(self.s.green(msg) if ok else self.s.red(msg))
+
+    def _prisoner_exchange_flow(self, w: WorldState, p: Nation, target: Nation, rng: random.Random) -> None:
+        if f"exchange:{target.id}" in w.turn_actions_used:
+            print(self.s.red(f"  You have already negotiated a prisoner exchange with {target.short_name} this year."))
+            return
+
+        p_mil = w.get_military_prisoners(p.id, target.id)
+        t_mil = w.get_military_prisoners(target.id, p.id)
+        p_civ = w.get_civilian_captives(p.id, target.id)
+        t_civ = w.get_civilian_captives(target.id, p.id)
+
+        print(f"\n  {self.s.gold(f'PRISONER EXCHANGE WITH {target.name.upper()}')}")
+        print(
+            f"  You hold:            {p_mil:,} {target.short_name} soldiers | {p_civ:.1f}k raided civilians\n"
+            f"  {target.short_name:<12} holds: {t_mil:,} {p.short_name} soldiers | {t_civ:.1f}k raided civilians"
+        )
+        modes = list(PRISONER_EXCHANGE_MODES.keys())
+        for idx, m_id in enumerate(modes, 1):
+            info = evaluate_prisoner_exchange(w, p.id, target.id, m_id)
+            meta = PRISONER_EXCHANGE_MODES[m_id]
+            if not info["possible"]:
+                status = self.s.dim("[unavailable]")
+            else:
+                outlook = self.s.green("Will Accept") if info["accepted"] else self.s.red("Likely Refused")
+                parts = []
+                if info["mil_to_player"] or info["mil_to_target"]:
+                    parts.append(f"soldiers +{info['mil_to_player']:,} / -{info['mil_to_target']:,}")
+                if info["civ_to_player"] > 0 or info["civ_to_target"] > 0:
+                    parts.append(f"civilians +{info['civ_to_player']:.1f}k / -{info['civ_to_target']:.1f}k")
+                status = f"({'; '.join(parts)}) — {outlook}"
+            print(f"  [{idx}] {self.s.bold(meta['name'])} {status}\n      {meta['desc']}")
+        print("  [0] Cancel")
+
+        raw = self.ask(f"Select exchange proposal (1-{len(modes)}, or 0 to cancel): ")
+        if not raw.isdigit() or not (1 <= int(raw) <= len(modes)):
+            return
+        ok, msg = prisoner_exchange_action(w, target.id, modes[int(raw) - 1], rng)
+        print(self.s.green(msg) if ok else self.s.red(msg))
 
     def _covert_ops_flow(self, w: WorldState, p: Nation, target: Nation, rng: random.Random) -> None:
         if f"covert:{target.id}" in w.turn_actions_used:
@@ -971,6 +1107,43 @@ class KalyriaCLI:
         if naval_report:
             print("  " + self.s.cyan(naval_report))
 
+    def prompt_transit_request(self, attacker_id: str, target_id: str, troops: int, can_go_around: bool) -> bool:
+        assert self.world is not None
+        w = self.world
+        p = w.nations[w.player_id]
+        atk = w.nations[attacker_id]
+        tgt = w.nations[target_id]
+        rel_atk = w.relations[p.id][attacker_id]
+        rel_tgt = w.relations[p.id][target_id]
+        tgt_tags = []
+        if w.is_allied(p.id, target_id):
+            tgt_tags.append("YOUR ALLY")
+        if w.has_trade_pact(p.id, target_id):
+            tgt_tags.append("TRADE PARTNER")
+        if w.at_war(p.id, target_id):
+            tgt_tags.append("YOUR ENEMY")
+        tgt_tag_str = f" [{', '.join(tgt_tags)}]" if tgt_tags else ""
+
+        self.hr("*")
+        print(self.s.gold("  *** FOREIGN MILITARY PASSAGE REQUEST ***"))
+        print(
+            f"  {atk.name} ({troops:,} troops, Warlike {atk.warlikeness}/10, Rel {rel_atk:+d}) "
+            f"requests permission to march through {p.short_name} to invade {tgt.name} (Rel {rel_tgt:+d}){tgt_tag_str}."
+        )
+        if can_go_around:
+            print(
+                f"  - Granting passage warms ties with {atk.short_name} (+8) but angers {tgt.short_name} (-12).\n"
+                f"  - Denying cools ties with {atk.short_name} (-10); they have an alternate route and will likely go around."
+            )
+        else:
+            print(
+                f"  - Granting passage warms ties with {atk.short_name} (+8) but angers {tgt.short_name} (-12).\n"
+                f"  - Denying cools ties with {atk.short_name} (-10); with no other open route, they may back down—or force passage and spark war!"
+            )
+        self.hr("*")
+        ans = self.ask(f"Grant {atk.short_name} military passage across your realm? (y = allow / n = deny): ").lower()
+        return ans == "y"
+
     def announce_incoming_battle(self, ev: BattleEvent, camp: Campaign) -> None:
         assert self.world is not None
         atk = self.world.nations[ev.attacker_id]
@@ -1042,8 +1215,17 @@ class KalyriaCLI:
             f"  FOE HOST  ({enemy.name}): {enemy.troops:,} troops | Train {enemy.training:.0f} | Morale {enemy.morale:.0f}{foe_extra} | Doctrine: {DOCTRINES[enemy.doctrine_id].id}"
         )
         tac_keys = list(TACTICS.keys())
+        rec_tac, advice_text = advise_battle_tactic(me, enemy, terrain, round_num, prev_reports)
+        rec_num = tac_keys.index(rec_tac) + 1 if rec_tac in tac_keys else 1
+        rec_name = TACTICS[rec_tac]["name"]
+        advice_hdr = f"Gen. {me.commander_name} ({me.commander_trait}, Skill {me.commander_skill}/10) advises [{rec_num}] {rec_name}:"
+        print(
+            f"  {self.s.cyan(advice_hdr)}\n"
+            f'    "{advice_text}"'
+        )
         for idx, k in enumerate(tac_keys, 1):
-            print(f"  [{idx}] {self.s.bold(TACTICS[k]['name']):<30} — {TACTICS[k]['desc']}")
+            rec_tag = self.s.cyan(" [advised]") if k == rec_tac else ""
+            print(f"  [{idx}] {self.s.bold(TACTICS[k]['name']):<30} — {TACTICS[k]['desc']}{rec_tag}")
             if "hint" in TACTICS[k]:
                 print(self.s.dim(f"      ({TACTICS[k]['hint']})"))
         while True:
@@ -1104,9 +1286,10 @@ class KalyriaCLI:
                             "WAR DECLARED",
                             "SURPRISE ATTACK",
                             "ALLIANCE BROKEN",
+                            "PASSAGE FORCED",
                         )
                     )
-                    else (self.s.green(line) if "ALLIANCE HONORED" in line else line)
+                    else (self.s.green(line) if any(k in line for k in ("ALLIANCE HONORED", "PASSAGE BLOCKED")) else line)
                 )
                 print(f"   * {color_line}")
         if s.world_news:
@@ -1143,6 +1326,20 @@ class KalyriaCLI:
             f"    Smallholders: {p.smallholders:.1f}k | Urban Free: {p.urban_free:.1f}k | Slaves: {p.slaves:.1f}k ({p.slave_ratio*100:.1f}%)\n"
             f"    Large-Estate Land Share: {p.estate_share*100:.1f}% | Economy Monetized: {p.monetization*100:.1f}% | Coin Purity: {p.coin_purity*100:.0f}%\n"
         )
+        prisoner_lines: list[str] = []
+        for other_id, other in w.nations.items():
+            if other_id == p.id:
+                continue
+            pm = w.get_military_prisoners(p.id, other_id)
+            tm = w.get_military_prisoners(other_id, p.id)
+            pc = w.get_civilian_captives(p.id, other_id)
+            tc = w.get_civilian_captives(other_id, p.id)
+            if (pm + tm) > 0 or (pc + tc) > 0.01:
+                prisoner_lines.append(
+                    f"    {other.short_name:<13}: You hold {pm:,} soldiers & {pc:.1f}k civ | They hold {tm:,} soldiers & {tc:.1f}k civ"
+                )
+        if prisoner_lines:
+            print("  Prisoners & Raid Captives:\n" + "\n".join(prisoner_lines))
         print("  Recent Historical Chronicle:")
         for entry in w.chronicle[-8:]:
             print(f"    • {entry}")

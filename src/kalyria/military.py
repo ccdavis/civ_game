@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from kalyria.models import BattleEvent, Campaign, Nation, WorldState
-from kalyria.world_data import DOCTRINES, get_route_info
+from kalyria.world_data import DOCTRINES, find_transit_routes, get_route_info, is_direct_neighbor
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
@@ -159,6 +159,8 @@ class BattleRoundReport:
     defender_morale: float
     commander_controlled_player: bool
     narrative: str
+    attacker_captured: int = 0
+    defender_captured: int = 0
 
 
 @dataclass
@@ -177,6 +179,9 @@ class BattleResult:
     summary: str = ""
     naval_report: str = ""
     modifiers_summary: str = ""
+    overwhelming_victory: bool = False
+    attacker_captured: int = 0
+    defender_captured: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -274,58 +279,121 @@ def run_deputy_capital_turn(nation: Nation, world: WorldState, rng: random.Rando
 # General AI Tactical Choice
 # ---------------------------------------------------------------------------
 
+def _score_general_tactics(
+    me: BattleSideState,
+    enemy: BattleSideState,
+    terrain: str,
+    prev_reports: list[BattleRoundReport] | None = None,
+) -> dict[str, float]:
+    """Score the five combat tactics based on doctrine fit, terrain, forts, force balance, enemy, and trait."""
+    doc = DOCTRINES[me.doctrine_id]
+    enemy_doc = DOCTRINES[enemy.doctrine_id]
+
+    # Base weights anchored to actual doctrine tactic fit so armies lean into their strengths
+    tactics = ("phalanx_push", "flank_cavalry", "skirmish_harass", "shield_wall", "feigned_retreat")
+    weights: dict[str, float] = {t: _doctrine_tactic_fit(me.doctrine_id, t) ** 3.0 for t in tactics}
+
+    # Feigned retreat scales with skill and risks backfire if training < 62 or morale < 48
+    weights["feigned_retreat"] *= 0.65 + (me.commander_skill / 20.0)
+    if (me.training < 62.0 or me.morale < 48.0) and me.commander_trait != "Reckless":
+        weights["feigned_retreat"] *= 0.20
+
+    # Multiplicative terrain adjustments (amplifies real strengths without overriding poor doctrine fit)
+    if terrain in ("pass", "river", "siege"):
+        weights["shield_wall"] *= 1.45
+        weights["flank_cavalry"] *= 0.45
+    elif terrain == "plain":
+        weights["flank_cavalry"] *= 1.30
+    elif terrain == "hills":
+        weights["skirmish_harass"] *= 1.35
+        weights["shield_wall"] *= 1.20
+
+    # Situational awareness: fortified defenders and outnumbered hosts favor defensive entrenchment
+    if me.fortifications >= 45.0:
+        weights["shield_wall"] *= 1.0 + (me.fortifications / 220.0)
+    if me.troops < enemy.troops * 0.90:
+        weights["shield_wall"] *= 1.30
+        weights["phalanx_push"] *= 0.85
+
+    # Skilled commanders read the enemy's doctrine and fortifications to pick sound counters
+    skill_scale = max(0.0, (me.commander_skill - 5) / 5.0)
+    if skill_scale > 0.0:
+        if enemy_doc.cavalry >= 1.25:
+            weights["shield_wall"] *= 1.0 + 0.50 * skill_scale
+            weights["phalanx_push"] *= 1.0 - 0.25 * skill_scale
+        if enemy_doc.heavy_infantry >= 1.25 and doc.cavalry >= 1.05:
+            weights["flank_cavalry"] *= 1.0 + 0.35 * skill_scale
+        if enemy.fortifications >= 55.0 and doc.light_infantry >= 1.05:
+            weights["skirmish_harass"] *= 1.0 + 0.35 * skill_scale
+
+    # On later rounds, skilled generals adapt to the tactic the enemy just used
+    if prev_reports and me.commander_skill >= 7:
+        last = prev_reports[-1]
+        enemy_prev = last.attacker_tactic if (me.fortifications > 0.0 and enemy.fortifications == 0.0) else last.defender_tactic
+        for t in tactics:
+            edge = TACTIC_MATCHUPS.get((t, enemy_prev), 0.0)
+            if edge > 0.0:
+                weights[t] *= 1.0 + edge * 2.0
+            elif edge < 0.0:
+                weights[t] *= max(0.65, 1.0 + edge * 1.5)
+
+    # General trait bias (multiplicative so traits respect doctrine strengths)
+    trait = me.commander_trait
+    if trait == "Aggressive":
+        weights["phalanx_push"] *= 1.35
+        weights["flank_cavalry"] *= 1.30
+        weights["shield_wall"] *= 0.70
+    elif trait == "Cautious":
+        weights["shield_wall"] *= 1.50
+        weights["skirmish_harass"] *= 1.25
+        weights["feigned_retreat"] *= 0.45
+    elif trait == "Tactician":
+        weights["feigned_retreat"] *= 1.35
+        weights["flank_cavalry"] *= 1.20
+        weights["skirmish_harass"] *= 1.15
+    elif trait == "Siegecraft":
+        weights["shield_wall"] *= 1.35
+        weights["phalanx_push"] *= 1.20
+        if terrain == "siege" or me.fortifications >= 50.0:
+            weights["shield_wall"] *= 1.15
+    elif trait == "Inspirational":
+        weights["phalanx_push"] *= 1.30
+        weights["shield_wall"] *= 1.15
+    elif trait == "Reckless":
+        weights["phalanx_push"] *= 1.45
+        weights["feigned_retreat"] *= 1.30
+        weights["shield_wall"] *= 0.45
+
+    return weights
+
+
 def choose_general_tactic(
     me: BattleSideState,
     enemy: BattleSideState,
     terrain: str,
     round_num: int,
     rng: random.Random,
+    prev_reports: list[BattleRoundReport] | None = None,
 ) -> str:
-    """Choose a battle tactic based on general's trait, doctrine, terrain, and battle state."""
-    doc = DOCTRINES[me.doctrine_id]
+    """Choose a battle tactic based on general's doctrine fit, trait, terrain, enemy, and battle state."""
+    # Retreat before annihilation if hopelessly outnumbered on Round 1 (unless reckless or behind heavy walls)
+    hopeless_odds = (
+        me.troops > 0
+        and enemy.troops >= me.troops * 4.0
+        and me.commander_trait != "Reckless"
+        and not (terrain in ("siege", "pass") and me.fortifications >= 60.0)
+    )
+    if round_num == 1 and hopeless_odds:
+        withdraw_chance = 0.65 if me.commander_trait == "Cautious" else (0.45 if me.commander_skill >= 7 else 0.25)
+        if rng.random() < withdraw_chance:
+            return "orderly_withdraw"
 
     # Retreat if gravely losing and commander isn't reckless
     if round_num >= 2 and (me.morale < 28.0 or me.troops < me.initial_troops * 0.42):
         if me.commander_trait != "Reckless" and (me.commander_trait == "Cautious" or rng.random() < 0.55):
             return "orderly_withdraw"
 
-    weights: dict[str, float] = {
-        "phalanx_push": 1.0 * doc.heavy_infantry,
-        "flank_cavalry": 1.0 * doc.cavalry,
-        "skirmish_harass": 1.0 * doc.light_infantry,
-        "shield_wall": 0.9,
-        "feigned_retreat": 0.35 + (me.commander_skill / 20.0),
-    }
-
-    # Terrain adjustments
-    if terrain in ("pass", "river", "siege"):
-        weights["shield_wall"] += 0.65
-        weights["flank_cavalry"] *= 0.45
-    elif terrain == "plain":
-        weights["flank_cavalry"] += 0.55
-    elif terrain == "hills":
-        weights["skirmish_harass"] += 0.45
-        weights["shield_wall"] += 0.30
-
-    # General trait bias
-    trait = me.commander_trait
-    if trait == "Aggressive":
-        weights["phalanx_push"] += 0.7
-        weights["flank_cavalry"] += 0.5
-        weights["shield_wall"] *= 0.4
-    elif trait == "Cautious":
-        weights["shield_wall"] += 0.9
-        weights["skirmish_harass"] += 0.5
-        weights["feigned_retreat"] *= 0.3
-    elif trait == "Tactician":
-        weights["feigned_retreat"] += 0.65
-        weights["flank_cavalry"] += 0.4
-    elif trait == "Inspirational":
-        weights["phalanx_push"] += 0.6
-    elif trait == "Reckless":
-        weights["phalanx_push"] += 0.8
-        weights["feigned_retreat"] += 0.4
-        weights["shield_wall"] *= 0.2
+    weights = _score_general_tactics(me, enemy, terrain, prev_reports=prev_reports)
 
     # Smarter generals pick higher-weight options more consistently
     if me.commander_skill >= 8 and rng.random() < 0.65:
@@ -334,6 +402,173 @@ def choose_general_tactic(
     choices = list(weights.keys())
     probs = [max(0.05, weights[c]) for c in choices]
     return rng.choices(choices, weights=probs, k=1)[0]
+
+
+def advise_battle_tactic(
+    me: BattleSideState,
+    enemy: BattleSideState,
+    terrain: str,
+    round_num: int,
+    prev_reports: list[BattleRoundReport] | None = None,
+) -> tuple[str, str]:
+    """Return (recommended_tactic_id, short_advice_text) from the player's general using their skill."""
+    doc = DOCTRINES[me.doctrine_id]
+    enemy_doc = DOCTRINES[enemy.doctrine_id]
+    my_doc_lbl = me.doctrine_id.title()
+    enemy_doc_lbl = enemy.doctrine_id.title()
+
+    terrain_phrases = {
+        "plain": "on open plains",
+        "pass": "in a narrow pass",
+        "river": "at a river crossing",
+        "hills": "in broken hills",
+        "coastal": "on coastal ground",
+        "siege": "in a siege",
+    }
+    ter_phrase = terrain_phrases.get(terrain, f"on {terrain} ground")
+
+    # 1. Determine recommendation (mirrors general's skill-scaled evaluation)
+    hopeless_odds = (
+        me.troops > 0
+        and enemy.troops >= me.troops * 3.5
+        and me.commander_trait != "Reckless"
+        and not (terrain in ("siege", "pass") and me.fortifications >= 65.0)
+    )
+    should_withdraw = (
+        hopeless_odds
+        or (
+            round_num >= 2
+            and (me.morale < 28.0 or me.troops < me.initial_troops * 0.42)
+            and me.commander_trait != "Reckless"
+        )
+    )
+    if should_withdraw:
+        rec = "orderly_withdraw"
+    else:
+        weights = _score_general_tactics(me, enemy, terrain, prev_reports=prev_reports)
+        rec = max(weights, key=weights.get)  # type: ignore[arg-type]
+
+    # 2. Sentence 1: Doctrine / terrain matchup & own doctrine deficiency reminder
+    my_ter = doc.terrain_bonuses.get(terrain, 0.0)
+    enemy_ter = enemy_doc.terrain_bonuses.get(terrain, 0.0)
+
+    deficiency = ""
+    if doc.cavalry <= 0.85 and (terrain == "plain" or enemy_doc.cavalry >= 1.25):
+        deficiency = f"our {my_doc_lbl} doctrine lacks strong cavalry"
+    elif doc.heavy_infantry <= 0.95 and (enemy_doc.heavy_infantry >= 1.25 or terrain in ("pass", "river")):
+        deficiency = f"our {my_doc_lbl} infantry is lighter in a head-on clash"
+    elif doc.siege <= 0.85 and terrain == "siege":
+        deficiency = f"our {my_doc_lbl} tradition is weak in siegecraft"
+    elif doc.light_infantry <= 0.85 and (terrain == "hills" or enemy.fortifications >= 55.0):
+        deficiency = f"our {my_doc_lbl} host is short on skirmishers"
+
+    if enemy_ter - my_ter >= 0.10:
+        if me.commander_skill >= 6 and deficiency:
+            s1 = (
+                f"{enemy.name}'s {enemy_doc_lbl} doctrine excels {ter_phrase} "
+                f"({enemy_ter * 100:+.0f}% vs our {my_ter * 100:+.0f}%), and {deficiency}."
+            )
+        else:
+            s1 = (
+                f"{enemy.name}'s {enemy_doc_lbl} doctrine has the edge {ter_phrase} "
+                f"({enemy_ter * 100:+.0f}% vs our {my_ter * 100:+.0f}%)."
+            )
+    elif my_ter <= -0.05:
+        s1 = (
+            f"Our {my_doc_lbl} formations struggle {ter_phrase} ({my_ter * 100:+.0f}%)"
+            + (f", and {deficiency}." if deficiency else ".")
+        )
+    elif my_ter - enemy_ter >= 0.10:
+        s1 = (
+            f"Fighting {ter_phrase} favors our {my_doc_lbl} doctrine "
+            f"({my_ter * 100:+.0f}% vs their {enemy_ter * 100:+.0f}%)."
+        )
+    elif enemy_doc.cavalry >= 1.25 and doc.cavalry <= 0.85 and deficiency:
+        s1 = f"{enemy.name}'s {enemy_doc_lbl} cavalry threatens our wings, where {deficiency}."
+    elif enemy_doc.heavy_infantry >= 1.25 and doc.heavy_infantry <= 0.95:
+        s1 = f"{enemy.name}'s {enemy_doc_lbl} heavy line outmatches ours in a frontal brawl."
+    elif deficiency:
+        s1 = f"Keep in mind {deficiency} against {enemy.name}'s {enemy_doc_lbl} host."
+    else:
+        s1 = f"Our {my_doc_lbl} host meets {enemy.name}'s {enemy_doc_lbl} army {ter_phrase}."
+
+    # 3. Sentence 2: Recommended tactic & concrete situational reasons
+    rec_name = TACTICS[rec]["name"]
+    if rec == "orderly_withdraw":
+        if hopeless_odds:
+            s2 = (
+                f"We are hopelessly outnumbered ({me.troops:,} vs {enemy.troops:,}) and risk near-total annihilation "
+                f"in a pitched clash—I advise {rec_name} to save the army for another season."
+            )
+        else:
+            s2 = (
+                f"With {me.troops:,} troops remaining and morale at {me.morale:.0f}, "
+                f"I advise {rec_name} to save the army for another season."
+            )
+        return rec, f"{s1} {s2}"
+
+    enemy_prev = ""
+    if prev_reports:
+        last = prev_reports[-1]
+        enemy_prev = last.attacker_tactic if (me.fortifications > 0.0 and enemy.fortifications == 0.0) else last.defender_tactic
+
+    context_bits: list[str] = []
+    if me.troops < enemy.troops * 0.88:
+        context_bits.append(f"we are outnumbered ({me.troops:,} vs {enemy.troops:,})")
+    elif me.troops > enemy.troops * 1.18:
+        context_bits.append(f"we outnumber them ({me.troops:,} vs {enemy.troops:,})")
+
+    if me.fortifications >= 45.0 and rec == "shield_wall":
+        context_bits.append(f"our fortifications ({me.fortifications:.0f}) bolster the line")
+    elif enemy.fortifications >= 55.0 and rec == "skirmish_harass":
+        context_bits.append(f"their fortifications ({enemy.fortifications:.0f}) anchor their defense")
+
+    if me.training - enemy.training >= 12.0:
+        context_bits.append(f"we hold a training edge ({me.training:.0f} vs {enemy.training:.0f})")
+    elif enemy.training - me.training >= 12.0:
+        context_bits.append(f"they hold a training edge ({enemy.training:.0f} vs {me.training:.0f})")
+
+    if len(context_bits) < 2:
+        if me.morale < 48.0:
+            context_bits.append(f"our morale is shaken ({me.morale:.0f})")
+        elif enemy.morale < 45.0:
+            context_bits.append(f"their morale is wavering ({enemy.morale:.0f})")
+
+    # Keep at most 2 concise context clauses so the advice stays short
+    context_bits = context_bits[:2]
+
+    if rec == "shield_wall":
+        if enemy_prev and TACTIC_MATCHUPS.get(("shield_wall", enemy_prev), 0.0) > 0 and me.commander_skill >= 7:
+            purpose = f"to counter their {TACTICS[enemy_prev]['name'].lower()} and cut losses by 25%"
+        elif enemy_doc.cavalry >= 1.25 and me.commander_skill >= 6:
+            purpose = "to blunt their flanking cavalry and cut casualties by 25%"
+        else:
+            purpose = "to anchor the line and cut losses by 25%"
+    elif rec == "phalanx_push":
+        if enemy_doc.light_infantry >= 1.20 and me.commander_skill >= 6:
+            purpose = "to smash through their skirmishers with heavy infantry shock"
+        else:
+            purpose = "to press our heavy-infantry shock advantage"
+    elif rec == "flank_cavalry":
+        if enemy_doc.heavy_infantry >= 1.25 and me.commander_skill >= 6:
+            purpose = "to turn their heavy infantry wings"
+        else:
+            purpose = "to envelop their flanks with our cavalry"
+    elif rec == "skirmish_harass":
+        if enemy.fortifications >= 55.0 or enemy_prev == "shield_wall":
+            purpose = "to wear down their entrenched line from range"
+        else:
+            purpose = "to erode their cohesion with missile volleys"
+    else:  # feigned_retreat
+        purpose = "to lure their aggressive ranks into a disciplined ambush"
+
+    if context_bits:
+        ctx_str = " and ".join(context_bits)
+        s2 = f"Since {ctx_str}, I advise {rec_name} {purpose}."
+    else:
+        s2 = f"I advise {rec_name} {purpose}."
+
+    return rec, f"{s1} {s2}"
 
 
 # ---------------------------------------------------------------------------
@@ -512,7 +747,27 @@ def resolve_battle(
     reports: list[BattleRoundReport] = []
     max_rounds = 4
     winner_side = "draw"
+    overwhelming_victory = False
+    atk_total_captured = 0  # Attacker soldiers captured by defender
+    def_total_captured = 0  # Defender soldiers captured by attacker
     visited_late = bool(event.is_player_involved and not event.player_already_present and player_visits)
+
+    def _capture_rate(me_side: BattleSideState, foe_side: BattleSideState, my_pre: int, foe_pre: int) -> float:
+        morale_gap = max(0.0, foe_side.morale - me_side.morale)
+        low_morale = max(0.0, 55.0 - me_side.morale)
+        train_gap = max(0.0, foe_side.training - me_side.training)
+        low_train = max(0.0, 65.0 - me_side.training)
+        outnum = max(0.0, (foe_pre / max(1, my_pre)) - 1.25)
+        return _clamp(
+            0.04
+            + morale_gap * 0.0045
+            + low_morale * 0.0045
+            + train_gap * 0.0040
+            + low_train * 0.0030
+            + outnum * 0.09,
+            0.04,
+            0.55,
+        )
 
     # Handle undefended realm (0 standing defending troops!) without spawning phantom soldiers
     if dfn.troops <= 0:
@@ -521,6 +776,7 @@ def resolve_battle(
             wall_attrition = min(atk.troops, int(atk.troops * (def_n.fortifications / (600.0 if event.terrain == "siege" else 1400.0))))
             atk.troops = max(0, atk.troops - wall_attrition)
         winner_side = "attacker" if atk.troops > 0 else "draw"
+        overwhelming_victory = winner_side == "attacker"
         wall_msg = (
             f" Local watchmen behind fortifications ({def_n.fortifications:.0f}) inflicted {wall_attrition:,} casualties before yielding."
             if wall_attrition > 0
@@ -577,28 +833,30 @@ def resolve_battle(
             if player_commands_this_round and event.player_side == "attacker":
                 atk_tac = tactic_chooser(atk, dfn, event.terrain, rnd, reports)
             else:
-                atk_tac = choose_general_tactic(atk, dfn, event.terrain, rnd, rng)
+                atk_tac = choose_general_tactic(atk, dfn, event.terrain, rnd, rng, prev_reports=reports)
 
             if player_commands_this_round and event.player_side == "defender":
                 def_tac = tactic_chooser(dfn, atk, event.terrain, rnd, reports)
             else:
-                def_tac = choose_general_tactic(dfn, atk, event.terrain, rnd, rng)
+                def_tac = choose_general_tactic(dfn, atk, event.terrain, rnd, rng, prev_reports=reports)
 
             # Handle withdrawal
             if atk_tac == "orderly_withdraw" or def_tac == "orderly_withdraw":
                 if atk_tac == "orderly_withdraw" and def_tac != "orderly_withdraw":
                     atk_cas = min(atk.troops, int(atk.troops * rng.uniform(0.04, 0.08)))
-                    def_cas = min(dfn.troops, int(dfn.troops * rng.uniform(0.01, 0.03)))
+                    def_cas = min(dfn.troops, max(0, int(min(dfn.troops, atk.troops) * rng.uniform(0.01, 0.03))))
                     atk.troops = max(0, atk.troops - atk_cas)
                     dfn.troops = max(0, dfn.troops - def_cas)
                     winner_side = "defender"
+                    overwhelming_victory = dfn.troops >= max(1, atk.initial_troops) * 3.0
                     narr = f"Round {rnd}: {atk.name} executed an orderly withdrawal from the field, ceding victory to {dfn.name}."
                 elif def_tac == "orderly_withdraw" and atk_tac != "orderly_withdraw":
                     def_cas = min(dfn.troops, int(dfn.troops * rng.uniform(0.04, 0.08)))
-                    atk_cas = min(atk.troops, int(atk.troops * rng.uniform(0.01, 0.03)))
+                    atk_cas = min(atk.troops, max(0, int(min(atk.troops, dfn.troops) * rng.uniform(0.01, 0.03))))
                     atk.troops = max(0, atk.troops - atk_cas)
                     dfn.troops = max(0, dfn.troops - def_cas)
                     winner_side = "attacker"
+                    overwhelming_victory = atk.troops >= max(1, dfn.initial_troops) * 3.0
                     narr = f"Round {rnd}: {dfn.name} withdrew in good order, leaving {atk.name} masters of the field."
                 else:
                     atk_cas = min(atk.troops, int(atk.troops * 0.02))
@@ -635,8 +893,11 @@ def resolve_battle(
             atk_cmd = (atk.commander_skill - 5) * 0.025 + (0.06 if atk.ruler_commanding else 0.0)
             def_cmd = (dfn.commander_skill - 5) * 0.025 + (0.06 if dfn.ruler_commanding else 0.0)
 
+            # Narrow bottlenecks (passes & sieges) limit frontage so huge armies cannot bring all men to bear at once
+            frontage_exp = 0.78 if event.terrain in ("pass", "siege") else 0.88
+
             atk_power = (
-                (max(1, atk.troops) ** 0.88)
+                (max(1, atk.troops) ** frontage_exp)
                 * _doctrine_tactic_fit(atk.doctrine_id, atk_tac)
                 * atk_train_mult
                 * (0.75 + atk.morale / 240.0)
@@ -644,7 +905,7 @@ def resolve_battle(
                 * rng.uniform(0.88, 1.14)
             )
             def_power = (
-                (max(1, dfn.troops) ** 0.88)
+                (max(1, dfn.troops) ** frontage_exp)
                 * _doctrine_tactic_fit(dfn.doctrine_id, def_tac)
                 * def_train_mult
                 * (0.75 + dfn.morale / 240.0)
@@ -659,24 +920,75 @@ def resolve_battle(
                 def_power *= 0.65
 
             ratio = atk_power / max(1.0, def_power)
-            # Casualties (defensive shield_wall softens raw losses)
-            atk_loss_rate = _clamp(0.11 / max(0.45, ratio), 0.03, 0.26)
-            def_loss_rate = _clamp(0.11 * min(2.2, ratio), 0.03, 0.26)
-            if atk_tac == "shield_wall":
-                atk_loss_rate *= 0.75
-            if def_tac == "shield_wall":
-                def_loss_rate *= 0.75
+            outmatched = max(ratio, 1.0 / max(0.01, ratio))
 
-            atk_cas = min(atk.troops, max(1, int(atk.troops * atk_loss_rate)))
-            def_cas = min(dfn.troops, max(1, int(dfn.troops * def_loss_rate)))
+            # Casualties scale smoothly with overwhelming power ratios (no 3% floor punishing huge hosts,
+            # and no 26% cap shielding a tiny force standing in pitched battle against an overwhelming army)
+            atk_loss_rate = _clamp(0.11 / max(0.12, ratio), 0.004, 0.62)
+            def_loss_rate = _clamp(0.11 * min(8.0, ratio), 0.004, 0.62)
+            sw_mult = 0.85 if outmatched >= 3.0 else 0.75
+            if atk_tac == "shield_wall":
+                atk_loss_rate *= sw_mult
+            if def_tac == "shield_wall":
+                def_loss_rate *= sw_mult
+
+            # A tiny force in conventional combat cannot inflict more casualties than its own numbers can realistically kill
+            def_lethality_cap = 0.38 if (event.terrain in ("siege", "pass") and def_n.fortifications >= 40.0) else 0.30
+            max_atk_inflict = max(1, int(atk.troops * 0.30))
+            max_def_inflict = max(1, int(dfn.troops * def_lethality_cap))
+
+            atk_pre_troops = atk.troops
+            def_pre_troops = dfn.troops
+
+            atk_cas = min(atk.troops, max_def_inflict, max(1, int(atk.troops * atk_loss_rate)))
+            def_cas = min(dfn.troops, max_atk_inflict, max(1, int(dfn.troops * def_loss_rate)))
             atk.troops = max(0, atk.troops - atk_cas)
             dfn.troops = max(0, dfn.troops - def_cas)
 
-            # Morale shift
-            atk_morale_delta = (ratio - 1.0) * 16.0 - atk_loss_rate * 48.0
-            def_morale_delta = ((1.0 / max(0.3, ratio)) - 1.0) * 16.0 - def_loss_rate * 48.0
+            # Symmetric morale shift (crushes morale rapidly under overwhelming odds)
+            if ratio >= 1.0:
+                atk_morale_delta = min(2.5, ratio - 1.0) * 14.0 - atk_loss_rate * 52.0
+                def_morale_delta = -min(3.5, ratio - 1.0) * 15.0 - def_loss_rate * 52.0
+            else:
+                inv_ratio = 1.0 / max(0.10, ratio)
+                def_morale_delta = min(2.5, inv_ratio - 1.0) * 14.0 - def_loss_rate * 52.0
+                atk_morale_delta = -min(3.5, inv_ratio - 1.0) * 15.0 - atk_loss_rate * 52.0
             atk.morale = _clamp(atk.morale + atk_morale_delta, 0.0, 100.0)
             dfn.morale = _clamp(dfn.morale + def_morale_delta, 0.0, 100.0)
+
+            # Prisoners taken from combat casualties (higher when morale/training gap is wide or fighting outnumbered!)
+            atk_cap_rnd = min(atk_cas, int(atk_cas * _capture_rate(atk, dfn, atk_pre_troops, def_pre_troops)))
+            def_cap_rnd = min(def_cas, int(def_cas * _capture_rate(dfn, atk, def_pre_troops, atk_pre_troops)))
+
+            # Mass surrender when standing against a larger force with crumbling morale!
+            surrender_notes: list[str] = []
+            if atk.troops > 0 and dfn.troops > atk.troops * 1.30 and atk.morale < 36.0:
+                surr_frac = _clamp(
+                    (36.0 - atk.morale) * 0.012
+                    + max(0.0, (dfn.troops / max(1, atk.troops)) - 1.30) * 0.08
+                    + max(0.0, 65.0 - atk.training) * 0.004,
+                    0.05,
+                    0.55,
+                )
+                surrendered = min(atk.troops, max(1, int(atk.troops * surr_frac)))
+                atk.troops = max(0, atk.troops - surrendered)
+                atk_cap_rnd += surrendered
+                surrender_notes.append(f"{surrendered:,} {atk.name} soldiers laid down their arms and surrendered!")
+            if dfn.troops > 0 and atk.troops > dfn.troops * 1.30 and dfn.morale < 36.0:
+                surr_frac = _clamp(
+                    (36.0 - dfn.morale) * 0.012
+                    + max(0.0, (atk.troops / max(1, dfn.troops)) - 1.30) * 0.08
+                    + max(0.0, 65.0 - dfn.training) * 0.004,
+                    0.05,
+                    0.55,
+                )
+                surrendered = min(dfn.troops, max(1, int(dfn.troops * surr_frac)))
+                dfn.troops = max(0, dfn.troops - surrendered)
+                def_cap_rnd += surrendered
+                surrender_notes.append(f"{surrendered:,} {dfn.name} soldiers laid down their arms and surrendered!")
+
+            atk_total_captured += atk_cap_rnd
+            def_total_captured += def_cap_rnd
 
             atk_label = TACTICS[atk_tac]["name"]
             def_label = TACTICS[def_tac]["name"]
@@ -693,9 +1005,17 @@ def resolve_battle(
             elif visited_late and rnd == 2:
                 late_tag = " [You galloped onto the field and assumed direct command!]"
 
+            cap_parts: list[str] = []
+            if atk_cap_rnd > 0:
+                cap_parts.append(f"{atk.name} {atk_cap_rnd:,}")
+            if def_cap_rnd > 0:
+                cap_parts.append(f"{dfn.name} {def_cap_rnd:,}")
+            cap_tag = f" [Captured: {', '.join(cap_parts)}]" if cap_parts else ""
+            surr_tag = (" " + " ".join(surrender_notes)) if surrender_notes else ""
+
             narr = (
                 f"Round {rnd}: {atk.name} used {atk_label} vs {dfn.name}'s {def_label}. "
-                f"{edge_text} Losses: {atk.name} -{atk_cas:,}, {dfn.name} -{def_cas:,}.{late_tag}"
+                f"{edge_text} Losses: {atk.name} -{atk_cas:,}, {dfn.name} -{def_cas:,}.{cap_tag}{surr_tag}{late_tag}"
             )
             reports.append(
                 BattleRoundReport(
@@ -708,21 +1028,65 @@ def resolve_battle(
                     defender_morale=round(dfn.morale, 1),
                     commander_controlled_player=player_commands_this_round,
                     narrative=narr,
+                    attacker_captured=atk_cap_rnd,
+                    defender_captured=def_cap_rnd,
                 )
             )
 
-            # Check for rout / break
+            # Check for rout / break (overwhelming encirclement shatters or captures most of the broken remnant)
             if dfn.troops <= 0 or dfn.morale < 18.0 or dfn.troops < dfn.initial_troops * 0.25:
                 winner_side = "attacker"
-                rout_extra = min(dfn.troops, int(dfn.troops * 0.14))
+                troop_adv = atk.troops / max(1, dfn.troops)
+                rout_severity = max(outmatched, troop_adv * 0.75)
+                rout_frac = _clamp(0.14 + max(0.0, rout_severity - 2.0) * 0.18, 0.14, 0.85)
+                rout_extra = min(dfn.troops, int(dfn.troops * rout_frac))
                 dfn.troops = max(0, dfn.troops - rout_extra)
-                reports[-1].narrative += f" {dfn.name}'s line broke in rout!"
+                rout_cap_share = _clamp(
+                    (0.55 if rout_severity >= 2.8 else 0.30)
+                    + max(0.0, atk.morale - dfn.morale) * 0.0025
+                    + max(0.0, atk.training - dfn.training) * 0.0025,
+                    0.25,
+                    0.75,
+                )
+                rout_captured = min(rout_extra, int(rout_extra * rout_cap_share))
+                def_total_captured += rout_captured
+                reports[-1].defender_captured += rout_captured
+                if rout_severity >= 2.8:
+                    overwhelming_victory = True
+                    rout_cap_txt = f" ({rout_captured:,} taken prisoner in the rout)" if rout_captured > 0 else ""
+                    reports[-1].narrative += (
+                        f" Overwhelmed and encircled, {dfn.name}'s remnant was shattered{rout_cap_txt}!"
+                    )
+                else:
+                    cap_note = f" ({rout_captured:,} captured)" if rout_captured > 0 else ""
+                    reports[-1].narrative += f" {dfn.name}'s line broke in rout{cap_note}!"
                 break
             if atk.troops <= 0 or atk.morale < 18.0 or atk.troops < atk.initial_troops * 0.25:
                 winner_side = "defender"
-                rout_extra = min(atk.troops, int(atk.troops * 0.14))
+                troop_adv = dfn.troops / max(1, atk.troops)
+                rout_severity = max(outmatched, troop_adv * 0.75)
+                rout_frac = _clamp(0.14 + max(0.0, rout_severity - 2.0) * 0.18, 0.14, 0.85)
+                rout_extra = min(atk.troops, int(atk.troops * rout_frac))
                 atk.troops = max(0, atk.troops - rout_extra)
-                reports[-1].narrative += f" {atk.name}'s line shattered in retreat!"
+                rout_cap_share = _clamp(
+                    (0.55 if rout_severity >= 2.8 else 0.30)
+                    + max(0.0, dfn.morale - atk.morale) * 0.0025
+                    + max(0.0, dfn.training - atk.training) * 0.0025,
+                    0.25,
+                    0.75,
+                )
+                rout_captured = min(rout_extra, int(rout_extra * rout_cap_share))
+                atk_total_captured += rout_captured
+                reports[-1].attacker_captured += rout_captured
+                if rout_severity >= 2.8:
+                    overwhelming_victory = True
+                    rout_cap_txt = f" ({rout_captured:,} taken prisoner in the rout)" if rout_captured > 0 else ""
+                    reports[-1].narrative += (
+                        f" Overwhelmed and encircled, {atk.name}'s small host was shattered{rout_cap_txt}!"
+                    )
+                else:
+                    cap_note = f" ({rout_captured:,} captured)" if rout_captured > 0 else ""
+                    reports[-1].narrative += f" {atk.name}'s line shattered in retreat{cap_note}!"
                 break
         else:
             # Decide after final round by remaining morale & casualty ratio
@@ -737,21 +1101,26 @@ def resolve_battle(
 
     atk_total_loss = max(0, atk.initial_troops - atk.troops)
     def_total_loss = max(0, dfn.initial_troops - dfn.troops)
+    atk_total_captured = min(atk_total_loss, atk_total_captured)
+    def_total_captured = min(def_total_loss, def_total_captured)
+
+    atk_cap_str = f", {atk_total_captured:,} captured" if atk_total_captured > 0 else ""
+    def_cap_str = f", {def_total_captured:,} captured" if def_total_captured > 0 else ""
 
     if winner_side == "attacker":
         summary = (
             f"VICTORY FOR {atk.name.upper()} on {event.terrain} ground! "
-            f"({atk.name} lost {atk_total_loss:,}; {dfn.name} lost {def_total_loss:,})."
+            f"({atk.name} lost {atk_total_loss:,}{atk_cap_str}; {dfn.name} lost {def_total_loss:,}{def_cap_str})."
         )
     elif winner_side == "defender":
         summary = (
             f"VICTORY FOR {dfn.name.upper()} on {event.terrain} ground! "
-            f"({dfn.name} lost {def_total_loss:,}; {atk.name} lost {atk_total_loss:,})."
+            f"({dfn.name} lost {def_total_loss:,}{def_cap_str}; {atk.name} lost {atk_total_loss:,}{atk_cap_str})."
         )
     else:
         summary = (
             f"BLOODY STALEMATE between {atk.name} and {dfn.name}! "
-            f"({atk.name} lost {atk_total_loss:,}; {dfn.name} lost {def_total_loss:,})."
+            f"({atk.name} lost {atk_total_loss:,}{atk_cap_str}; {dfn.name} lost {def_total_loss:,}{def_cap_str})."
         )
 
     return BattleResult(
@@ -769,7 +1138,26 @@ def resolve_battle(
         summary=summary,
         naval_report=naval_report,
         modifiers_summary=modifiers_summary,
+        overwhelming_victory=overwhelming_victory,
+        attacker_captured=atk_total_captured,
+        defender_captured=def_total_captured,
     )
+
+
+def _liberate_victors_captives(world: WorldState, victor: Nation, defeated: Nation) -> str | None:
+    """Return all military prisoners and raided civilian captives held by defeated back to victor."""
+    freed_mil = world.release_military_prisoners(defeated.id, victor.id)
+    freed_civ = world.release_civilian_captives(defeated.id, victor.id)
+    parts: list[str] = []
+    if freed_mil > 0:
+        parts.append(f"{freed_mil:,} captured soldiers")
+    if freed_civ > 0.0:
+        parts.append(f"{freed_civ:.1f}k raided civilians")
+    if not parts:
+        return None
+    msg = f"CAPTIVES LIBERATED! {' and '.join(parts)} returned home from {defeated.short_name} to {victor.short_name}!"
+    world.chronicle.append(f"Year {world.year}: {msg}")
+    return msg
 
 
 def apply_battle_and_campaign_outcome(
@@ -778,16 +1166,27 @@ def apply_battle_and_campaign_outcome(
     result: BattleResult,
     rng: random.Random,
 ) -> list[str]:
-    """Apply casualties, plunder, province conquest, tribute, and campaign progress to WorldState."""
+    """Apply casualties, prisoners, plunder, province conquest, tribute, and campaign progress to WorldState."""
     notes: list[str] = []
     atk = world.nations[campaign.attacker_id]
     dfn = world.nations[campaign.defender_id]
 
-    # Apply casualties to standing troops and population (no phantom troop floor!)
-    atk.standing_troops = max(0, atk.standing_troops - int(result.attacker_losses * 0.72))
-    dfn.standing_troops = max(0, dfn.standing_troops - int(result.defender_losses * 0.72))
-    atk.smallholders = max(6.0, atk.smallholders - result.attacker_losses / 1800.0)
-    dfn.smallholders = max(6.0, dfn.smallholders - result.defender_losses / 1800.0)
+    # Record captured troops as military prisoners held by the opposing realm
+    if result.attacker_captured > 0:
+        world.add_military_prisoners(dfn.id, atk.id, result.attacker_captured)
+    if result.defender_captured > 0:
+        world.add_military_prisoners(atk.id, dfn.id, result.defender_captured)
+
+    # Apply casualties to standing troops and population (captured soldiers are removed from standing ranks 100%,
+    # while killed/wounded use perm_frac and only non-captured losses permanently reduce smallholders)
+    atk_perm_frac = 0.92 if (result.overwhelming_victory and result.winner_side == "defender") else 0.72
+    def_perm_frac = 0.92 if (result.overwhelming_victory and result.winner_side == "attacker") else 0.72
+    atk_non_cap = max(0, result.attacker_losses - result.attacker_captured)
+    def_non_cap = max(0, result.defender_losses - result.defender_captured)
+    atk.standing_troops = max(0, atk.standing_troops - int(atk_non_cap * atk_perm_frac) - result.attacker_captured)
+    dfn.standing_troops = max(0, dfn.standing_troops - int(def_non_cap * def_perm_frac) - result.defender_captured)
+    atk.smallholders = max(6.0, atk.smallholders - atk_non_cap / 1800.0)
+    dfn.smallholders = max(6.0, dfn.smallholders - def_non_cap / 1800.0)
     atk.fleet = max(0, atk.fleet - result.attacker_fleet_losses)
     dfn.fleet = max(0, dfn.fleet - result.defender_fleet_losses)
 
@@ -809,7 +1208,21 @@ def apply_battle_and_campaign_outcome(
         atk.prestige = _clamp(atk.prestige + 4.5, 0.0, 100.0)
         dfn.prestige = _clamp(dfn.prestige - 4.0, 0.0, 100.0)
         dfn.stability = _clamp(dfn.stability - 4.5, 0.0, 100.0)
-        campaign.progress += 55.0 if campaign.objective == "raid" else 48.0
+        progress_gain = 55.0 if campaign.objective in ("raid", "naval_raid") else 48.0
+        if result.overwhelming_victory:
+            if dfn.standing_troops < 900:
+                # Shattered/undefended resistance collapses quickly rather than stalling a conquest or siege for years!
+                if campaign.objective == "conquer_border":
+                    progress_gain += 30.0
+                elif campaign.objective == "besiege_capital":
+                    progress_gain += 40.0 if (dfn.fortifications < 55.0 or campaign.turns_active >= 2) else 28.0
+                notes.append(
+                    f"DECISIVE COLLAPSE: With {dfn.short_name}'s remaining defenders shattered or in flight, "
+                    f"{atk.short_name}'s host swept forward rapidly!"
+                )
+            else:
+                progress_gain += 16.0
+        campaign.progress += progress_gain
     elif result.winner_side == "defender":
         dfn.general.battles_won += 1
         atk.general.battles_lost += 1
@@ -836,6 +1249,7 @@ def apply_battle_and_campaign_outcome(
         atk.grain_stores += plunder_grain
         dfn.smallholders -= captives
         atk.slaves += captives
+        world.add_civilian_captives(atk.id, dfn.id, captives)
         raid_cap_loss = min(2.5, max(0.0, dfn.greer.capital - 12.0))
         dfn.greer.capital -= raid_cap_loss
         dfn.greer.waste += raid_cap_loss
@@ -868,6 +1282,9 @@ def apply_battle_and_campaign_outcome(
             notes.append(
                 f"{dfn.short_name} bowed before {atk.short_name}, agreeing to pay {tribute_amt:.0f} annual tribute!"
             )
+            lib_msg = _liberate_victors_captives(world, atk, dfn)
+            if lib_msg:
+                notes.append(lib_msg)
             pair = world.pair_key(atk.id, dfn.id)
             if pair in world.wars:
                 world.wars.remove(pair)
@@ -889,6 +1306,9 @@ def apply_battle_and_campaign_outcome(
             f"{dfn.capital.upper()} HUMBLED! {atk.short_name} took {plunder:.0f} in spoils and imposed "
             f"{tribute_amt:.0f}/yr tribute on {dfn.short_name}!"
         )
+        lib_msg = _liberate_victors_captives(world, atk, dfn)
+        if lib_msg:
+            notes.append(lib_msg)
         pair = world.pair_key(atk.id, dfn.id)
         if pair in world.wars:
             world.wars.remove(pair)
@@ -1003,6 +1423,79 @@ def build_battle_events(world: WorldState) -> list[tuple[Campaign, BattleEvent]]
     return events
 
 
+def evaluate_transit_permission(
+    world: WorldState,
+    attacker_id: str,
+    target_id: str,
+    transit_id: str,
+) -> tuple[bool, str]:
+    """Evaluate whether AI realm transit_id grants military passage to attacker_id marching on target_id."""
+    transit = world.nations[transit_id]
+    attacker = world.nations[attacker_id]
+    target = world.nations[target_id]
+
+    if not transit.alive:
+        return True, f"{transit.short_name}'s abandoned borderlands lie unguarded"
+    if world.at_war(transit_id, attacker_id):
+        return False, f"at war with {attacker.short_name}"
+    if world.is_allied(transit_id, target_id):
+        return False, f"allied with {target.short_name}"
+    if world.is_allied(transit_id, attacker_id):
+        return True, f"honored alliance with {attacker.short_name}"
+    if world.at_war(transit_id, target_id):
+        return True, f"shares common enemy {target.short_name}"
+
+    rel_atk = world.relations[transit_id][attacker_id]
+    rel_tgt = world.relations[transit_id][target_id]
+    score = float(rel_atk) - float(rel_tgt) * 0.65 + (transit.friendliness - 5) * 2.0
+    if world.has_trade_pact(transit_id, attacker_id):
+        score += 12.0
+    if world.has_trade_pact(transit_id, target_id):
+        score -= 14.0
+    if attacker.standing_troops > transit.standing_troops * 1.6 and transit.warlikeness <= 5:
+        score += 8.0
+
+    if score >= 12.0:
+        return True, f"warm ties with {attacker.short_name} (Rel {rel_atk:+d})"
+
+    reasons: list[str] = []
+    if rel_atk < 10:
+        reasons.append(f"cool relations with {attacker.short_name} ({rel_atk:+d})")
+    if rel_tgt >= 10 or world.has_trade_pact(transit_id, target_id):
+        reasons.append(f"friendly/trade ties with {target.short_name} ({rel_tgt:+d})")
+    if not reasons:
+        reasons.append(f"reluctant to let foreign armies cross (Rel {rel_atk:+d})")
+    return False, "; ".join(reasons)
+
+
+def _ensure_war_state(world: WorldState, attacker_id: str, defender_id: str) -> tuple[bool, str, list[str]]:
+    """Declare war between attacker_id and defender_id if not already at war (respecting truces)."""
+    attacker = world.nations[attacker_id]
+    defender = world.nations[defender_id]
+    if world.at_war(attacker_id, defender_id):
+        return True, "", []
+    truce_left = world.truce_years(attacker_id, defender_id)
+    if truce_left > 0:
+        return False, f"Cannot attack {defender.short_name}: a Peace Truce holds for {truce_left} more year(s).", []
+    pair = world.pair_key(attacker_id, defender_id)
+    if pair in world.trade_pacts:
+        world.trade_pacts.remove(pair)
+    if pair in world.alliances:
+        world.alliances.remove(pair)
+        attacker.prestige = _clamp(attacker.prestige - 10.0, 0.0, 100.0)
+    for tid in (attacker_id, defender_id):
+        if tid in world.tributes and world.tributes[tid]["overlord"] in (attacker_id, defender_id):
+            del world.tributes[tid]
+    world.wars.append(pair)
+    new_rel = max(-100, min(-40, world.relations[attacker_id][defender_id] - 60))
+    world.relations[attacker_id][defender_id] = new_rel
+    world.relations[defender_id][attacker_id] = new_rel
+    ally_msgs = call_defensive_allies(world, attacker_id, defender_id)
+    for am in ally_msgs:
+        world.chronicle.append(f"Year {world.year}: {am}")
+    return True, "", ally_msgs
+
+
 def launch_player_campaign(
     world: WorldState,
     target_id: str,
@@ -1010,8 +1503,10 @@ def launch_player_campaign(
     troops: int,
     fleet: int,
     ruler_goes_with_army: bool,
+    transit_id: str | None = None,
+    force_passage: bool = False,
 ) -> tuple[bool, str]:
-    """Create a player military campaign; optionally declare war if not yet at war."""
+    """Create a player military campaign; checks third-party transit permission if non-adjacent."""
     player = world.nations[world.player_id]
     target = world.nations[target_id]
     if not target.alive:
@@ -1029,39 +1524,112 @@ def launch_player_campaign(
     if fleet < 0 or fleet > avail_fleet:
         return False, f"Invalid fleet commitment (available ships: {avail_fleet})."
 
-    route = get_route_info(player.id, target_id)
-    if route["route"] == "sea" and fleet < 8:
-        return False, f"An overseas campaign against {target.short_name} requires at least 8 warships to transport troops!"
+    actual_target_id = target_id
+    transit_note = ""
+    forced_blocker_name: str | None = None
+    granted_mids: list[Nation] = []
 
-    # Ensure war state (respecting Peace Truces!)
-    ally_msgs: list[str] = []
-    if not world.at_war(player.id, target_id):
-        truce_left = world.truce_years(player.id, target_id)
-        if truce_left > 0:
-            return False, f"Cannot attack {target.short_name}: a Peace Truce holds for {truce_left} more year(s)."
-        pair = world.pair_key(player.id, target_id)
-        if pair in world.trade_pacts:
-            world.trade_pacts.remove(pair)
-        if pair in world.alliances:
-            world.alliances.remove(pair)
-            player.prestige = _clamp(player.prestige - 10.0, 0.0, 100.0)
-        # Void any tribute between warring parties
-        for tid in (player.id, target_id):
-            if tid in world.tributes and world.tributes[tid]["overlord"] in (player.id, target_id):
-                del world.tributes[tid]
-        world.wars.append(pair)
-        new_rel = max(-100, min(-40, world.relations[player.id][target_id] - 60))
-        world.relations[player.id][target_id] = new_rel
-        world.relations[target_id][player.id] = new_rel
-        ally_msgs = call_defensive_allies(world, player.id, target_id)
-        for am in ally_msgs:
-            world.chronicle.append(f"Year {world.year}: {am}")
+    if is_direct_neighbor(player.id, target_id):
+        route = get_route_info(player.id, target_id)
+        if route["route"] == "sea" and fleet < 8:
+            return False, f"An overseas campaign against {target.short_name} requires at least 8 warships to transport troops!"
+    else:
+        # Non-adjacent target: must cross an intermediate realm!
+        all_routes = find_transit_routes(player.id, target_id, allow_sea=True)
+        if not all_routes:
+            return False, f"No overland or sea route exists to reach {target.short_name}."
+
+        selected_route: dict[str, object] | None = None
+        if transit_id is not None:
+            for r in all_routes:
+                if transit_id in r["transit_ids"]:  # type: ignore[operator]
+                    selected_route = r
+                    break
+            if selected_route is None:
+                return False, f"{world.nations[transit_id].short_name} does not lie on a route to {target.short_name}."
+        else:
+            # Prefer a route that matches available fleet and has willing transit countries
+            feasible = [r for r in all_routes if (not r["needs_sea"] or fleet >= 8)] or all_routes
+            for r in feasible:
+                mids: list[str] = list(r["transit_ids"])  # type: ignore[arg-type]
+                if all(evaluate_transit_permission(world, player.id, target_id, m)[0] for m in mids):
+                    selected_route = r
+                    break
+            if selected_route is None:
+                selected_route = feasible[0]
+
+        if selected_route["needs_sea"] and fleet < 8:
+            mid_names = ", ".join(world.nations[m].short_name for m in selected_route["transit_ids"])  # type: ignore[union-attr]
+            return (
+                False,
+                f"Reaching {target.short_name} via {mid_names} includes a sea crossing and requires at least 8 warships!",
+            )
+
+        # Request military passage from each living transit realm along the path
+        mids_list: list[str] = list(selected_route["transit_ids"])  # type: ignore[arg-type]
+        blocked_mid: str | None = None
+        blocked_reason = ""
+        for m_id in mids_list:
+            allowed, reason = evaluate_transit_permission(world, player.id, target_id, m_id)
+            if not allowed:
+                blocked_mid = m_id
+                blocked_reason = reason
+                break
+
+        if blocked_mid is not None:
+            blocker = world.nations[blocked_mid]
+            if not force_passage:
+                return (
+                    False,
+                    f"TRANSIT DENIED by {blocker.short_name} ({blocked_reason})! "
+                    f"Try another route, improve relations, or force passage through {blocker.short_name}.",
+                )
+            # Forcing passage redirects the army into war against the blocking realm!
+            if not is_direct_neighbor(player.id, blocked_mid):
+                return False, f"Cannot force passage directly into {blocker.short_name}."
+            actual_target_id = blocked_mid
+            target = blocker
+            route = get_route_info(player.id, blocked_mid)
+            if route["route"] == "sea" and fleet < 8:
+                return False, f"Forcing passage against {blocker.short_name} across the sea requires at least 8 warships!"
+            if objective == "besiege_capital":
+                objective = "conquer_border"
+            transit_note = (
+                f" PASSAGE FORCED! Defying {blocker.short_name}'s refusal ({blocked_reason}), "
+                f"your army crossed their border and sparked war!"
+            )
+            forced_blocker_name = blocker.short_name
+        else:
+            route = selected_route
+            granted_mids = [world.nations[m] for m in mids_list if world.nations[m].alive]
+            if granted_mids:
+                mid_names = ", ".join(m.short_name for m in granted_mids)
+                transit_note = f" (Granted military passage through {mid_names}.)"
+
+    # Ensure war state with actual target (respecting Peace Truces!) BEFORE mutating relations/chronicle
+    ok_war, war_err, ally_msgs = _ensure_war_state(world, player.id, actual_target_id)
+    if not ok_war:
+        return False, war_err
+
+    if forced_blocker_name is not None:
+        world.chronicle.append(
+            f"Year {world.year}: {player.short_name} forced military passage into {forced_blocker_name}, sparking war!"
+        )
+    for m in granted_mids:
+        if not world.is_allied(player.id, m.id):
+            r_val = int(_clamp(world.relations[player.id][m.id] + 3, -100, 100))
+            world.relations[player.id][m.id] = r_val
+            world.relations[m.id][player.id] = r_val
+        if m.id != target_id and not world.at_war(m.id, target_id):
+            t_rel = int(_clamp(world.relations[m.id][target_id] - 8, -100, 100))
+            world.relations[m.id][target_id] = t_rel
+            world.relations[target_id][m.id] = t_rel
 
     terrain = "coastal" if (objective == "naval_raid" and target.is_coastal) else str(route["terrain"])
     camp = Campaign(
         id=f"C{world.next_campaign_num}",
         attacker_id=player.id,
-        defender_id=target_id,
+        defender_id=actual_target_id,
         objective=objective,
         troops_committed=troops,
         fleet_committed=fleet,
@@ -1082,11 +1650,11 @@ def launch_player_campaign(
         player.ruler_location = camp.id
         return (
             True,
-            f"You take personal command of {troops:,} troops marching on {target.short_name} ({objective.replace('_', ' ')}).{garrison_note} "
+            f"You take personal command of {troops:,} troops marching on {target.short_name} ({objective.replace('_', ' ')}).{transit_note}{garrison_note} "
             f"If the campaign stretches into next year, {player.deputy.title} {player.deputy.name} will govern {player.capital}!{ally_suffix}",
         )
     return (
         True,
-        f"General {player.general.name} departs with {troops:,} troops toward {target.short_name} ({objective.replace('_', ' ')}).{garrison_note} "
+        f"General {player.general.name} departs with {troops:,} troops toward {target.short_name} ({objective.replace('_', ' ')}).{transit_note}{garrison_note} "
         f"You remain in {player.capital}.{ally_suffix}",
     )

@@ -336,7 +336,187 @@ def evaluate_peace_willingness(
     }
 
 
-def _conclude_peace(world: WorldState, player: Nation, target: Nation, pair: list[str]) -> None:
+PRISONER_EXCHANGE_MODES: dict[str, dict[str, str]] = {
+    "equal_military": {
+        "name": "Equal-Number Military Exchange",
+        "desc": "Swap an equal number of captured soldiers 1-for-1 (fair even during war).",
+    },
+    "equal_civilian": {
+        "name": "Equal-Number Civilian Exchange",
+        "desc": "Swap an equal number of raided civilian captives 1-for-1.",
+    },
+    "all_military": {
+        "name": "All-for-All Military Exchange",
+        "desc": "Both sides return every captured soldier they hold.",
+    },
+    "all_civilian": {
+        "name": "All-for-All Civilian Exchange",
+        "desc": "Both sides return every raided civilian captive they hold.",
+    },
+    "all_both": {
+        "name": "All-for-All Exchange (Military & Civilian)",
+        "desc": "Both sides release all captured soldiers AND all raided civilians together.",
+    },
+}
+
+
+def evaluate_prisoner_exchange(
+    world: WorldState,
+    player_id: str,
+    target_id: str,
+    mode: str,
+) -> dict[str, Any]:
+    """Evaluate a proposed prisoner exchange between player_id and target_id."""
+    target = world.nations[target_id]
+    p_holds_mil = world.get_military_prisoners(player_id, target_id)
+    t_holds_mil = world.get_military_prisoners(target_id, player_id)
+    p_holds_civ = world.get_civilian_captives(player_id, target_id)
+    t_holds_civ = world.get_civilian_captives(target_id, player_id)
+
+    mil_to_player = 0
+    mil_to_target = 0
+    civ_to_player = 0.0
+    civ_to_target = 0.0
+
+    if mode == "equal_military":
+        swap = min(p_holds_mil, t_holds_mil)
+        mil_to_player = swap
+        mil_to_target = swap
+    elif mode == "equal_civilian":
+        swap_c = round(min(p_holds_civ, t_holds_civ), 2)
+        civ_to_player = swap_c
+        civ_to_target = swap_c
+    elif mode == "all_military":
+        mil_to_player = t_holds_mil
+        mil_to_target = p_holds_mil
+    elif mode == "all_civilian":
+        civ_to_player = round(t_holds_civ, 2)
+        civ_to_target = round(p_holds_civ, 2)
+    elif mode == "all_both":
+        mil_to_player = t_holds_mil
+        mil_to_target = p_holds_mil
+        civ_to_player = round(t_holds_civ, 2)
+        civ_to_target = round(p_holds_civ, 2)
+
+    has_anything = (mil_to_player + mil_to_target) > 0 or (civ_to_player + civ_to_target) > 0.01
+    if not has_anything:
+        return {
+            "possible": False,
+            "accepted": False,
+            "mil_to_player": 0,
+            "mil_to_target": 0,
+            "civ_to_player": 0.0,
+            "civ_to_target": 0.0,
+            "reason": "no eligible prisoners held for this exchange type",
+        }
+
+    rel = world.relations[player_id][target_id]
+    # Compare value target receives vs value target gives up (500 soldiers ~ 1.0k civilians)
+    target_gain = mil_to_target / 500.0 + civ_to_target
+    target_give = mil_to_player / 500.0 + civ_to_player
+
+    if mode in ("equal_military", "equal_civilian"):
+        # Strictly 1-for-1 exchanges are mutually fair and almost always accepted!
+        accepted = True
+        reason = "equal 1-for-1 exchange"
+    else:
+        # All-for-all: target accepts readily if getting at least ~85% of what it releases,
+        # or if relations are warm / target is desperate for manpower/stability.
+        if target_give <= 0.001 or target_gain >= target_give * 0.85:
+            accepted = True
+            reason = "favorable or balanced exchange"
+        else:
+            gap = target_give - target_gain
+            score = (
+                rel * 0.45
+                + (target.friendliness - 5) * 3.0
+                + (12.0 if target.standing_troops < 3000 and mil_to_target > 0 else 0.0)
+                + (10.0 if target.greer.collapse_stage >= 2 else 0.0)
+                - gap * 18.0
+                - (12.0 if world.at_war(player_id, target_id) else 0.0)
+            )
+            accepted = score >= 0.0
+            reason = (
+                "diplomatic goodwill bridged the gap"
+                if accepted
+                else "they hold far more of your captives than you hold of theirs"
+            )
+
+    return {
+        "possible": True,
+        "accepted": accepted,
+        "mil_to_player": mil_to_player,
+        "mil_to_target": mil_to_target,
+        "civ_to_player": civ_to_player,
+        "civ_to_target": civ_to_target,
+        "reason": reason,
+    }
+
+
+def prisoner_exchange_action(
+    world: WorldState,
+    target_id: str,
+    mode: str,
+    rng: random.Random,
+) -> tuple[bool, str]:
+    """Propose a prisoner exchange (equal military, equal civilian, all military, all civilian, or all both)."""
+    player = world.nations[world.player_id]
+    target = world.nations[target_id]
+    if not target.alive:
+        return False, f"{target.short_name} is no longer active."
+    if mode not in PRISONER_EXCHANGE_MODES:
+        return False, "Unknown prisoner exchange mode."
+
+    exch_key = f"exchange:{target_id}"
+    if exch_key in world.turn_actions_used:
+        return False, f"You have already negotiated a prisoner exchange with {target.short_name} this year."
+
+    info = evaluate_prisoner_exchange(world, player.id, target_id, mode)
+    if not info["possible"]:
+        return False, f"Cannot propose {PRISONER_EXCHANGE_MODES[mode]['name']}: {info['reason']}."
+
+    if not info["accepted"]:
+        return (
+            False,
+            f"{target.short_name} declined the {PRISONER_EXCHANGE_MODES[mode]['name']} ({info['reason']}). "
+            f"Consider an equal-number exchange or offering both military and civilian captives together.",
+        )
+
+    world.turn_actions_used.append(exch_key)
+    all_mil = mode in ("all_military", "all_both")
+    all_civ = mode in ("all_civilian", "all_both")
+    got_mil = world.release_military_prisoners(target_id, player.id, None if all_mil else info["mil_to_player"]) if info["mil_to_player"] > 0 else 0
+    gave_mil = world.release_military_prisoners(player.id, target_id, None if all_mil else info["mil_to_target"]) if info["mil_to_target"] > 0 else 0
+    got_civ = world.release_civilian_captives(target_id, player.id, None if all_civ else info["civ_to_player"]) if info["civ_to_player"] > 0 else 0.0
+    gave_civ = world.release_civilian_captives(player.id, target_id, None if all_civ else info["civ_to_target"]) if info["civ_to_target"] > 0 else 0.0
+
+    rel = world.relations[player.id][target_id]
+    new_rel = int(_clamp(rel + 4, -100, 100))
+    world.relations[player.id][target_id] = new_rel
+    world.relations[target_id][player.id] = new_rel
+
+    got_parts: list[str] = []
+    if got_mil > 0:
+        got_parts.append(f"{got_mil:,} soldiers")
+    if got_civ > 0.0:
+        got_parts.append(f"{got_civ:.1f}k civilians")
+    gave_parts: list[str] = []
+    if gave_mil > 0:
+        gave_parts.append(f"{gave_mil:,} soldiers")
+    if gave_civ > 0.0:
+        gave_parts.append(f"{gave_civ:.1f}k civilians")
+
+    got_str = " and ".join(got_parts) if got_parts else "none"
+    gave_str = " and ".join(gave_parts) if gave_parts else "none"
+    summary = (
+        f"PRISONER EXCHANGE COMPLETE with {target.short_name}! "
+        f"{player.short_name} recovered {got_str}; {target.short_name} recovered {gave_str} (relations +4)."
+    )
+    world.chronicle.append(f"Year {world.year}: {summary}")
+    return True, summary
+
+
+def _conclude_peace(world: WorldState, player: Nation, target: Nation, pair: list[str]) -> str:
     if pair in world.wars:
         world.wars.remove(pair)
     world.set_truce(player.id, target.id, 4)
@@ -347,6 +527,26 @@ def _conclude_peace(world: WorldState, player: Nation, target: Nation, pair: lis
     new_rel = int(_clamp(rel + 15, -100, 100))
     world.relations[player.id][target.id] = new_rel
     world.relations[target.id][player.id] = new_rel
+
+    # Return all prisoners on both sides when peace is declared!
+    returned = world.return_all_prisoners_between(player.id, target.id)
+    p_parts: list[str] = []
+    if returned["mil_to_a"] > 0:
+        p_parts.append(f"{returned['mil_to_a']:,} soldiers")
+    if returned["civ_to_a"] > 0.0:
+        p_parts.append(f"{returned['civ_to_a']:.1f}k civilians")
+    t_parts: list[str] = []
+    if returned["mil_to_b"] > 0:
+        t_parts.append(f"{returned['mil_to_b']:,} soldiers")
+    if returned["civ_to_b"] > 0.0:
+        t_parts.append(f"{returned['civ_to_b']:.1f}k civilians")
+    if not p_parts and not t_parts:
+        return ""
+    return (
+        f" All prisoners returned on both sides "
+        f"({player.short_name} recovered {' & '.join(p_parts) or 'none'}; "
+        f"{target.short_name} recovered {' & '.join(t_parts) or 'none'})."
+    )
 
 
 def diplomacy_action(world: WorldState, target_id: str, action: str, rng: random.Random) -> tuple[bool, str]:
@@ -439,9 +639,11 @@ def diplomacy_action(world: WorldState, target_id: str, action: str, rng: random
         score = info["score"]
         accepted = score >= 0.0 or (score >= -8.0 and rng.random() < (score + 10.0) / 25.0)
         if accepted:
-            _conclude_peace(world, player, target, pair)
-            world.chronicle.append(f"Year {world.year}: Peace concluded between {player.short_name} and {target.short_name} (4-yr truce).")
-            return True, f"PEACE TREATY signed with {target.name} (4-year truce)! Armies stand down."
+            prisoner_note = _conclude_peace(world, player, target, pair)
+            world.chronicle.append(
+                f"Year {world.year}: Peace concluded between {player.short_name} and {target.short_name} (4-yr truce).{prisoner_note}"
+            )
+            return True, f"PEACE TREATY signed with {target.name} (4-year truce)! Armies stand down.{prisoner_note}"
         reason_str = "; ".join(info["reasons"]) if info["reasons"] else "they believe they can still win more"
         indemnity_hint = (
             f" Offering a War Indemnity of {info['required_indemnity']:.0f} {player.currency_name} would secure peace."
@@ -466,13 +668,13 @@ def diplomacy_action(world: WorldState, target_id: str, action: str, rng: random
             )
         player.treasury -= cost
         target.treasury += cost
-        _conclude_peace(world, player, target, pair)
+        prisoner_note = _conclude_peace(world, player, target, pair)
         world.chronicle.append(
-            f"Year {world.year}: {player.short_name} paid {cost:.0f} {player.currency_name} war indemnity for peace with {target.short_name} (4-yr truce)."
+            f"Year {world.year}: {player.short_name} paid {cost:.0f} {player.currency_name} war indemnity for peace with {target.short_name} (4-yr truce).{prisoner_note}"
         )
         return (
             True,
-            f"PEACE BOUGHT WITH INDEMNITY! Paid {cost:.0f} {player.currency_name} to {target.name} (4-year truce); armies stand down.",
+            f"PEACE BOUGHT WITH INDEMNITY! Paid {cost:.0f} {player.currency_name} to {target.name} (4-year truce); armies stand down.{prisoner_note}",
         )
 
     return False, "Unknown diplomatic action."
@@ -490,6 +692,7 @@ def simulate_year(
     deputy_already_ran: bool = False,
     battle_announce_fn: Callable[[BattleEvent, Campaign], None] | None = None,
     pre_battle_brief_fn: Callable[[str, str], None] | None = None,
+    transit_prompt_fn: Callable[[str, str, int, bool], bool] | None = None,
 ) -> YearSummary:
     """
     Advance the entire world by 1 year:
@@ -520,13 +723,35 @@ def simulate_year(
         if nid != world.player_id and nation.alive:
             ai_notes = run_ai_domestic_policy(nation, world, rng)
             summary.world_news.extend(ai_notes)
-    diplo_notes = run_ai_diplomacy_and_campaigns(world, rng)
+    diplo_notes = run_ai_diplomacy_and_campaigns(world, rng, transit_prompt_fn=transit_prompt_fn)
     for note in diplo_notes:
         if (player.name in note or player.short_name in note) and any(
-            k in note for k in ("WAR DECLARED", "SURPRISE ATTACK", "ALLIANCE HONORED", "ALLIANCE BROKEN", "ALLIANCE UNDERMINED", "dispatched")
+            k in note
+            for k in (
+                "WAR DECLARED",
+                "SURPRISE ATTACK",
+                "ALLIANCE HONORED",
+                "ALLIANCE BROKEN",
+                "ALLIANCE UNDERMINED",
+                "PASSAGE GRANTED",
+                "PASSAGE DENIED",
+                "PASSAGE BLOCKED",
+                "PASSAGE FORCED",
+                "dispatched",
+            )
         ):
             summary.player_notes.append(note)
-            if any(k in note for k in ("WAR DECLARED", "SURPRISE ATTACK", "ALLIANCE HONORED", "ALLIANCE BROKEN", "ALLIANCE UNDERMINED")):
+            if any(
+                k in note
+                for k in (
+                    "WAR DECLARED",
+                    "SURPRISE ATTACK",
+                    "ALLIANCE HONORED",
+                    "ALLIANCE BROKEN",
+                    "ALLIANCE UNDERMINED",
+                    "PASSAGE FORCED",
+                )
+            ):
                 world.chronicle.append(f"Year {world.year}: {note}")
         else:
             summary.world_news.append(note)
@@ -619,6 +844,11 @@ def simulate_year(
         # Check extreme societal collapse / extinction
         if nation.total_population < 12.0 or (nation.provinces <= 0):
             nation.alive = False
+            # Release any military or civilian prisoners held by the collapsed realm back to living homes
+            for orig_id in list(world.military_prisoners.get(nid, {}).keys()):
+                world.release_military_prisoners(nid, orig_id)
+            for orig_id in list(world.civilian_captives.get(nid, {}).keys()):
+                world.release_civilian_captives(nid, orig_id)
             msg = f"{nation.name} has fractured into scattered villages and vanished as a great power!"
             world.chronicle.append(f"Year {world.year}: {msg}")
             if nid == world.player_id:

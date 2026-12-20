@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import deque
+
 from kalyria.models import (
     Deputy,
     General,
@@ -256,11 +258,72 @@ GEOGRAPHY: dict[str, dict[str, dict[str, object]]] = {
 }
 
 
+def is_direct_neighbor(src: str, dst: str) -> bool:
+    """Return True if dst is directly reachable from src without crossing a third nation."""
+    return dst in GEOGRAPHY.get(src, {})
+
+
+def find_transit_routes(src: str, dst: str, allow_sea: bool = True) -> list[dict[str, object]]:
+    """Return shortest transit routes between non-adjacent nations (empty list if direct neighbors)."""
+    if src == dst or is_direct_neighbor(src, dst) or src not in GEOGRAPHY or dst not in GEOGRAPHY:
+        return []
+
+    def _bfs(sea_ok: bool) -> list[list[str]]:
+        q: deque[list[str]] = deque([[src]])
+        found: list[list[str]] = []
+        best_len: int | None = None
+        while q:
+            path = q.popleft()
+            if best_len is not None and len(path) > best_len:
+                break
+            cur = path[-1]
+            if cur == dst:
+                best_len = len(path)
+                found.append(path)
+                continue
+            for nb, info in GEOGRAPHY.get(cur, {}).items():
+                if nb in path:
+                    continue
+                if not sea_ok and info["route"] == "sea":
+                    continue
+                q.append(path + [nb])
+        return found
+
+    # Collect shortest paths; include land-only shortest paths first, plus sea-enabled shortest paths if allowed
+    raw_paths = _bfs(sea_ok=allow_sea)
+    routes: list[dict[str, object]] = []
+    for path in raw_paths:
+        legs = [GEOGRAPHY[path[i]][path[i + 1]] for i in range(len(path) - 1)]
+        needs_sea = any(leg["route"] == "sea" for leg in legs)
+        routes.append(
+            {
+                "path": path,
+                "transit_ids": path[1:-1],
+                "needs_sea": needs_sea,
+                "distance": max(2, len(path) - 1),
+                "terrain": str(legs[-1]["terrain"]),
+                "route": "sea" if needs_sea else "land",
+            }
+        )
+    # Prefer land-only routes over sea routes of the same length
+    routes.sort(key=lambda r: (bool(r["needs_sea"]), int(r["distance"]), str(r["transit_ids"])))
+    return routes
+
+
 def get_route_info(src: str, dst: str) -> dict[str, object]:
     """Return distance_years, terrain, and route kind between two nations."""
     if dst in GEOGRAPHY.get(src, {}):
         return GEOGRAPHY[src][dst]
-    # Non-adjacent nations require a long 2-year expedition
+    # Non-adjacent nations: derive from shortest transit route if available
+    transit_routes = find_transit_routes(src, dst, allow_sea=True)
+    if transit_routes:
+        best = transit_routes[0]
+        return {
+            "distance": int(best["distance"]),
+            "terrain": str(best["terrain"]),
+            "route": "sea" if best["needs_sea"] else "transit",
+            "transit_ids": list(best["transit_ids"]),
+        }
     return {"distance": 2, "terrain": "plain", "route": "distant"}
 
 

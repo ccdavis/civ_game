@@ -246,6 +246,8 @@ class WorldState:
     tributes: dict[str, dict[str, Any]] = field(default_factory=dict)  # tributary -> {overlord, amount}
     truces: dict[str, int] = field(default_factory=dict)  # "a:b" -> years remaining
     undermined_alliances: dict[str, int] = field(default_factory=dict)  # "a:b" -> years of alliance discord/unrest
+    military_prisoners: dict[str, dict[str, int]] = field(default_factory=dict)  # holder_id -> {origin_id: soldiers}
+    civilian_captives: dict[str, dict[str, float]] = field(default_factory=dict)  # holder_id -> {origin_id: pop_k}
     turn_actions_used: list[str] = field(default_factory=list)
     campaigns: list[Campaign] = field(default_factory=list)
     chronicle: list[str] = field(default_factory=list)
@@ -309,6 +311,78 @@ class WorldState:
                 res.append(a)
         return res
 
+    def get_military_prisoners(self, holder_id: str, origin_id: str) -> int:
+        return int(self.military_prisoners.get(holder_id, {}).get(origin_id, 0))
+
+    def get_civilian_captives(self, holder_id: str, origin_id: str) -> float:
+        return float(self.civilian_captives.get(holder_id, {}).get(origin_id, 0.0))
+
+    def add_military_prisoners(self, holder_id: str, origin_id: str, count: int) -> None:
+        if count <= 0 or holder_id == origin_id:
+            return
+        bucket = self.military_prisoners.setdefault(holder_id, {})
+        bucket[origin_id] = int(bucket.get(origin_id, 0)) + int(count)
+
+    def add_civilian_captives(self, holder_id: str, origin_id: str, amount_k: float) -> None:
+        if amount_k <= 0.0 or holder_id == origin_id:
+            return
+        bucket = self.civilian_captives.setdefault(holder_id, {})
+        bucket[origin_id] = round(float(bucket.get(origin_id, 0.0)) + float(amount_k), 3)
+
+    def release_military_prisoners(self, holder_id: str, origin_id: str, count: int | None = None) -> int:
+        """Release up to `count` (or all if None) military prisoners held by holder_id back to origin_id."""
+        held = self.get_military_prisoners(holder_id, origin_id)
+        if held <= 0:
+            return 0
+        to_release = held if count is None else max(0, min(held, int(count)))
+        if to_release <= 0:
+            return 0
+        rem = held - to_release
+        if rem > 0:
+            self.military_prisoners[holder_id][origin_id] = rem
+        else:
+            self.military_prisoners.get(holder_id, {}).pop(origin_id, None)
+            if holder_id in self.military_prisoners and not self.military_prisoners[holder_id]:
+                del self.military_prisoners[holder_id]
+        origin = self.nations.get(origin_id)
+        if origin is not None and origin.alive:
+            origin.standing_troops += to_release
+        return to_release
+
+    def release_civilian_captives(self, holder_id: str, origin_id: str, amount_k: float | None = None) -> float:
+        """Release up to `amount_k` (or all if None) civilian captives held by holder_id back to origin_id."""
+        held = self.get_civilian_captives(holder_id, origin_id)
+        if held <= 0.0:
+            return 0.0
+        to_release = held if amount_k is None else max(0.0, min(held, float(amount_k)))
+        if to_release <= 0.0:
+            return 0.0
+        rem = round(max(0.0, held - to_release), 3)
+        if rem > 0.01:
+            self.civilian_captives[holder_id][origin_id] = rem
+        else:
+            self.civilian_captives.get(holder_id, {}).pop(origin_id, None)
+            if holder_id in self.civilian_captives and not self.civilian_captives[holder_id]:
+                del self.civilian_captives[holder_id]
+        holder = self.nations.get(holder_id)
+        origin = self.nations.get(origin_id)
+        actual = to_release
+        if holder is not None:
+            actual = min(to_release, max(0.0, holder.slaves))
+            holder.slaves = max(0.0, holder.slaves - actual)
+        if origin is not None and origin.alive and actual > 0.0:
+            origin.smallholders += actual
+        return round(actual, 2)
+
+    def return_all_prisoners_between(self, a_id: str, b_id: str) -> dict[str, Any]:
+        """Return all military and civilian prisoners held on both sides between a_id and b_id."""
+        return {
+            "mil_to_a": self.release_military_prisoners(b_id, a_id),
+            "mil_to_b": self.release_military_prisoners(a_id, b_id),
+            "civ_to_a": self.release_civilian_captives(b_id, a_id),
+            "civ_to_b": self.release_civilian_captives(a_id, b_id),
+        }
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
@@ -338,6 +412,14 @@ class WorldState:
             tributes=data.get("tributes", {}),
             truces=data.get("truces", {}),
             undermined_alliances=data.get("undermined_alliances", {}),
+            military_prisoners={
+                h: {o: int(v) for o, v in inner.items()}
+                for h, inner in data.get("military_prisoners", {}).items()
+            },
+            civilian_captives={
+                h: {o: float(v) for o, v in inner.items()}
+                for h, inner in data.get("civilian_captives", {}).items()
+            },
             turn_actions_used=data.get("turn_actions_used", []),
             campaigns=campaigns,
             chronicle=data.get("chronicle", []),

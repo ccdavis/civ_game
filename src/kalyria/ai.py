@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import random
+from typing import Callable
 
-from kalyria.military import call_defensive_allies
+from kalyria.military import call_defensive_allies, evaluate_transit_permission
 from kalyria.models import Campaign, Nation, WorldState
-from kalyria.world_data import DOCTRINES, GEOGRAPHY, get_route_info
+from kalyria.world_data import DOCTRINES, GEOGRAPHY, find_transit_routes, get_route_info, is_direct_neighbor
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
@@ -97,7 +98,194 @@ def run_ai_domestic_policy(nation: Nation, world: WorldState, rng: random.Random
     return notes
 
 
-def run_ai_diplomacy_and_campaigns(world: WorldState, rng: random.Random) -> list[str]:
+def _declare_ai_war(world: WorldState, attacker_id: str, target_id: str) -> list[str]:
+    """Establish formal war state between AI attacker and target, calling target's defensive allies."""
+    pair = world.pair_key(attacker_id, target_id)
+    if pair in world.trade_pacts:
+        world.trade_pacts.remove(pair)
+    if pair in world.alliances:
+        world.alliances.remove(pair)
+    for tid in (attacker_id, target_id):
+        if tid in world.tributes and world.tributes[tid]["overlord"] in (attacker_id, target_id):
+            del world.tributes[tid]
+    if pair not in world.wars:
+        world.wars.append(pair)
+    new_rel = int(_clamp(min(-40, world.relations[attacker_id][target_id] - 60), -100, 100))
+    world.relations[attacker_id][target_id] = new_rel
+    world.relations[target_id][attacker_id] = new_rel
+    return call_defensive_allies(world, attacker_id, target_id)
+
+
+def _resolve_ai_transit(
+    world: WorldState,
+    nid: str,
+    enemy_id: str,
+    commit: int,
+    avail_ships: int,
+    rng: random.Random,
+    transit_prompt_fn: Callable[[str, str, int, bool], bool] | None = None,
+) -> tuple[str | None, dict[str, object] | None, list[str]]:
+    """Negotiate transit permission for a non-adjacent AI campaign.
+
+    Returns (effective_target_id, chosen_route, notes).
+    effective_target_id may be None (march aborted), enemy_id (granted or went around),
+    or a blocking transit nation's id (passage forced, sparking war!).
+    """
+    nation = world.nations[nid]
+    enemy = world.nations[enemy_id]
+    routes = find_transit_routes(nid, enemy_id, allow_sea=(avail_ships >= 8))
+    if not routes:
+        return None, None, []
+
+    player_id = world.player_id
+    player = world.nations[player_id]
+
+    ai_only_routes = [r for r in routes if player_id not in r["transit_ids"]]  # type: ignore[operator]
+    player_routes = [r for r in routes if player_id in r["transit_ids"]]  # type: ignore[operator]
+
+    def _route_willing_ai(r: dict[str, object]) -> bool:
+        mids: list[str] = list(r["transit_ids"])  # type: ignore[arg-type]
+        return all(evaluate_transit_permission(world, nid, enemy_id, m)[0] for m in mids)
+
+    def _route_rel_score(r: dict[str, object]) -> tuple[int, int]:
+        mids: list[str] = list(r["transit_ids"])  # type: ignore[arg-type]
+        min_rel = min(world.relations[nid][m] for m in mids if world.nations[m].alive) if any(world.nations[m].alive for m in mids) else 100
+        return (0 if not r["needs_sea"] else 1, -min_rel)
+
+    willing_ai = sorted([r for r in ai_only_routes if _route_willing_ai(r)], key=_route_rel_score)
+    best_willing_ai = willing_ai[0] if willing_ai else None
+
+    # Prefer a willing AI route if available and at least as attractive as asking the player
+    if best_willing_ai is not None:
+        prefer_ai_route = (
+            not player_routes
+            or not player.alive
+            or world.at_war(nid, player_id)
+            or (not best_willing_ai["needs_sea"] and all(r["needs_sea"] for r in player_routes))
+        )
+        if not prefer_ai_route:
+            ai_mid = best_willing_ai["transit_ids"][0]  # type: ignore[index]
+            if world.is_allied(nid, ai_mid) or world.relations[nid][ai_mid] >= world.relations[nid][player_id] + 10:
+                prefer_ai_route = True
+        if prefer_ai_route:
+            living_mids = [world.nations[m].short_name for m in best_willing_ai["transit_ids"] if world.nations[m].alive]  # type: ignore[union-attr]
+            via_str = f" through {', '.join(living_mids)}" if living_mids else ""
+            return (
+                enemy_id,
+                best_willing_ai,
+                [f"{nation.short_name} secured passage{via_str} to march {commit:,} troops against {enemy.short_name}."],
+            )
+
+    # Otherwise, if a route crosses the player's territory, ask the player!
+    if player_routes and player.alive and not world.at_war(nid, player_id):
+        p_route = player_routes[0]
+        other_mids = [m for m in p_route["transit_ids"] if m != player_id]  # type: ignore[union-attr]
+        if all(evaluate_transit_permission(world, nid, enemy_id, m)[0] for m in other_mids):
+            can_go_around = best_willing_ai is not None
+            if transit_prompt_fn is not None:
+                granted = transit_prompt_fn(nid, enemy_id, commit, can_go_around)
+            else:
+                granted, _ = evaluate_transit_permission(world, nid, enemy_id, player_id)
+
+            if granted:
+                new_r_atk = int(_clamp(world.relations[player_id][nid] + 8, -100, 100))
+                world.relations[player_id][nid] = new_r_atk
+                world.relations[nid][player_id] = new_r_atk
+                new_r_tgt = int(_clamp(world.relations[player_id][enemy_id] - 12, -100, 100))
+                world.relations[player_id][enemy_id] = new_r_tgt
+                world.relations[enemy_id][player_id] = new_r_tgt
+                return (
+                    enemy_id,
+                    p_route,
+                    [
+                        f"PASSAGE GRANTED: {nation.short_name} marched {commit:,} troops through {player.short_name} "
+                        f"toward {enemy.short_name} (relations: {nation.short_name} +8, {enemy.short_name} -12)."
+                    ],
+                )
+
+            # Player denied passage!
+            new_r_atk = int(_clamp(world.relations[player_id][nid] - 10, -100, 100))
+            world.relations[player_id][nid] = new_r_atk
+            world.relations[nid][player_id] = new_r_atk
+            new_r_tgt = int(_clamp(world.relations[player_id][enemy_id] + 6, -100, 100))
+            world.relations[player_id][enemy_id] = new_r_tgt
+            world.relations[enemy_id][player_id] = new_r_tgt
+
+            # Go around if a willing alternate route exists!
+            if best_willing_ai is not None:
+                alt_names = ", ".join(world.nations[m].short_name for m in best_willing_ai["transit_ids"] if world.nations[m].alive)  # type: ignore[union-attr]
+                return (
+                    enemy_id,
+                    best_willing_ai,
+                    [
+                        f"PASSAGE DENIED: Barred from {player.short_name}, {nation.short_name} marched around through "
+                        f"{alt_names} to reach {enemy.short_name} (relations: {nation.short_name} -10, {enemy.short_name} +6)."
+                    ],
+                )
+
+            # No detour: decide rationally whether to force passage (war!) or call off the march
+            player_deployed = sum(c.troops_committed for c in world.campaigns if c.attacker_id == player_id)
+            player_home = max(0, player.standing_troops - player_deployed)
+            direct_to_player = is_direct_neighbor(nid, player_id)
+            direct_route = get_route_info(nid, player_id) if direct_to_player else None
+            can_reach_player = direct_route is not None and (direct_route["route"] != "sea" or avail_ships >= 8)
+            can_force = (
+                can_reach_player
+                and world.truce_years(nid, player_id) == 0
+                and not world.is_allied(nid, player_id)
+                and nation.warlikeness >= 7
+                and world.relations[nid][player_id] <= -5
+                and len(world.enemies_of(nid)) <= 2
+                and commit >= max(2000, int(player_home * 0.90))
+            )
+            force_prob = 0.55 if world.relations[nid][player_id] <= -25 else 0.30
+            if can_force and rng.random() < force_prob:
+                ally_notes = _declare_ai_war(world, nid, player_id)
+                notes = [
+                    f"PASSAGE FORCED! Defying {player.short_name}'s refusal, {nation.name} violated your borders "
+                    f"with {commit:,} troops under {nation.general.name}—sparking war!"
+                ] + ally_notes
+                return player_id, direct_route, notes
+
+            return (
+                None,
+                None,
+                [
+                    f"PASSAGE BLOCKED: Respecting {player.short_name}'s refusal, {nation.short_name} called off its "
+                    f"march against {enemy.short_name} (relations: {nation.short_name} -10, {enemy.short_name} +6)."
+                ],
+            )
+
+    # All AI-only routes were denied: usually abort rationally; very warlike/strong empires may occasionally force passage
+    if ai_only_routes and nation.warlikeness >= 8 and len(world.enemies_of(nid)) <= 1:
+        for r in ai_only_routes:
+            blocker_id = r["transit_ids"][0]  # type: ignore[index]
+            blocker = world.nations[blocker_id]
+            if (
+                blocker.alive
+                and is_direct_neighbor(nid, blocker_id)
+                and not world.is_allied(nid, blocker_id)
+                and world.truce_years(nid, blocker_id) == 0
+                and world.relations[nid][blocker_id] <= -15
+                and commit >= max(2500, int(blocker.standing_troops * 1.25))
+            ):
+                b_route = get_route_info(nid, blocker_id)
+                if (b_route["route"] != "sea" or avail_ships >= 8) and rng.random() < 0.20:
+                    ally_notes = _declare_ai_war(world, nid, blocker_id)
+                    notes = [
+                        f"PASSAGE FORCED: Denied transit by {blocker.short_name}, {nation.short_name} marched across "
+                        f"their border with {commit:,} troops, sparking war!"
+                    ] + ally_notes
+                    return blocker_id, b_route, notes
+
+    return None, None, []
+
+
+def run_ai_diplomacy_and_campaigns(
+    world: WorldState,
+    rng: random.Random,
+    transit_prompt_fn: Callable[[str, str, int, bool], bool] | None = None,
+) -> list[str]:
     """AI competitor nations sign trade pacts, declare wars, make peace, and launch campaigns."""
     chronicle_notes: list[str] = []
     alive_ids = [nid for nid, n in world.nations.items() if n.alive]
@@ -251,7 +439,7 @@ def run_ai_diplomacy_and_campaigns(world: WorldState, rng: random.Random) -> lis
                         newly_declared_pairs.add((ap[0], ap[1]))
 
         # 3. Launch campaigns against existing enemies if none active
-        for enemy_id in world.enemies_of(nid):
+        for enemy_id in list(world.enemies_of(nid)):
             pair = world.pair_key(nid, enemy_id)
             if (pair[0], pair[1]) in newly_declared_pairs:
                 # Formal wars declared this turn wait until next season (surprise attacks already launched above!)
@@ -263,24 +451,42 @@ def run_ai_diplomacy_and_campaigns(world: WorldState, rng: random.Random) -> lis
                 if rng.random() >= 0.65:
                     continue
 
-                route = get_route_info(nid, enemy_id)
                 already_ships = sum(c.fleet_committed for c in world.campaigns if c.attacker_id == nid)
                 avail_ships = max(0, nation.fleet - already_ships)
-                if route["route"] == "sea" and avail_ships < 8:
-                    continue  # Cannot launch overseas invasion without transport fleet
                 commit = int(avail_troops * rng.uniform(0.55, 0.78))
+
+                eff_target_id = enemy_id
+                transit_notes: list[str] = []
+                if is_direct_neighbor(nid, enemy_id):
+                    route = get_route_info(nid, enemy_id)
+                    if route["route"] == "sea" and avail_ships < 8:
+                        continue  # Cannot launch overseas invasion without transport fleet
+                else:
+                    eff_target_id, chosen_route, transit_notes = _resolve_ai_transit(
+                        world, nid, enemy_id, commit, avail_ships, rng, transit_prompt_fn=transit_prompt_fn
+                    )
+                    chronicle_notes.extend(transit_notes)
+                    if eff_target_id is None or chosen_route is None:
+                        continue
+                    route = chosen_route
+                    if eff_target_id != enemy_id:
+                        # Redirected into forced-passage clash against blocking realm; skip if already marching on them
+                        if any(c.attacker_id == nid and c.defender_id == eff_target_id for c in world.campaigns):
+                            continue
+
+                needs_sea = bool(route.get("needs_sea", route["route"] == "sea"))
                 fleet_commit = (
                     max(8, int(avail_ships * 0.6))
-                    if route["route"] == "sea"
+                    if needs_sea
                     else (int(avail_ships * 0.6) if route["route"] == "land/coast" else 0)
                 )
                 fleet_commit = min(fleet_commit, avail_ships)
                 objective = rng.choice(["raid", "conquer_border", "conquer_border", "besiege_capital"])
-                terrain = "coastal" if (objective == "naval_raid" and world.nations[enemy_id].is_coastal) else str(route["terrain"])
+                terrain = "coastal" if (objective == "naval_raid" and world.nations[eff_target_id].is_coastal) else str(route["terrain"])
                 camp = Campaign(
                     id=f"C{world.next_campaign_num}",
                     attacker_id=nid,
-                    defender_id=enemy_id,
+                    defender_id=eff_target_id,
                     objective=objective,
                     troops_committed=commit,
                     fleet_committed=fleet_commit,
@@ -292,12 +498,13 @@ def run_ai_diplomacy_and_campaigns(world: WorldState, rng: random.Random) -> lis
                 )
                 world.next_campaign_num += 1
                 world.campaigns.append(camp)
-                chronicle_notes.append(
-                    f"{nation.short_name} dispatched {commit:,} troops under {nation.general.name} to "
-                    f"{objective.replace('_', ' ')} against {world.nations[enemy_id].short_name}."
-                )
+                if not transit_notes:
+                    chronicle_notes.append(
+                        f"{nation.short_name} dispatched {commit:,} troops under {nation.general.name} to "
+                        f"{objective.replace('_', ' ')} against {world.nations[eff_target_id].short_name}."
+                    )
 
-        # 4. Consider suing for peace with AI enemies if exhausted
+        # 4. Consider suing for peace with AI enemies if exhausted or blocked from reaching each other
         for enemy_id in list(world.enemies_of(nid)):
             if enemy_id == world.player_id:
                 continue
@@ -311,13 +518,26 @@ def run_ai_diplomacy_and_campaigns(world: WorldState, rng: random.Random) -> lis
                 or nation.standing_troops < 2500
                 or nation.greer.collapse_stage >= 3
             )
-            if exhausted and rng.random() < 0.40:
+            # Distant foes with no open transit corridor settle peace more readily rather than fighting phantom wars
+            blocked_distant = False
+            if not is_direct_neighbor(nid, enemy_id):
+                cand_routes = find_transit_routes(nid, enemy_id, allow_sea=(nation.fleet >= 8))
+                blocked_distant = not any(
+                    all(
+                        (m != world.player_id and evaluate_transit_permission(world, nid, enemy_id, m)[0])
+                        for m in r["transit_ids"]  # type: ignore[union-attr]
+                    )
+                    for r in cand_routes
+                )
+            if (exhausted and rng.random() < 0.40) or (blocked_distant and rng.random() < 0.35):
                 if pair in world.wars:
                     world.wars.remove(pair)
                 world.set_truce(nid, enemy_id, 4)
                 world.campaigns = [c for c in world.campaigns if {c.attacker_id, c.defender_id} != {nid, enemy_id}]
+                world.return_all_prisoners_between(nid, enemy_id)
+                reason_txt = "Unable to reach each other across neutral borders" if (blocked_distant and not exhausted) else "Exhausted by strife"
                 chronicle_notes.append(
-                    f"PEACE TREATY: Exhausted by strife, {nation.short_name} and {enemy.short_name} agreed to lay down arms (4-yr truce)."
+                    f"PEACE TREATY: {reason_txt}, {nation.short_name} and {enemy.short_name} agreed to lay down arms and return all prisoners (4-yr truce)."
                 )
 
     return chronicle_notes
