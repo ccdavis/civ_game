@@ -15,6 +15,8 @@ type UIState struct {
 	Player        *PlayerSnapshot `json:"player,omitempty"`
 	Nations       []NationReport  `json:"nations,omitempty"`
 	Chronicle     []string        `json:"chronicle,omitempty"`
+	Briefing      []BriefItem     `json:"briefing,omitempty"`
+	Epitaph       *EpitaphDTO     `json:"epitaph,omitempty"`
 	DeputyReport  []string        `json:"deputy_report,omitempty"`
 	PendingPrompt *PromptPayload  `json:"pending_prompt,omitempty"`
 	LastSummary   *SummaryDTO     `json:"last_summary,omitempty"`
@@ -51,6 +53,15 @@ type CampaignDTO struct {
 	Terrain         string  `json:"terrain"`
 	RulerPresent    bool    `json:"ruler_present"`
 	GeneralName     string  `json:"general_name"`
+	MarchYearsLeft  int     `json:"march_years_left"` // above zero: still on the road, no battle yet
+}
+
+// ReturningArmyDTO is a force of the player's on the road home from a distant campaign.
+type ReturningArmyDTO struct {
+	From      string `json:"from"`
+	Troops    int    `json:"troops"`
+	Fleet     int    `json:"fleet"`
+	YearsLeft int    `json:"years_left"`
 }
 
 // FaithShareDTO represents a religion's share inside a nation.
@@ -203,6 +214,8 @@ type PlayerSnapshot struct {
 	MilitiaCapCapital   game.MilitiaCapability `json:"militia_cap_capital"`
 	General             game.General           `json:"general"`
 	Deputy              game.Deputy            `json:"deputy"`
+	ReturningTroops     int                    `json:"returning_troops"` // on the road home from distant campaigns
+	ReturningArmies     []ReturningArmyDTO     `json:"returning_armies,omitempty"`
 	MyCampaigns         []CampaignDTO          `json:"my_campaigns"`
 	IncomingCampaigns   []CampaignDTO          `json:"incoming_campaigns"`
 
@@ -299,6 +312,7 @@ type NationReport struct {
 	Color         game.NationMapColor `json:"color"`
 	IsPlayer      bool                `json:"is_player"`
 	Alive         bool                `json:"alive"`
+	ConqueredBy   string              `json:"conquered_by,omitempty"` // short name of the realm that conquered it
 	IsCoastal     bool                `json:"is_coastal"`
 	Provinces     int                 `json:"provinces"`
 	ProvinceNames []string            `json:"province_names"`
@@ -335,6 +349,7 @@ type NationReport struct {
 	Friendliness    int     `json:"friendliness"`
 	Warlikeness     int     `json:"warlikeness"`
 	Industriousness int     `json:"industriousness"`
+	Guile           int     `json:"guile"` // shown as Cunning
 	Attractiveness  int     `json:"attractiveness"`
 
 	// Faith
@@ -358,6 +373,14 @@ type NationReport struct {
 	WarsWith      []string `json:"wars_with"`
 	AlliesWith    []string `json:"allies_with"`
 
+	// How many attacks in a row this realm has lost against the player (3 or more: it is holding back).
+	FailedAttacksOnUs int `json:"failed_attacks_on_us"`
+	// Faith as it bears on war and envoys: how many in every hundred of their people follow our
+	// state faith, how many of ours follow theirs, and how much their state leans on its temples.
+	OurFaithThere  float64 `json:"our_faith_there"`
+	TheirFaithHere float64 `json:"their_faith_here"`
+	TempleSway     float64 `json:"temple_sway"`
+
 	// Route & Military Reach
 	IsDirectNeighbor bool               `json:"is_direct_neighbor"`
 	RouteDesc        string             `json:"route_desc"`
@@ -365,6 +388,8 @@ type NationReport struct {
 	RouteTerrain     string             `json:"route_terrain"`
 	RouteDistance    int                `json:"route_distance"`
 	RouteNeedsSea    bool               `json:"route_needs_sea"`
+	MilitiaBorder    int                `json:"militia_border"`  // home militia they can raise to defend a province
+	MilitiaCapital   int                `json:"militia_capital"` // home militia they can raise to defend the capital
 	TransitOptions   []TransitOptionDTO `json:"transit_options,omitempty"`
 
 	// Captives
@@ -388,9 +413,13 @@ type NationReport struct {
 
 // PromptPayload describes an interactive mid-year prompt awaiting player input.
 type PromptPayload struct {
-	Kind        string   `json:"kind"` // transit, militia, visit, tactic, post_visit
-	Title       string   `json:"title"`
-	Description string   `json:"description"`
+	Kind        string `json:"kind"` // transit, militia, visit, tactic, post_visit, envoy
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	// Envoy proposals (kind "envoy"): what is proposed, and what accepting and refusing are called.
+	EnvoyKind   string   `json:"envoy_kind,omitempty"` // peace, trade, alliance, ransom
+	AcceptLabel string   `json:"accept_label,omitempty"`
+	RefuseLabel string   `json:"refuse_label,omitempty"`
 	Alerts      []string `json:"alerts,omitempty"`
 	Briefing    []string `json:"briefing,omitempty"`
 
@@ -416,6 +445,7 @@ type PromptPayload struct {
 	Me             *game.BattleSideState    `json:"me,omitempty"`
 	Enemy          *game.BattleSideState    `json:"enemy,omitempty"`
 	IsMilitiaForce bool                     `json:"is_militia_force,omitempty"`
+	AwayTroops     int                      `json:"away_troops,omitempty"` // player's soldiers who cannot reach a home-defence battle
 	PrevReports    []game.BattleRoundReport `json:"prev_reports,omitempty"`
 	AdviceHeader   string                   `json:"advice_header,omitempty"`
 	AdviceText     string                   `json:"advice_text,omitempty"`
@@ -441,6 +471,66 @@ type SummaryDTO struct {
 	BattleNotes         []string            `json:"battle_notes"`
 	PlayerNotes         []string            `json:"player_notes"`
 	WorldNews           []string            `json:"world_news"`
+	Story               *StoryDTO           `json:"story,omitempty"`
+}
+
+// BriefItem is one line of the steward's spring briefing: something that needs the ruler,
+// its tone (bad, warn, good or empty) and the council door that deals with it.
+type BriefItem struct {
+	Tone string `json:"tone"`
+	Text string `json:"text"`
+	Door string `json:"door"` // steward, scholars, marshal, envoys, temple or empty
+}
+
+// StoryLine is one plain sentence of the year-end chronicle.
+type StoryLine struct {
+	Tone string `json:"tone"`
+	Text string `json:"text"`
+}
+
+// DeltaDTO is one before/after line of the year-end chronicle.
+type DeltaDTO struct {
+	Label  string `json:"label"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+	Tone   string `json:"tone"`
+}
+
+// BattleStoryDTO is a short account of one of the player's battles, with the blow-by-blow kept aside.
+type BattleStoryDTO struct {
+	Title   string   `json:"title"`
+	Outcome string   `json:"outcome"` // won, lost, draw
+	Text    string   `json:"text"`
+	Details []string `json:"details,omitempty"`
+}
+
+// StoryDTO is the year-end chronicle told as a story rather than a log.
+type StoryDTO struct {
+	Headline  string           `json:"headline"`
+	Climate   string           `json:"climate,omitempty"`
+	Deltas    []DeltaDTO       `json:"deltas,omitempty"`
+	Deputy    []string         `json:"deputy,omitempty"`
+	Battles   []BattleStoryDTO `json:"battles,omitempty"`
+	Realm     []StoryLine      `json:"realm,omitempty"`
+	Minor     []string         `json:"minor,omitempty"`
+	World     []StoryLine      `json:"world,omitempty"`
+	WorldMore []string         `json:"world_more,omitempty"`
+}
+
+// EpitaphRow compares one measure of the realm at accession and at the end.
+type EpitaphRow struct {
+	Label string `json:"label"`
+	Then  string `json:"then"`
+	Now   string `json:"now"`
+}
+
+// EpitaphDTO is the closing page of a chronicle.
+type EpitaphDTO struct {
+	Year    int          `json:"year"`
+	Title   string       `json:"title"`
+	Verdict string       `json:"verdict"`
+	Rows    []EpitaphRow `json:"rows"`
+	Moments []string     `json:"moments,omitempty"`
 }
 
 // SetupNationDTO summarizes a playable realm on the New Chronicle setup screen.
@@ -467,6 +557,7 @@ type SetupNationDTO struct {
 	Friendliness    int                 `json:"friendliness"`
 	Warlikeness     int                 `json:"warlikeness"`
 	Industriousness int                 `json:"industriousness"`
+	Guile           int                 `json:"guile"`
 }
 
 // CatalogsDTO carries static reference catalogs for Setup & action pickers.

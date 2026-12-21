@@ -109,6 +109,11 @@ func TestWebServerLifecycleActionsPromptsAndMapSVG(t *testing.T) {
 				respBody = map[string]any{"bool_val": false}
 			case "tactic":
 				respBody = map[string]any{"string_val": pr.AdvisedTactic}
+			case "envoy":
+				if pr.AcceptLabel == "" || pr.RefuseLabel == "" || pr.Description == "" {
+					t.Fatalf("an envoy's proposal must carry its wording and both answers: %+v", pr)
+				}
+				respBody = map[string]any{"bool_val": true}
 			default:
 				t.Fatalf("unexpected prompt kind %q", pr.Kind)
 			}

@@ -206,6 +206,7 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 			deployed += c.TroopsCommitted
 		}
 	}
+	deployed += world.TroopsOnRoadHome(nation.ID)
 	garrisonThin := float64(deployed) > float64(nation.StandingTroops)*0.55
 	revoltChance := 0.0
 	if nation.SlaveUnrest > 40.0 && nation.SlaveRatio() > 0.22 {

@@ -42,7 +42,8 @@ type GameSession struct {
 	Feedback     *Feedback
 	MapVersion   int
 
-	sim *activeSim
+	yearStart *yearStart
+	sim       *activeSim
 }
 
 // NewGameSession initializes a web game session, optionally pre-loading a save file.
@@ -156,6 +157,22 @@ func (s *GameSession) RenderMapSVG() string {
 	return game.RenderSVGMap(w)
 }
 
+// RenderStartMapSVG renders the map as it stood at the player's accession, for the closing then-and-now.
+func (s *GameSession) RenderStartMapSVG() string {
+	s.mu.Lock()
+	w := s.World
+	s.mu.Unlock()
+	if w == nil {
+		return game.RenderSVGMap(nil)
+	}
+	start, err := game.CreateNewWorld(w.PlayerID, "", w.RNGSeed, w.MaxYears)
+	if err != nil {
+		return game.RenderSVGMap(nil)
+	}
+	start.Normalize()
+	return game.RenderSVGMap(start)
+}
+
 // State builds the complete UIState payload for the frontend.
 func (s *GameSession) State(includeCatalogs bool) UIState {
 	s.mu.Lock()
@@ -166,7 +183,7 @@ func (s *GameSession) State(includeCatalogs bool) UIState {
 func (s *GameSession) buildStateLocked(includeCatalogs bool) UIState {
 	st := UIState{
 		Phase:         s.Phase,
-		DeputyReport:  slices.Clone(s.DeputyReport),
+		DeputyReport:  cleanLines(s.DeputyReport),
 		PendingPrompt: s.Pending,
 		LastSummary:   s.LastSummary,
 		Feedback:      s.Feedback,
@@ -195,7 +212,16 @@ func (s *GameSession) buildStateLocked(includeCatalogs bool) UIState {
 	}
 	st.Player = buildPlayerSnapshot(w, p)
 	st.Nations = buildNationReports(w, p)
-	st.Chronicle = slices.Clone(w.Chronicle)
+	st.Chronicle = cleanChronicle(w.Chronicle)
+	if st.Feedback != nil {
+		st.Feedback = &Feedback{OK: st.Feedback.OK, Message: scrubMenuRefs(st.Feedback.Message)}
+	}
+	switch s.Phase {
+	case "council":
+		st.Briefing = buildBriefing(w, p)
+	case "gameover":
+		st.Epitaph = buildEpitaph(w, p)
+	}
 	return st
 }
 
@@ -217,8 +243,7 @@ func (s *GameSession) StartNewGame(nationID, doctrineID string, seed *int64) UIS
 		s.setFeedbackLocked(false, err.Error())
 		return s.buildStateLocked(true)
 	}
-	msg := fmt.Sprintf("You now rule %s under the %s tradition! (Seed %d)",
-		w.Nations[nationID].Name, game.Doctrines[w.Nations[nationID].DoctrineID].Name, gameSeed)
+	msg := fmt.Sprintf("You have come to power in %s. The council is waiting.", w.Nations[nationID].Capital)
 	s.attachWorld(w, msg)
 	return s.buildStateLocked(true)
 }
@@ -470,12 +495,16 @@ func (s *GameSession) MilitaryAction(action string, amount int, strVal string) U
 		if target == nil {
 			ok, msg = false, "Campaign not found."
 		} else {
-			w.Campaigns = slices.DeleteFunc(w.Campaigns, func(x *game.Campaign) bool { return x == target })
+			onTheRoad := target.IsDistant() && target.YearsAway >= 1
+			w.RecallCampaign(target)
 			if p.RulerLocation == target.ID {
 				p.RulerLocation = "capital"
 			}
 			s.MapVersion++
-			ok, msg = true, fmt.Sprintf("Campaign %s recalled home.", target.ID)
+			ok, msg = true, "The army has been recalled and will be home by next spring."
+			if onTheRoad {
+				msg = "The army has been recalled. It is a year's march from home and will be on the road all this year."
+			}
 		}
 	default:
 		ok, msg = false, "Unknown military action."
@@ -497,6 +526,16 @@ func (s *GameSession) LaunchCampaign(targetID, objective string, troops, fleet i
 	}
 	s.setFeedbackLocked(ok, msg)
 	return s.buildStateLocked(false)
+}
+
+// CampaignCounsel returns the general's advice on a plan of campaign. It changes nothing.
+func (s *GameSession) CampaignCounsel(targetID, objective string, troops, fleet int, rulerLeads bool) game.Counsel {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.World == nil || s.World.Nations[targetID] == nil {
+		return game.Counsel{}
+	}
+	return game.CampaignCounsel(s.World, targetID, objective, troops, fleet, rulerLeads)
 }
 
 // DiplomacyAction runs standard diplomacy actions (gift, trade, alliance, declare_war, peace, peace_indemnity, peace_demand).
@@ -610,7 +649,7 @@ func (s *GameSession) FieldCampChoice(choice string) UIState {
 		}
 	case "recall":
 		if camp != nil {
-			w.Campaigns = slices.DeleteFunc(w.Campaigns, func(x *game.Campaign) bool { return x == camp })
+			w.RecallCampaign(camp)
 			if camp.DistanceYears <= 1 {
 				p.RulerLocation = "capital"
 			} else {
@@ -644,6 +683,8 @@ func (s *GameSession) endYearLocked() UIState {
 	deputyAlreadyRan := s.DeputyRanYr == w.Year || p.RulerLocation == "capital"
 	deputyLinesCopy := slices.Clone(s.DeputyReport)
 
+	s.yearStart = captureYearStart(w, p)
+
 	sim := &activeSim{
 		promptCh: make(chan *PromptPayload, 1),
 		replyCh:  make(chan promptReply, 1),
@@ -667,39 +708,42 @@ func (s *GameSession) endYearLocked() UIState {
 		return <-sim.replyCh
 	}
 
+	// awayNote says how many of the player's soldiers cannot help defend the homeland this year:
+	// those on campaign, and those on the road back from a campaign that ended earlier in the year.
+	awayTroops := func() int { return max(0, p.StandingTroops-w.GarrisonAtHome(p.ID)) }
+	awayNote := func() string {
+		if away := awayTroops(); away > 0 {
+			return fmt.Sprintf(" Another %s of our soldiers are away on campaign or on the road home, and cannot reach this fight.", game.FormatComma(away))
+		}
+		return ""
+	}
+
 	opts := game.SimulateOptions{
 		DeputyAlreadyRan: deputyAlreadyRan,
 		TransitPrompt: func(attackerID, targetID string, troops int, canGoAround bool) bool {
 			atk := w.Nations[attackerID]
 			tgt := w.Nations[targetID]
-			relAtk := w.Relations[p.ID][attackerID]
-			relTgt := w.Relations[p.ID][targetID]
-			var tags []string
-			if w.IsAllied(p.ID, targetID) {
-				tags = append(tags, "YOUR ALLY")
+			tie := ""
+			switch {
+			case w.IsAllied(p.ID, targetID):
+				tie = ", our ally"
+			case w.AtWar(p.ID, targetID):
+				tie = ", our enemy"
+			case w.HasTradePact(p.ID, targetID):
+				tie = ", our trade partner"
 			}
-			if w.HasTradePact(p.ID, targetID) {
-				tags = append(tags, "TRADE PARTNER")
-			}
-			if w.AtWar(p.ID, targetID) {
-				tags = append(tags, "YOUR ENEMY")
-			}
-			tagStr := ""
-			if len(tags) > 0 {
-				tagStr = " [" + strings.Join(tags, ", ") + "]"
-			}
-			consequence := fmt.Sprintf("Denying cools ties with %s (-10); with no other open route, they may back down—or force passage and spark war!", atk.ShortName)
+			consequence := "If we refuse, they have no other road. They may turn back, or force their way through and make war on us."
 			if canGoAround {
-				consequence = fmt.Sprintf("Denying cools ties with %s (-10); they have an alternate route and will likely go around.", atk.ShortName)
+				consequence = "If we refuse, they have another road and will likely take it."
 			}
 			desc := fmt.Sprintf(
-				"%s (%s troops, Warlike %d/10, Rel %+d) requests permission to march through %s to invade %s (Rel %+d)%s. Granting passage warms ties with %s (+8) but angers %s (-12). %s",
-				atk.Name, game.FormatComma(troops), atk.Warlikeness, relAtk, p.ShortName, tgt.Name, relTgt, tagStr,
-				atk.ShortName, tgt.ShortName, consequence,
+				"%s asks leave to march %s soldiers across our land to attack %s%s. Letting them pass will please %s and anger %s. Refusing will cool %s toward us. %s",
+				atk.Name, game.FormatComma(troops), tgt.Name, tie,
+				atk.ShortName, tgt.ShortName, atk.ShortName, consequence,
 			)
 			rep := askPrompt(&PromptPayload{
 				Kind:         "transit",
-				Title:        "Foreign Military Passage Request",
+				Title:        "A request for passage",
 				Description:  desc,
 				AttackerName: atk.ShortName,
 				TargetName:   tgt.ShortName,
@@ -711,25 +755,50 @@ func (s *GameSession) endYearLocked() UIState {
 			}
 			return rep.BoolVal
 		},
-		BattleAnnounce: func(ev game.BattleEvent, camp *game.Campaign) {
+		// Proposals from foreign envoys. The wording comes from the engine, so the terminal and the
+		// browser ask exactly the same question.
+		EnvoyPrompt: func(pr game.EnvoyProposal) bool {
+			rep := askPrompt(&PromptPayload{
+				Kind:         "envoy",
+				EnvoyKind:    pr.Kind,
+				Title:        pr.Title,
+				Description:  pr.Text,
+				AcceptLabel:  pr.Accept,
+				RefuseLabel:  pr.Refuse,
+				AttackerName: w.Nations[pr.FromID].ShortName,
+			})
+			if rep.Aborted {
+				return false
+			}
+			return rep.BoolVal
+		},
+		BattleStart: func(game.BattleEvent) {
+			// Nothing said about an earlier battle carries over into this one.
 			battleAlerts = nil
 			battleBrief = nil
+		},
+		BattleAnnounce: func(ev game.BattleEvent, camp *game.Campaign) {
+			if ev.FifthColumn != "" {
+				// Called a second time, just before the battle, when traitors inside the walls have acted.
+				battleAlerts = append(battleAlerts, cleanNote(ev.FifthColumn))
+				return
+			}
 			atk := w.Nations[ev.AttackerID]
 			dfn := w.Nations[ev.DefenderID]
 			if ev.IsMeetingEngagement {
 				battleAlerts = append(battleAlerts, fmt.Sprintf(
-					"FIELD INTERCEPTION — MEETING ENGAGEMENT! Advancing armies of %s (%s troops) and %s (%s troops) crossed paths on the %s route!",
-					atk.Name, game.FormatComma(ev.AttackerTroops), dfn.Name, game.FormatComma(ev.DefenderTroops), ev.Terrain,
+					"Two armies have run into each other on the march %s: %s with %s soldiers and %s with %s.",
+					terrainPhrase(ev.Terrain), atk.ShortName, game.FormatComma(ev.AttackerTroops), dfn.ShortName, game.FormatComma(ev.DefenderTroops),
 				))
 			} else if ev.IsSurpriseAttack {
 				battleAlerts = append(battleAlerts, fmt.Sprintf(
-					"SURPRISE ATTACK! Without warning, %s broke the peace and struck your realm with %s troops (%s)!",
-					atk.Name, game.FormatComma(ev.AttackerTroops), game.FormatObjective(camp.Objective),
+					"Without warning, %s has broken the peace and struck with %s soldiers %s.",
+					atk.Name, game.FormatComma(ev.AttackerTroops), objectivePhrase(camp.Objective),
 				))
 			} else {
 				battleAlerts = append(battleAlerts, fmt.Sprintf(
-					"ENEMY INVASION REPORT: %s has marched %s troops against your realm (%s on %s terrain).",
-					atk.Name, game.FormatComma(ev.AttackerTroops), game.FormatObjective(camp.Objective), ev.Terrain,
+					"%s has marched %s soldiers %s.",
+					atk.Name, game.FormatComma(ev.AttackerTroops), objectivePhrase(camp.Objective),
 				))
 			}
 		},
@@ -745,12 +814,15 @@ func (s *GameSession) endYearLocked() UIState {
 		MilitiaPrompt: func(ev game.BattleEvent, camp *game.Campaign, cap game.MilitiaCapability) int {
 			atk := w.Nations[ev.AttackerID]
 			desc := fmt.Sprintf(
-				"%s (%s troops) is attempting to %s (your regular home garrison: %s troops). Emergency militia serve for 1 year only, fight with high morale but lower skill/irregular tactics, and losses come directly from your free civilian population.",
-				atk.Name, game.FormatComma(ev.AttackerTroops), game.FormatObjective(camp.Objective), game.FormatComma(ev.DefenderTroops),
+				"%s is marching %s soldiers %s. We have %s regular soldiers at home.%s Up to %s citizens can be called to arms for this year only. They fight bravely but poorly, and every one lost is a farmer or townsman.",
+				atk.Name, game.FormatComma(ev.AttackerTroops), objectivePhrase(camp.Objective), game.FormatComma(ev.DefenderTroops), awayNote(), game.FormatComma(cap.MaxTroops),
 			)
+			if p.Provinces <= 1 {
+				desc += fmt.Sprintf(" %s is all we have left. If they win here, the realm falls.", p.Capital)
+			}
 			rep := askPrompt(&PromptPayload{
 				Kind:            "militia",
-				Title:           "Emergency Home-Defense Militia Call-Up",
+				Title:           "Call out the militia?",
 				Description:     desc,
 				AttackerName:    atk.ShortName,
 				Troops:          ev.AttackerTroops,
@@ -765,17 +837,33 @@ func (s *GameSession) endYearLocked() UIState {
 			return min(rep.IntVal, cap.MaxTroops)
 		},
 		VisitPrompt: func(ev game.BattleEvent, camp *game.Campaign) bool {
-			title := "Urgent Military Dispatch — Complicated Confrontation"
+			title := "A battle is about to be joined"
 			if ev.IsSurpriseAttack {
-				title = "Surprise Attack — Complicated Confrontation"
+				title = "A surprise attack"
 			}
 			warn := ""
 			if camp.DistanceYears >= 2 && ev.PlayerSide == "attacker" {
-				warn = fmt.Sprintf("This front is distant (%d yrs). Visiting means %s %s will govern %s next spring while you travel home.",
-					camp.DistanceYears, p.Deputy.Title, p.Deputy.Name, p.Capital)
+				warn = fmt.Sprintf("This front is a year's march away. If you go, %s %s will govern %s next spring while you travel home.",
+					p.Deputy.Title, p.Deputy.Name, p.Capital)
 			}
-			desc := fmt.Sprintf("%s You are currently in %s. Riding out means Gen. %s directs Round 1 while you take personal command from Round 2 onward.",
-				ev.Description, p.Capital, p.General.Name)
+			var meeting string
+			if ev.PlayerSide == "attacker" {
+				foe := w.Nations[ev.DefenderID]
+				foeForce := game.FormatComma(ev.DefenderTroops) + " soldiers"
+				if ev.DefenderMilitiaTroops > 0 {
+					foeForce += " and " + game.FormatComma(ev.DefenderMilitiaTroops) + " militia"
+				}
+				meeting = fmt.Sprintf("Our army of %s has met %s of %s %s.", game.FormatComma(ev.AttackerTroops), foeForce, foe.ShortName, terrainPhrase(ev.Terrain))
+			} else {
+				foe := w.Nations[ev.AttackerID]
+				ours := game.FormatComma(ev.DefenderTroops) + " soldiers"
+				if ev.DefenderMilitiaTroops > 0 {
+					ours += " and " + game.FormatComma(ev.DefenderMilitiaTroops) + " militia"
+				}
+				meeting = fmt.Sprintf("%s has brought %s soldiers against our %s at home, %s.%s", foe.ShortName, game.FormatComma(ev.AttackerTroops), ours, terrainPhrase(ev.Terrain), awayNote())
+			}
+			desc := fmt.Sprintf("%s You are in %s. If you ride out now, Gen. %s fights the first round and you take command from the second.",
+				meeting, p.Capital, p.General.Name)
 			rep := askPrompt(&PromptPayload{
 				Kind:           "visit",
 				Title:          title,
@@ -804,11 +892,16 @@ func (s *GameSession) endYearLocked() UIState {
 			}
 			meCopy := me
 			enemyCopy := enemy
-			adviceHdr := fmt.Sprintf("Gen. %s (%s, Skill %d/10) advises %s:",
-				me.CommanderName, me.CommanderTrait, me.CommanderSkill, game.Tactics[recTac].Name)
+			adviceHdr := fmt.Sprintf("Gen. %s advises %s.", me.CommanderName, game.Tactics[recTac].Name)
+			// Walls or militia on our side mean this is a fight for the homeland.
+			away := 0
+			if me.Fortifications > 0 || me.MilitiaTroops > 0 {
+				away = awayTroops()
+			}
 			rep := askPrompt(&PromptPayload{
 				Kind:           "tactic",
-				Title:          fmt.Sprintf("Battle Command — Round %d (%s)", roundNum, strings.ToUpper(terrain)),
+				AwayTroops:     away,
+				Title:          fmt.Sprintf("Battle %s, round %d", terrainPhrase(terrain), roundNum),
 				RoundNum:       roundNum,
 				Terrain:        terrain,
 				Me:             &meCopy,
@@ -829,8 +922,8 @@ func (s *GameSession) endYearLocked() UIState {
 			dfn := w.Nations[camp.DefenderID]
 			rep := askPrompt(&PromptPayload{
 				Kind:        "post_visit",
-				Title:       "Campaign Command Decision",
-				Description: fmt.Sprintf("The battle against %s has concluded. Will you remain in the field with the army into next season (leaving %s %s to govern %s), or begin your journey home?", dfn.ShortName, p.Deputy.Title, p.Deputy.Name, p.Capital),
+				Title:       "The battle is over",
+				Description: fmt.Sprintf("The fighting against %s is done for this year. You may stay with the army into next season, leaving %s %s to govern %s, or ride home.", dfn.ShortName, p.Deputy.Title, p.Deputy.Name, p.Capital),
 			})
 			if rep.Aborted {
 				return false
@@ -888,6 +981,10 @@ func (s *GameSession) waitForSimStepLocked(sim *activeSim) UIState {
 			PlayerNotes:         summary.PlayerNotes,
 			WorldNews:           summary.WorldNews,
 		}
+		if s.World != nil {
+			s.LastSummary.Story = buildStory(s.World, s.World.Nations[s.World.PlayerID], s.yearStart, summary)
+		}
+		s.yearStart = nil
 		s.Phase = "summary"
 		return s.buildStateLocked(false)
 	}
@@ -982,6 +1079,7 @@ func campaignToDTO(w *game.WorldState, cp *game.Campaign) CampaignDTO {
 		Terrain:         cp.Terrain,
 		RulerPresent:    cp.RulerPresent,
 		GeneralName:     cp.GeneralName,
+		MarchYearsLeft:  cp.MarchYearsLeft,
 	}
 }
 
@@ -1018,6 +1116,13 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 		}
 		if cp.DefenderID == p.ID {
 			incoming = append(incoming, dto)
+		}
+	}
+
+	var returning []ReturningArmyDTO
+	for _, r := range w.ReturningArmies {
+		if r.NationID == p.ID {
+			returning = append(returning, ReturningArmyDTO{From: w.Nations[r.From].ShortName, Troops: r.Troops, Fleet: r.Fleet, YearsLeft: r.YearsLeft})
 		}
 	}
 
@@ -1160,9 +1265,11 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 		MaxLevyPool:            p.MaxLevyPool(doc),
 		SustainableTroops:      p.SustainableTroops(w),
 		DeployedTroops:         deployed,
-		HomeTroops:             max(0, p.StandingTroops-deployed),
+		HomeTroops:             w.HomeTroops(p.ID),
+		ReturningTroops:        w.TroopsOnRoadHome(p.ID),
+		ReturningArmies:        returning,
 		DeployedFleet:          deployedFleet,
-		HomeFleet:              max(0, p.Fleet-deployedFleet),
+		HomeFleet:              w.FleetAtHome(p.ID),
 		ArmyTraining:           game.RoundTo(p.ArmyTraining, 1),
 		Fleet:                  p.Fleet,
 		Fortifications:         game.RoundTo(p.Fortifications, 1),
@@ -1290,6 +1397,7 @@ func buildNationReports(w *game.WorldState, p *game.Nation) []NationReport {
 			Friendliness:           n.Friendliness,
 			Warlikeness:            n.Warlikeness,
 			Industriousness:        n.Industriousness,
+			Guile:                  n.Guile,
 			Attractiveness:         n.Attractiveness,
 			FaithName:              relSpec.Name,
 			FaithShortName:         relSpec.ShortName,
@@ -1304,6 +1412,9 @@ func buildNationReports(w *game.WorldState, p *game.Nation) []NationReport {
 			IsTributary:            isTrib,
 			TributeAmount:          tribAmt,
 		}
+		if by := w.Nations[n.ConqueredBy]; by != nil {
+			rep.ConqueredBy = by.ShortName
+		}
 
 		if nid != p.ID {
 			rep.Relation = w.Relations[p.ID][nid]
@@ -1311,6 +1422,13 @@ func buildNationReports(w *game.WorldState, p *game.Nation) []NationReport {
 			rep.HasTrade = w.HasTradePact(p.ID, nid)
 			rep.IsAllied = w.IsAllied(p.ID, nid)
 			rep.TruceYears = w.TruceYears(p.ID, nid)
+			rep.FailedAttacksOnUs = n.FailedAttacksOn(p.ID)
+			rep.OurFaithThere = game.RoundTo(n.Religion.FaithShares[p.Religion.StateReligionID]*100.0, 0)
+			rep.TheirFaithHere = game.RoundTo(p.Religion.FaithShares[n.Religion.StateReligionID]*100.0, 0)
+			if n.Religion.StateReligionID == p.Religion.StateReligionID {
+				rep.OurFaithThere, rep.TheirFaithHere = 0, 0 // one faith: nothing to tell apart
+			}
+			rep.TempleSway = game.RoundTo(n.Religion.PriesthoodInfluence, 0)
 			rep.GiftUsed = slices.Contains(w.TurnActionsUsed, "gift:"+nid)
 			rep.CovertUsed = slices.Contains(w.TurnActionsUsed, "covert:"+nid)
 			rep.ExchangeUsed = slices.Contains(w.TurnActionsUsed, "exchange:"+nid)
@@ -1322,6 +1440,8 @@ func buildNationReports(w *game.WorldState, p *game.Nation) []NationReport {
 			rep.RouteTerrain = route.Terrain
 			rep.RouteDistance = route.Distance
 			rep.RouteNeedsSea = route.NeedsSea
+			rep.MilitiaBorder = n.EstimateMilitiaCapability("conquer_border").MaxTroops
+			rep.MilitiaCapital = n.EstimateMilitiaCapability("besiege_capital").MaxTroops
 			if rep.IsDirectNeighbor {
 				rep.RouteDesc = fmt.Sprintf("%s (%d yr, %s)", route.Route, route.Distance, route.Terrain)
 			} else {
@@ -1380,15 +1500,8 @@ func buildNationReports(w *game.WorldState, p *game.Nation) []NationReport {
 				for _, opID := range game.CovertOpOrder {
 					odds := game.EstimateCovertOdds(w, p.ID, nid, opID)
 					spec := game.CovertOps[opID]
-					avail := true
-					unavail := ""
-					if opID == "sabotage_fleet" && (!n.IsCoastal || n.Fleet <= 0) {
-						avail = false
-						unavail = "No target fleet"
-					} else if opID == "undermine_alliance" && len(thirds) == 0 {
-						avail = false
-						unavail = "No foreign alliances or warm ties"
-					}
+					// One rule, stated in the engine, for the browser, the terminal and the computer-run realms.
+					avail, unavail := game.CovertOpAvailable(w, p.ID, nid, opID)
 					rep.CovertOps = append(rep.CovertOps, CovertOpEvalDTO{
 						ID:              opID,
 						Name:            spec.Name,
@@ -1462,6 +1575,7 @@ func buildCatalogs() *CatalogsDTO {
 			Friendliness:    n.Friendliness,
 			Warlikeness:     n.Warlikeness,
 			Industriousness: n.Industriousness,
+			Guile:           n.Guile,
 		})
 	}
 	doctrines := make([]game.MilitaryDoctrine, 0, len(game.DoctrineOrder))

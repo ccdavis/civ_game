@@ -25,6 +25,8 @@ var CovertOpOrder = []string{
 	"sabotage_infra",
 	"foment_unrest",
 	"undermine_alliance",
+	"spread_faith",
+	"strike_temples",
 }
 
 // CovertOps maps covert op IDs to their specification.
@@ -77,6 +79,73 @@ var CovertOps = map[string]CovertOpSpec{
 		BaseDetect:  0.30,
 		Desc:        "Plant forged letters & stir public opposition against a rival's ally/partner (strains or shatters alliances).",
 	},
+	"spread_faith": {
+		ID:          "spread_faith",
+		Name:        "Send Missionaries of Our Faith",
+		Cost:        55.0,
+		BaseSuccess: 0.70,
+		BaseDetect:  0.10,
+		Desc:        "Preachers win converts to our state faith among their people. Hard where throne and temple are close; a zealous minority breeds strife and may side with us in war.",
+	},
+	"strike_temples": {
+		ID:          "strike_temples",
+		Name:        "Burn Temples & Seize Priests",
+		Cost:        80.0,
+		BaseSuccess: 0.55,
+		BaseDetect:  0.36,
+		Desc:        "Raiders burn shrines, loot offerings and carry off priests. Shakes a state that leans on its temples; pointless against one that does not.",
+	},
+}
+
+// templeSwayNeeded is the priesthood influence below which a state does not lean on its temples
+// enough for an attack on them to shake it.
+const templeSwayNeeded = 40.0
+
+// CovertOpAvailable reports whether actorID can mount opID against targetID at all, and if not, why.
+// It is the one statement of these rules, used by the terminal, the browser and the computer-run realms.
+func CovertOpAvailable(world *WorldState, actorID, targetID, opID string) (bool, string) {
+	actor, target := world.Nations[actorID], world.Nations[targetID]
+	if actor == nil || target == nil || !target.Alive {
+		return false, "no such realm"
+	}
+	switch opID {
+	case "sabotage_forts":
+		if target.Fortifications <= 12.0 {
+			return false, "their walls are already in ruins"
+		}
+	case "sabotage_fleet":
+		if !target.IsCoastal || target.Fleet <= 0 {
+			return false, "they have no fleet"
+		}
+	case "sabotage_barracks":
+		if target.StandingTroops <= 0 {
+			return false, "they have no army"
+		}
+	case "sabotage_infra":
+		if target.Greer.Capital <= 14.0 {
+			return false, "they have little left to wreck"
+		}
+	case "undermine_alliance":
+		if len(EligibleThirdParties(world, actorID, targetID)) == 0 {
+			return false, "they have no allies or friends to turn"
+		}
+	case "spread_faith":
+		mine := actor.Religion.StateReligionID
+		if target.Religion.StateReligionID == mine {
+			return false, "they already hold to our faith"
+		}
+		if target.Religion.FaithShares[mine] >= maxMissionShare {
+			return false, "our faith has spread there as far as preaching can take it"
+		}
+	case "strike_temples":
+		if target.Religion.PriesthoodInfluence < templeSwayNeeded {
+			return false, "their priests hold too little sway over the state for this to shake it"
+		}
+		if target.Religion.TempleNetwork <= 10.0 {
+			return false, "they have few temples left"
+		}
+	}
+	return true, ""
 }
 
 // ThirdPartyTie describes a target realm's foreign tie eligible for subversion.
@@ -172,6 +241,24 @@ func EstimateCovertOdds(world *WorldState, playerID, targetID, opID string) Cove
 		factors = append(factors, fmt.Sprintf("Civic Lv.%d (+%d%% succ)", player.Tech.Civic, player.Tech.Civic*4))
 	}
 
+	sway := target.Religion.PriesthoodInfluence / 100.0
+	switch opID {
+	case "spread_faith":
+		// Preaching is easy where the temples are weak and tolerant, hard and dangerous where
+		// throne and temple are one.
+		success -= 0.35 * sway
+		detect += 0.50 * sway
+		if Religions[target.Religion.StateReligionID].Intolerant {
+			success -= 0.12
+			detect += 0.15
+			factors = append(factors, "their faith tolerates no other (-12% succ, +15% risk)")
+		}
+		factors = append(factors, fmt.Sprintf("their priesthood's sway (-%.0f%% succ, +%.0f%% risk)", 35*sway, 50*sway))
+	case "strike_temples":
+		detect += 0.10 * sway
+		factors = append(factors, "temples are watched")
+	}
+
 	success = RoundTo(Clamp(success, 0.15, 0.88), 2)
 	detectOnSuccess := RoundTo(Clamp(detect, 0.12, 0.78), 2)
 	detectOnFail := RoundTo(Clamp(detectOnSuccess+0.16, 0.20, 0.88), 2)
@@ -188,44 +275,82 @@ func EstimateCovertOdds(world *WorldState, playerID, targetID, opID string) Cove
 	}
 }
 
-// RunCovertOperation executes a covert sabotage or subversion operation against targetID.
+// CovertResult reports what a covert operation did, for whoever needs to tell of it.
+type CovertResult struct {
+	Attempted  bool   // false if the operation could not be mounted at all (Message says why)
+	Succeeded  bool   // the operation did its damage
+	Discovered bool   // the target learned who was behind it
+	Message    string // the full account in the actor's own voice ("Your agents ...")
+	Effect     string // what happened to the target, told from outside; empty if it failed
+	// Fallout is what an exposed plot led to, told from outside: an alliance or trade pact torn
+	// up, a war declared in retaliation, allies joining it.
+	Fallout []string
+	OpID    string
+	Cost    float64
+}
+
+// RunCovertOperation executes a covert sabotage or subversion operation by the player against targetID.
 func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thirdPartyID string) (bool, string) {
-	if _, ok := CovertOps[opID]; !ok {
-		return false, "Unknown covert operation."
+	res := RunCovertOperationBy(world, world.PlayerID, targetID, opID, rng, thirdPartyID)
+	return res.Succeeded, res.Message
+}
+
+// RunCovertOperationBy executes a covert operation by any realm against targetID. The rules,
+// costs, odds and consequences are the same whoever acts; only the player's own operations are
+// limited to one per target per year through the turn's action list.
+func RunCovertOperationBy(world *WorldState, actorID, targetID, opID string, rng *RNG, thirdPartyID string) CovertResult {
+	ok, discovered, attempted, msg, effect, cost, fallout := runCovertOperation(world, actorID, targetID, opID, rng, thirdPartyID)
+	return CovertResult{Attempted: attempted, Succeeded: ok, Discovered: discovered, Message: msg, Effect: effect, Fallout: fallout, OpID: opID, Cost: cost}
+}
+
+func runCovertOperation(world *WorldState, actorID, targetID, opID string, rng *RNG, thirdPartyID string) (succeededOut, discoveredOut, attempted bool, message, effect string, costOut float64, fallout []string) {
+	fail := func(msg string) (bool, bool, bool, string, string, float64, []string) {
+		return false, false, false, msg, "", 0, nil
 	}
-	player := world.Nations[world.PlayerID]
+	if _, ok := CovertOps[opID]; !ok {
+		return fail("Unknown covert operation.")
+	}
+	player := world.Nations[actorID] // the realm that acts; named for the commonest case
+	if player == nil {
+		return fail("Unknown realm.")
+	}
+	actorIsPlayer := actorID == world.PlayerID
 	if targetID == player.ID {
-		return false, "Cannot conduct covert operations against your own realm."
+		return fail("Cannot conduct covert operations against your own realm.")
 	}
 	target := world.Nations[targetID]
 	if target == nil || !target.Alive {
 		if target != nil {
-			return false, fmt.Sprintf("%s is no longer active.", target.ShortName)
+			return fail(fmt.Sprintf("%s is no longer active.", target.ShortName))
 		}
-		return false, "Target realm not found."
+		return fail("Target realm not found.")
 	}
 
 	actionKey := "covert:" + targetID
-	if slices.Contains(world.TurnActionsUsed, actionKey) {
-		return false, fmt.Sprintf("Your agents have already run a covert operation against %s this year.", target.ShortName)
+	if actorIsPlayer && slices.Contains(world.TurnActionsUsed, actionKey) {
+		return fail(fmt.Sprintf("Your agents have already run a covert operation against %s this year.", target.ShortName))
 	}
 
 	switch opID {
 	case "sabotage_forts":
 		if target.Fortifications <= 12.0 {
-			return false, fmt.Sprintf("%s's fortifications are already minimal (%.0f).", target.ShortName, target.Fortifications)
+			return fail(fmt.Sprintf("%s's fortifications are already minimal (%.0f).", target.ShortName, target.Fortifications))
 		}
 	case "sabotage_fleet":
 		if !target.IsCoastal || target.Fleet <= 0 {
-			return false, fmt.Sprintf("%s has no warships or naval dockyards to sabotage.", target.ShortName)
+			return fail(fmt.Sprintf("%s has no warships or naval dockyards to sabotage.", target.ShortName))
 		}
 	case "sabotage_barracks":
 		if target.StandingTroops <= 0 {
-			return false, fmt.Sprintf("%s has no standing army barracks to sabotage.", target.ShortName)
+			return fail(fmt.Sprintf("%s has no standing army barracks to sabotage.", target.ShortName))
 		}
 	case "sabotage_infra":
 		if target.Greer.Capital <= 14.0 {
-			return false, fmt.Sprintf("%s has little civic infrastructure left to sabotage.", target.ShortName)
+			return fail(fmt.Sprintf("%s has little civic infrastructure left to sabotage.", target.ShortName))
+		}
+	case "spread_faith", "strike_temples":
+		if ok, why := CovertOpAvailable(world, actorID, targetID, opID); !ok {
+			return fail(fmt.Sprintf("Cannot do this in %s: %s.", target.ShortName, why))
 		}
 	case "undermine_alliance":
 		valid := false
@@ -236,18 +361,20 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 			}
 		}
 		if thirdPartyID == "" || !valid {
-			return false, fmt.Sprintf("%s has no eligible foreign alliance or warm partnership with that realm to undermine.", target.ShortName)
+			return fail(fmt.Sprintf("%s has no eligible foreign alliance or warm partnership with that realm to undermine.", target.ShortName))
 		}
 	}
 
 	odds := EstimateCovertOdds(world, player.ID, targetID, opID)
 	cost := odds.Cost
 	if player.Treasury < cost {
-		return false, fmt.Sprintf("Need %.0f %s to fund %s (have %.0f).", cost, player.CurrencyName, odds.Name, player.Treasury)
+		return fail(fmt.Sprintf("Need %.0f %s to fund %s (have %.0f).", cost, player.CurrencyName, odds.Name, player.Treasury))
 	}
 
 	player.Treasury -= cost
-	world.TurnActionsUsed = append(world.TurnActionsUsed, actionKey)
+	if actorIsPlayer {
+		world.TurnActionsUsed = append(world.TurnActionsUsed, actionKey)
+	}
 
 	succeeded := rng.Float64() < odds.SuccessChance
 	detectProb := odds.DetectOnFail
@@ -273,6 +400,7 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 				"SABOTAGE SUCCEEDED! Paid sappers and bribed watchmen crippled %s's walls (-%.0f Forts, now %.0f).",
 				target.ShortName, actual, target.Fortifications,
 			))
+			effect = fmt.Sprintf("saboteurs brought down stretches of %s's walls", target.ShortName)
 
 		case "sabotage_fleet":
 			lost := min(target.Fleet, min(14, max(2, int(math.Round(float64(target.Fleet)*rng.Uniform(0.15, 0.28))))))
@@ -283,6 +411,7 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 				"DOCKYARD FIRE SUCCEEDED! Arsonists burned %d of %s's %s at anchor (%d %s left) and scorched timber yards.",
 				lost, target.ShortName, Pluralize(lost, "warship", "warships"), target.Fleet, Pluralize(target.Fleet, "ship", "ships"),
 			))
+			effect = fmt.Sprintf("fire in the dockyards destroyed %d of %s's %s", lost, target.ShortName, Pluralize(lost, "warship", "warships"))
 
 		case "sabotage_barracks":
 			trainLoss := rng.Uniform(6.0, 11.0)
@@ -298,6 +427,7 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 				"BARRACKS SABOTAGE SUCCEEDED! Tainted stores and bribed deserters cost %s %s soldiers, -%.0f Training (now %.0f), and -%.0fk grain!",
 				target.ShortName, FormatComma(troopLoss), trainLoss, target.ArmyTraining, grainLoss,
 			))
+			effect = fmt.Sprintf("poisoned stores and bribed deserters cost %s's army %s soldiers and much of its drill", target.ShortName, FormatComma(troopLoss))
 
 		case "sabotage_infra":
 			capDmg := math.Min(math.Max(0.0, target.Greer.Capital-12.0), rng.Uniform(3.5, 6.5))
@@ -309,6 +439,7 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 				"INFRASTRUCTURE SABOTAGE SUCCEEDED! Breached canals and torched granaries ruined %.1f of %s's capital into waste and shook stability (-%.0f).",
 				capDmg, target.ShortName, stabDmg,
 			))
+			effect = fmt.Sprintf("breached canals and burned granaries did great damage to %s's public works", target.ShortName)
 
 		case "foment_unrest":
 			stabDmg := rng.Uniform(7.0, 12.0)
@@ -323,6 +454,23 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 				"SUBVERSION SUCCEEDED! Funded factions and agitators shook %s (-%.0f Stability, now %.0f)%s.",
 				target.ShortName, stabDmg, target.Stability, slaveMsg,
 			))
+			effect = fmt.Sprintf("paid agitators stirred riots and faction strife in %s", target.ShortName)
+
+		case "spread_faith":
+			gained, name := spreadFaith(player, target, rng)
+			parts = append(parts, fmt.Sprintf(
+				"MISSION SUCCEEDED! Our preachers won converts in %s: %.0f in every hundred there now follow %s.",
+				target.ShortName, target.Religion.FaithShares[player.Religion.StateReligionID]*100, name,
+			))
+			effect = fmt.Sprintf("preachers of %s won many converts in %s (about %.0f in every hundred more)", name, target.ShortName, gained*100)
+
+		case "strike_temples":
+			priests, loot := strikeTemples(world, player, target, rng)
+			parts = append(parts, fmt.Sprintf(
+				"TEMPLES STRUCK! Our raiders burned shrines in %s, carried off %d %s and %.0f in offerings. Their priesthood is in uproar.",
+				target.ShortName, priests, Pluralize(priests, "priest", "priests"), loot,
+			))
+			effect = fmt.Sprintf("raiders in the night burned shrines in %s and carried off %d %s", target.ShortName, priests, Pluralize(priests, "priest", "priests"))
 
 		case "undermine_alliance":
 			third := world.Nations[thirdPartyID]
@@ -340,6 +488,7 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 						"ALLIANCE SHATTERED! Forged dispatches and paid orators turned %s and %s against each other (mutual Rel %+d)—their Defensive Alliance collapsed!",
 						target.ShortName, third.ShortName, newTRel,
 					))
+					effect = fmt.Sprintf("forged letters and paid orators broke the alliance between %s and %s", target.ShortName, third.ShortName)
 					world.Chronicle = append(world.Chronicle, fmt.Sprintf(
 						"Year %d: Amid faction unrest and mutual suspicion, the alliance between %s and %s collapsed!",
 						world.Year, target.ShortName, third.ShortName,
@@ -349,6 +498,7 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 						"ALLIANCE UNDERMINED! Anti-war unrest and suspicion now divide %s and %s (mutual Rel %+d). For the next 3 years, they are likely to refuse to aid each other if attacked!",
 						target.ShortName, third.ShortName, newTRel,
 					))
+					effect = fmt.Sprintf("forged letters and paid orators turned %s and its ally %s against each other; for some years neither is likely to come to the other's aid", target.ShortName, third.ShortName)
 				}
 			} else if world.HasTradePact(targetID, thirdPartyID) && newTRel < 0 {
 				world.RemoveTradePact(targetID, thirdPartyID)
@@ -356,11 +506,13 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 					"DISCORD SOWN! Paid agitators poisoned ties between %s and %s (mutual Rel %+d), breaking their Trade Pact and blocking any alliance!",
 					target.ShortName, third.ShortName, newTRel,
 				))
+				effect = fmt.Sprintf("forged letters and paid orators set %s and %s at odds and ended their trade pact", target.ShortName, third.ShortName)
 			} else {
 				parts = append(parts, fmt.Sprintf(
 					"DISCORD SOWN! Forged rumors chilled ties between %s and %s (mutual Rel %+d) and stirred domestic opposition against cooperation.",
 					target.ShortName, third.ShortName, newTRel,
 				))
+				effect = fmt.Sprintf("forged letters and paid orators set %s and %s against each other", target.ShortName, third.ShortName)
 			}
 		}
 	} else {
@@ -385,9 +537,11 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 			if world.IsAllied(player.ID, targetID) {
 				world.RemoveAlliance(player.ID, targetID)
 				blowbackNotes = append(blowbackNotes, fmt.Sprintf("%s tore up its Alliance with you in outrage!", target.ShortName))
+				fallout = append(fallout, fmt.Sprintf("%s tore up its alliance with %s over the plot.", target.ShortName, player.ShortName))
 			} else if world.HasTradePact(player.ID, targetID) && (!succeeded || newRel < 0) {
 				world.RemoveTradePact(player.ID, targetID)
 				blowbackNotes = append(blowbackNotes, fmt.Sprintf("%s cancelled its Trade Pact with you!", target.ShortName))
+				fallout = append(fallout, fmt.Sprintf("%s cancelled its trade pact with %s over the plot.", target.ShortName, player.ShortName))
 			}
 
 			if !succeeded {
@@ -404,7 +558,8 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 					blowbackNotes = append(blowbackNotes, fmt.Sprintf("%s also learned of your plot (Rel -18, now %+d)!", third.ShortName, t3Rel))
 				}
 
-				if target.Warlikeness >= 7 && newRel <= -55 && world.TruceYears(player.ID, targetID) == 0 && rng.Float64() < 0.35 {
+				// A wronged computer-run realm may answer with war. The player decides that for himself.
+				if targetID != world.PlayerID && target.Warlikeness >= 7 && newRel <= -55 && world.TruceYears(player.ID, targetID) == 0 && rng.Float64() < 0.35 {
 					world.RemoveTradePact(player.ID, targetID)
 					for _, tid := range []string{player.ID, targetID} {
 						if info, ok := world.Tributes[tid]; ok && (info.Overlord == player.ID || info.Overlord == targetID) {
@@ -420,6 +575,8 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 						world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, an))
 					}
 					blowbackNotes = append(blowbackNotes, allyNotes...)
+					fallout = append(fallout, fmt.Sprintf("WAR DECLARED! Enraged by the plot, %s declared war on %s!", target.Name, player.Name))
+					fallout = append(fallout, allyNotes...)
 				}
 			} else {
 				world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s's agents were exposed sabotaging %s!", world.Year, player.ShortName, target.ShortName))
@@ -455,5 +612,5 @@ func RunCovertOperation(world *WorldState, targetID, opID string, rng *RNG, thir
 		}
 	}
 
-	return succeeded, strings.Join(parts, " ")
+	return succeeded, discovered, true, strings.Join(parts, " "), effect, cost, fallout
 }

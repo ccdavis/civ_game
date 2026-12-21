@@ -53,6 +53,15 @@ func TestSessionServeAndConnectStepByStep(t *testing.T) {
 	if err != nil {
 		t.Fatalf("send end year failed: %v", err)
 	}
+	// Foreign envoys may arrive with a proposal before the year is played out; accept each.
+	for guard := 0; strings.Contains(r2.Prompt, "Your answer (y / n)") && guard < 8; guard++ {
+		more, err := ConnectSession(sock, SessionRequest{Action: "send", Inputs: []string{"y"}})
+		if err != nil {
+			t.Fatalf("answering an envoy failed: %v", err)
+		}
+		r2.Output += more.Output
+		r2.Prompt = more.Prompt
+	}
 	if !strings.Contains(r2.Output, "CHRONICLE OF YEAR 1") || !strings.Contains(r2.Output, "YEAR 2") {
 		t.Fatalf("expected Year 1 chronicle and Year 2 banner, got:\n%s", r2.Output)
 	}

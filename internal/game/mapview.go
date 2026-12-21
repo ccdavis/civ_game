@@ -513,7 +513,7 @@ func RenderSVGMap(world *WorldState) string {
 		alive := isProvinceOwnerAlive(world, owner)
 		col := GetNationMapColor(owner)
 		fill := col.Fill
-		opacity := 0.44
+		opacity := ProvinceFillOpacity
 		if !alive {
 			fill = "#8c857c"
 			opacity = 0.34
@@ -580,7 +580,7 @@ func RenderSVGMap(world *WorldState) string {
 			}
 		}
 		realmSwatches = append(realmSwatches, fmt.Sprintf(
-			`<rect x="%d" y="%d" width="12" height="10" rx="2" fill="%s" fill-opacity="0.72" stroke="%s" stroke-width="1.0" />`+
+			`<rect x="%d" y="%d" width="12" height="10" rx="2" fill="%s" fill-opacity="0.84" stroke="%s" stroke-width="1.0" />`+
 				`<text x="%d" y="%d" font-family="Georgia, serif" font-size="10.5" fill="#24150a">%s</text>`,
 			sx, sy-8, fill, col.Stroke, sx+18, sy, html.EscapeString(label),
 		))
@@ -752,7 +752,8 @@ func RenderSVGMap(world *WorldState) string {
 			if okA && okB {
 				dStr, _, _ := curvedRoutePath(a, b, ca.cx, ca.cy, cb.cx, cb.cy, -8.0)
 				tradeLines = append(tradeLines, fmt.Sprintf(
-					`<path d="%s" fill="none" stroke="#1d5e96" stroke-width="2.15" stroke-dasharray="3,4.5" stroke-linecap="round" stroke-opacity="0.72" />`, dStr,
+					`<path d="%s" fill="none" stroke="#f7ebd2" stroke-width="4.6" stroke-opacity="0.80" />`+
+						`<path d="%s" fill="none" stroke="#1d5e96" stroke-width="2.15" stroke-dasharray="3,4.5" stroke-linecap="round" stroke-opacity="0.95" />`, dStr, dStr,
 				))
 			}
 		}
@@ -763,7 +764,9 @@ func RenderSVGMap(world *WorldState) string {
 			if okA && okB {
 				dStr, _, _ := curvedRoutePath(a, b, ca.cx, ca.cy, cb.cx, cb.cy, 10.0)
 				allianceLines = append(allianceLines, fmt.Sprintf(
-					`<path d="%s" fill="none" stroke="#236b48" stroke-width="2.3" stroke-dasharray="8,4" stroke-linecap="round" stroke-opacity="0.78" />`, dStr,
+					// A pale line underneath keeps the coloured one legible over any realm's shading.
+					`<path d="%s" fill="none" stroke="#f7ebd2" stroke-width="5.0" stroke-opacity="0.85" />`+
+						`<path d="%s" fill="none" stroke="#236b48" stroke-width="2.3" stroke-dasharray="8,4" stroke-linecap="round" stroke-opacity="0.95" />`, dStr, dStr,
 				))
 			}
 		}
@@ -778,8 +781,8 @@ func RenderSVGMap(world *WorldState) string {
 			if okA && okB {
 				dStr, bmx, bmy := curvedRoutePath(a, b, ca.cx, ca.cy, cb.cx, cb.cy, 0.0)
 				warLines = append(warLines, fmt.Sprintf(
-					`<path d="%s" fill="none" stroke="#f7ebd2" stroke-width="5.0" stroke-opacity="0.55" />`+
-						`<path d="%s" fill="none" stroke="#a61c19" stroke-width="3.1" stroke-dasharray="9,5" stroke-linecap="round" stroke-opacity="0.92" />`,
+					`<path d="%s" fill="none" stroke="#f7ebd2" stroke-width="6.0" stroke-opacity="0.90" />`+
+						`<path d="%s" fill="none" stroke="#a61c19" stroke-width="3.1" stroke-dasharray="9,5" stroke-linecap="round" stroke-opacity="1" />`,
 					dStr, dStr,
 				))
 				if activeCampPairs[MakePair(a, b)] {

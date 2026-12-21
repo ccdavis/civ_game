@@ -216,13 +216,13 @@ func (c *CLI) setupNewGame(seed *int64) {
 				"      Region: %s\n"+
 				"      %s\n"+
 				"      Pop: %.0fk (Slaves %.0f%%, Monetized %.0f%%) | Soil %.0f | Capital %.0f | Native Doctrine: %s\n"+
-				"      Faith: %s (Inf %.0f) | Traits: Attractive %d/10 | Friendly %d/10 | Warlike %d/10 | Industrious %d/10\n\n",
+				"      Faith: %s (Inf %.0f) | Traits: Attractive %d/10 | Friendly %d/10 | Warlike %d/10 | Industrious %d/10 | Cunning %d/10\n\n",
 			i+1, c.Style.Bold(n.Name), n.Capital, n.CurrencyName,
 			n.RegionDesc, n.SocietyDesc,
 			n.TotalPopulation(), n.SlaveRatio()*100, n.Monetization*100,
 			n.Greer.SoilFertility, n.Greer.Capital, doc.Name,
 			relSpec.ShortName, defRel.PriesthoodInfluence,
-			n.Attractiveness, n.Friendliness, n.Warlikeness, n.Industriousness,
+			n.Attractiveness, n.Friendliness, n.Warlikeness, n.Industriousness, n.Guile,
 		)
 	}
 
@@ -345,6 +345,7 @@ func (c *CLI) mainLoop() {
 			PreBattleBrief:   c.PrintPreBattleBrief,
 			TransitPrompt:    c.PromptTransitRequest,
 			MilitiaPrompt:    c.PromptRaiseMilitia,
+			EnvoyPrompt:      c.PromptEnvoy,
 		})
 		if deputyRan {
 			summary.DeputyReport = deputyLines
@@ -532,7 +533,7 @@ func (c *CLI) fieldCampMenu(w *game.WorldState, p *game.Nation) bool {
 			c.println(c.Style.Green(fmt.Sprintf("You hand field command to %s and ride for %s.", camp.GeneralName, p.Capital)))
 			return true
 		case "3":
-			w.Campaigns = slices.DeleteFunc(w.Campaigns, func(x *game.Campaign) bool { return x == camp })
+			w.RecallCampaign(camp)
 			if camp.DistanceYears <= 1 {
 				p.RulerLocation = "capital"
 			} else {
@@ -979,6 +980,7 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 				incoming = append(incoming, cp)
 			}
 		}
+		deployed += w.TroopsOnRoadHome(p.ID) // soldiers marching home from a distant campaign are not at home either
 		recruitCoinK, recruitGrainK := p.QuoteRecruitCost(1000, p.ServiceTerm)
 		recruitCoinStr := fmt.Sprintf("%.0f", recruitCoinK)
 		if math.Abs(recruitCoinK-math.Round(recruitCoinK)) > 0.05 {
@@ -1030,9 +1032,19 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 				if cp.RulerPresent {
 					leaderTxt = "Ruler leading"
 				}
-				c.printf("    - %s: vs %s (%s, %s troops, progress %.0f%%, %s)\n",
+				where := ""
+				if cp.MarchYearsLeft > 0 {
+					where = ", still on the road: arrives next year"
+				}
+				c.printf("    - %s: vs %s (%s, %s troops, progress %.0f%%, %s%s)\n",
 					cp.ID, w.Nations[cp.DefenderID].ShortName, game.FormatObjective(cp.Objective),
-					game.FormatComma(cp.TroopsCommitted), cp.Progress, leaderTxt)
+					game.FormatComma(cp.TroopsCommitted), cp.Progress, leaderTxt, where)
+			}
+		}
+		for _, r := range w.ReturningArmies {
+			if r.NationID == p.ID {
+				c.printf("  Marching home from %s: %s troops (not home until next spring; cannot fight this year)\n",
+					w.Nations[r.From].ShortName, game.FormatComma(r.Troops))
 			}
 		}
 		if len(incoming) > 0 {
@@ -1157,7 +1169,7 @@ func (c *CLI) launchCampaignFlow(w *game.WorldState, p *game.Nation) {
 		}
 		var routeDesc string
 		if game.IsDirectNeighbor(p.ID, t.ID) {
-			routeDesc = fmt.Sprintf("%s (%d yr, %s)", route.Route, route.Distance, route.Terrain)
+			routeDesc = fmt.Sprintf("%s (%s, %s)", route.Route, game.MarchWords(route.Distance), route.Terrain)
 		} else {
 			tRoutes := game.FindTransitRoutes(p.ID, t.ID, true)
 			var via []string
@@ -1166,7 +1178,7 @@ func (c *CLI) launchCampaignFlow(w *game.WorldState, p *game.Nation) {
 					via = append(via, w.Nations[r.TransitIDs[0]].ShortName)
 				}
 			}
-			routeDesc = fmt.Sprintf("via %s (%d yr, %s)", strings.Join(via, "/"), route.Distance, route.Terrain)
+			routeDesc = fmt.Sprintf("via %s (%s, %s)", strings.Join(via, "/"), game.MarchWords(route.Distance), route.Terrain)
 		}
 		c.printf("  [%d] %-13s | Route: %-34s | Army ~%s | Fleet %d%s\n",
 			i+1, t.ShortName, routeDesc, game.FormatComma(t.StandingTroops), t.Fleet, warTag)
@@ -1228,6 +1240,8 @@ func (c *CLI) launchCampaignFlow(w *game.WorldState, p *game.Nation) {
 			alreadyFleet += cp.FleetCommitted
 		}
 	}
+	already += w.TroopsOnRoadHome(p.ID)
+	alreadyFleet += w.FleetOnRoadHome(p.ID)
 	avail := max(0, p.StandingTroops-already)
 	troops, err := strconv.Atoi(c.Ask(fmt.Sprintf("Troops to commit (1000 to %s; remaining stay home to defend borders): ", game.FormatComma(avail))))
 	if err != nil {
@@ -1243,12 +1257,30 @@ func (c *CLI) launchCampaignFlow(w *game.WorldState, p *game.Nation) {
 		}
 	}
 
+	// The general's advice on the plan, the same as the browser gives.
+	advice := game.CampaignCounsel(w, target.ID, objective, troops, fleet, false)
+	if advice.Verdict != "" {
+		line := "  " + advice.Verdict + " " + advice.Text
+		switch advice.Level {
+		case 2:
+			c.println(c.Style.Red(line))
+		case 1:
+			c.println(c.Style.Gold(line))
+		default:
+			c.println(c.Style.Green(line))
+		}
+	}
+
 	marchAns := "n"
 	if p.RulerLocation == "capital" {
 		marchAns = strings.ToLower(c.Ask(fmt.Sprintf(
-			"March personally with the army? (y = you command from Round 1, but %s %s governs if still away next year / n = Gen. %s commands, you may visit later): ",
+			"March personally with the army? (y = you command from Round 1, but %s %s governs if still away next year / n = Gen. %s commands, you may visit later / c = call the campaign off): ",
 			p.Deputy.Title, p.Deputy.Name, p.General.Name,
 		)))
+	}
+	if marchAns == "c" {
+		c.println(c.Style.Dim("  The campaign is called off."))
+		return
 	}
 	okLaunch, msg := game.LaunchPlayerCampaign(w, target.ID, objective, troops, fleet, marchAns == "y", chosenTransitID, false)
 	if !okLaunch && strings.HasPrefix(msg, "TRANSIT DENIED") && chosenTransitID != "" {
@@ -1281,11 +1313,16 @@ func (c *CLI) recallCampaignFlow(w *game.WorldState, p *game.Nation) {
 	if !ok {
 		return
 	}
-	w.Campaigns = slices.DeleteFunc(w.Campaigns, func(x *game.Campaign) bool { return x == camp })
+	onTheRoad := camp.IsDistant() && camp.YearsAway >= 1
+	w.RecallCampaign(camp)
 	if p.RulerLocation == camp.ID {
 		p.RulerLocation = "capital"
 	}
-	c.println(c.Style.Gold(fmt.Sprintf("Campaign %s recalled home.", camp.ID)))
+	if onTheRoad {
+		c.println(c.Style.Gold(fmt.Sprintf("Campaign %s recalled. It is a year's march from home and will be on the road all this year.", camp.ID)))
+	} else {
+		c.println(c.Style.Gold(fmt.Sprintf("Campaign %s recalled home.", camp.ID)))
+	}
 }
 
 func (c *CLI) reformDoctrineFlow(p *game.Nation) {
@@ -1405,6 +1442,16 @@ func (c *CLI) menuDiplomacy(w *game.WorldState, p *game.Nation) {
 		if len(tAllies) > 0 {
 			intelParts = append(intelParts, "Allied with: "+strings.Join(tAllies, ", "))
 		}
+		if target.Religion.StateReligionID != p.Religion.StateReligionID {
+			sway := "their priests hold little sway over the state"
+			if target.Religion.PriesthoodInfluence >= 60 {
+				sway = "their state leans heavily on its temples"
+			} else if target.Religion.PriesthoodInfluence >= 40 {
+				sway = "their priests have some sway over the state"
+			}
+			intelParts = append(intelParts, fmt.Sprintf("Faith: %.0f%% of their people follow ours, %.0f%% of ours follow theirs; %s",
+				target.Religion.FaithShares[p.Religion.StateReligionID]*100, p.Religion.FaithShares[target.Religion.StateReligionID]*100, sway))
+		}
 		targetFaith := game.Religions[target.Religion.StateReligionID]
 		faithRelation := "Rival Faith"
 		if target.Religion.StateReligionID == p.Religion.StateReligionID {
@@ -1412,10 +1459,10 @@ func (c *CLI) menuDiplomacy(w *game.WorldState, p *game.Nation) {
 		} else if game.ReligionsShareParent(target.Religion.StateReligionID, p.Religion.StateReligionID) {
 			faithRelation = "Sister Branch"
 		}
-		c.printf("\n  %s (%s, %s)\n  %s\n  Doctrine: %s | Faith: %s (%s) | Friendly %d/10 | Warlike %d/10\n  Intel: %s\n",
+		c.printf("\n  %s (%s, %s)\n  %s\n  Doctrine: %s | Faith: %s (%s) | Friendly %d/10 | Warlike %d/10 | Cunning %d/10\n  Intel: %s\n",
 			c.Style.Bold(target.Name), target.Capital, target.CurrencyName, target.SocietyDesc,
 			game.Doctrines[target.DoctrineID].Name, targetFaith.ShortName, faithRelation,
-			target.Friendliness, target.Warlikeness, strings.Join(intelParts, " | "))
+			target.Friendliness, target.Warlikeness, target.Guile, strings.Join(intelParts, " | "))
 
 		pMil := w.GetMilitaryPrisoners(p.ID, target.ID)
 		tMil := w.GetMilitaryPrisoners(target.ID, p.ID)
@@ -1625,10 +1672,8 @@ func (c *CLI) covertOpsFlow(w *game.WorldState, p, target *game.Nation, rng *gam
 		odds := game.EstimateCovertOdds(w, p.ID, target.ID, opID)
 		op := game.CovertOps[opID]
 		extra := ""
-		if opID == "sabotage_fleet" && (!target.IsCoastal || target.Fleet <= 0) {
-			extra = c.Style.Dim(" [no fleet]")
-		} else if opID == "undermine_alliance" && len(thirds) == 0 {
-			extra = c.Style.Dim(" [no foreign alliances/warm ties]")
+		if ok, why := game.CovertOpAvailable(w, p.ID, target.ID, opID); !ok {
+			extra = c.Style.Dim(" [not possible: " + why + "]")
 		}
 		c.printf("  [%d] %s (%.0f coin | Success %.0f%% | Exposure %.0f%%/%.0f%% on fail)%s\n      %s\n",
 			i+1, c.Style.Bold(op.Name), odds.Cost, odds.SuccessChance*100, odds.DetectOnSuccess*100, odds.DetectOnFail*100, extra, op.Desc)
@@ -1731,7 +1776,24 @@ func (c *CLI) PromptTransitRequest(attackerID, targetID string, troops int, canG
 	return ans == "y"
 }
 
+// PromptEnvoy puts a foreign realm's proposal (peace, trade, alliance or ransom) to the player.
+// The wording comes from the engine, so it is the same question the browser asks.
+func (c *CLI) PromptEnvoy(pr game.EnvoyProposal) bool {
+	c.hr("*", 78)
+	c.println(c.Style.Gold("  *** " + strings.ToUpper(pr.Title) + " ***"))
+	c.println("  " + pr.Text)
+	c.printf("  [y] %s\n  [n] %s (they will not ask again for some years)\n", pr.Accept, pr.Refuse)
+	c.hr("*", 78)
+	ans := strings.ToLower(c.Ask("Your answer (y / n): "))
+	return ans == "y"
+}
+
 func (c *CLI) AnnounceIncomingBattle(ev game.BattleEvent, camp *game.Campaign) {
+	if ev.FifthColumn != "" {
+		// Called a second time, just before the battle, when traitors inside the walls have acted.
+		c.println(c.Style.Red("  *** " + ev.FifthColumn))
+		return
+	}
 	atk := c.World.Nations[ev.AttackerID]
 	dfn := c.World.Nations[ev.DefenderID]
 	c.hr("!", 78)
@@ -1759,6 +1821,9 @@ func (c *CLI) PromptRaiseMilitia(ev game.BattleEvent, camp *game.Campaign, cap g
 	c.println(c.Style.Gold("  *** EMERGENCY HOME-DEFENSE MILITIA CALL-UP ***"))
 	c.printf("  %s (%s troops) is attempting to %s (your regular home garrison: %s troops).\n",
 		atk.Name, game.FormatComma(ev.AttackerTroops), game.FormatObjective(camp.Objective), game.FormatComma(ev.DefenderTroops))
+	if away := c.World.Nations[c.World.PlayerID].StandingTroops - c.World.GarrisonAtHome(c.World.PlayerID); away > 0 {
+		c.printf("  Another %s of your soldiers are away on campaign or on the road home, and cannot reach this fight.\n", game.FormatComma(away))
+	}
 	c.printf("  Militia Capacity: %s\n", cap.Summary)
 	c.println(c.Style.Dim("  - Active for 1 year only (surviving militiamen return home at year's end; must re-raise next year if needed)."))
 	c.println(c.Style.Dim("  - High morale (always exceeds the invader's), but lower training/skill and limited to irregular tactics (Skirmish / Local Ambush)."))
@@ -1794,8 +1859,8 @@ func (c *CLI) PromptVisitBattlefield(ev game.BattleEvent, camp *game.Campaign) b
 		"    - You will take personal tactical command from Round 2 onward!\n", p.Capital, p.General.Name)
 	if camp.DistanceYears >= 2 && ev.PlayerSide == "attacker" {
 		c.println(c.Style.Gold(fmt.Sprintf(
-			"    - Warning: This front is distant (%d yrs). Visiting means %s %s will run %s next spring while you travel home!",
-			camp.DistanceYears, p.Deputy.Title, p.Deputy.Name, p.Capital,
+			"    - Warning: This front is a year's march away. Visiting means %s %s will run %s next spring while you travel home!",
+			p.Deputy.Title, p.Deputy.Name, p.Capital,
 		)))
 	}
 	return strings.ToLower(c.Ask("Ride out to visit the battlefield? (y/n): ")) == "y"
@@ -2181,7 +2246,7 @@ func (c *CLI) printEndgameChronicle(w *game.WorldState) {
 	c.println(c.Style.Gold(fmt.Sprintf("  THE CHRONICLE CONCLUDES — YEAR %d", w.Year-1)))
 	c.hr("-", 78)
 	if !p.Alive {
-		c.println(c.Style.Red(fmt.Sprintf("  %s has succumbed to the Long Descent, leaving only ruins and memory.", p.Name)))
+		c.println(c.Style.Red("  " + game.FallVerdict(w, p, w.Year-1)))
 	} else {
 		score := float64(p.Provinces)*18 +
 			p.Greer.Capital*0.8 +

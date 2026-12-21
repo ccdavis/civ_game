@@ -110,6 +110,10 @@ func RunAIDomesticPolicy(nation *Nation, world *WorldState, rng *RNG) []string {
 	sustCap := nation.SustainableTroops(world)
 	effCap := min(maxPool, max(sustCap, 2500))
 	desiredTroops := int(math.Min(float64(effCap)*0.75, float64(3500+nation.Warlikeness*800+len(world.EnemiesOf(nation.ID))*2500)))
+	if nation.IsChastened(world) {
+		// Beaten three times running by someone: build a larger army before trying again.
+		desiredTroops = int(math.Min(float64(effCap)*0.9, float64(desiredTroops+3000)))
+	}
 	if nation.StandingTroops < desiredTroops && nation.Treasury > 95.0 && nation.GrainStores > 45.0 {
 		recruit := min(1500, desiredTroops-nation.StandingTroops)
 		for recruit >= 400 {
@@ -122,6 +126,9 @@ func RunAIDomesticPolicy(nation *Nation, world *WorldState, rng *RNG) []string {
 			recruit -= 300
 		}
 	}
+
+	// 5b. Drill. Recruits dilute training, so a realm that never drills sinks to a raw rabble.
+	runAIDrill(nation, world)
 
 	if nation.IsCoastal && doc.Naval >= 1.2 && nation.Fleet < 55 && nation.Treasury > 140.0 && g.Forests > 40.0 {
 		ships := min(8, int((nation.Treasury-100.0)/16.0))
@@ -384,10 +391,13 @@ func ResolveAITransit(
 }
 
 // RunAIDiplomacyAndCampaigns handles AI trade pacts, alliances, war declarations, campaigns, and peace treaties.
-func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt TransitPromptFn) []string {
+func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt TransitPromptFn, envoyPrompt EnvoyPromptFn) []string {
 	var chronicleNotes []string
 	newlyDeclared := make(map[NationPair]bool)
 	newlyLaunched := make(map[NationPair]bool)
+	// What each beaten realm has decided this year about each foe that beat it: true means it
+	// believes it can now win and will march again; false means it holds back.
+	willReengage := make(map[NationPair]bool)
 
 	for nid, nation := range world.AliveNations() {
 		if nid == world.PlayerID {
@@ -401,6 +411,15 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 		}
 		if len(neighbors) == 0 {
 			continue
+		}
+
+		// 0. Envoys and agents: gifts, proposals, ransom, and covert work (see envoys.go).
+		warsBefore := slices.Clone(world.Wars)
+		chronicleNotes = append(chronicleNotes, runAIEnvoys(world, nation, neighbors, rng, envoyPrompt)...)
+		for _, pair := range world.Wars {
+			if !slices.Contains(warsBefore, pair) {
+				newlyDeclared[pair] = true // a plot exposed this year led to war: no march or peace until next year
+			}
 		}
 
 		// 1. Trade pacts with friendly neighbors
@@ -487,7 +506,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 			if myRelSpec.UrgesConquest && nation.Religion.PriesthoodInfluence >= 55.0 {
 				warDrive += 0.04
 			}
-			if rng.Float64() < warDrive {
+			if nation.Design != nil || rng.Float64() < warDrive {
 				type scoredTarget struct {
 					score            float64
 					id               string
@@ -500,6 +519,10 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 					}
 					rel := world.Relations[nid][nb]
 					targetN := world.Nations[nb]
+					// Beaten three times running by this neighbour: no new war until the army can face it.
+					if !ReadyToAttack(world, nation, targetN, int(float64(nation.StandingTroops)*0.8)) {
+						continue
+					}
 					allyTroops := 0
 					for _, a := range world.AlliesOf(nb) {
 						if a != nid && !world.IsAllied(a, nid) && world.AllianceStrain(nb, a) == 0 {
@@ -509,6 +532,10 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 					score := float64(-rel) + float64(nation.StandingTroops-targetN.StandingTroops)/300.0 - float64(allyTroops)/450.0
 					if targetN.Greer.CollapseStage >= 2 {
 						score += 18.0
+					}
+					// A neighbour whose people follow our faith in numbers is easier prey.
+					if share, faith := FaithFollowing(targetN, nation); share >= 0.08 {
+						score += share * 40.0 * Religions[faith].Zeal
 					}
 					relPretext := false
 					if myRelSpec.UrgesConquest && nation.Religion.PriesthoodInfluence >= 55.0 &&
@@ -524,108 +551,203 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 					slices.SortFunc(targets, func(a, b scoredTarget) int {
 						return cmp.Compare(b.score, a.score)
 					})
-					targetID := targets[0].id
-					isReligiousPretext := targets[0].religiousPretext
-					world.RemoveTradePact(nid, targetID)
-					for _, tid := range []string{nid, targetID} {
-						if info, ok := world.Tributes[tid]; ok && (info.Overlord == nid || info.Overlord == targetID) {
-							delete(world.Tributes, tid)
+					// A cunning realm does not declare at once. It settles on its victim, prepares in
+					// secret for a year or two (see envoys.go), and declares when ready. A realm with a
+					// design in hand goes through with it only if the victim still looks worth attacking.
+					pick := targets[0]
+					proceed := true
+					if d := nation.Design; d != nil {
+						found := false
+						for _, t := range targets {
+							if t.id == d.TargetID {
+								pick, found = t, true
+							}
 						}
+						due := world.Year >= d.Since+d.ReadyIn
+						switch {
+						case !found:
+							proceed = false
+							if due {
+								nation.Design = nil // the chance has passed
+							}
+						case !due:
+							proceed = false
+						default:
+							nation.Design = nil
+						}
+					} else if rng.Float64() < float64(nation.Guile)/12.0 && canSpend(nation, 60.0) {
+						trace("design", nid, pick.id)
+						nation.Design = &WarDesign{TargetID: pick.id, Since: world.Year, ReadyIn: 1}
+						if nation.Guile >= 7 && rng.Float64() < 0.5 {
+							nation.Design.ReadyIn = 2
+						}
+						proceed = false
 					}
-					pair := MakePair(nid, targetID)
-					world.Wars = append(world.Wars, pair)
-					world.SetRelation(nid, targetID, min(-40, world.Relations[nid][targetID]-60))
-					newlyDeclared[pair] = true
+					if proceed {
+						trace("declare", nid, pick.id)
+						targetID := pick.id
+						isReligiousPretext := pick.religiousPretext
+						world.RemoveTradePact(nid, targetID)
+						for _, tid := range []string{nid, targetID} {
+							if info, ok := world.Tributes[tid]; ok && (info.Overlord == nid || info.Overlord == targetID) {
+								delete(world.Tributes, tid)
+							}
+						}
+						pair := MakePair(nid, targetID)
+						world.Wars = append(world.Wars, pair)
+						world.SetRelation(nid, targetID, min(-40, world.Relations[nid][targetID]-60))
+						newlyDeclared[pair] = true
 
-					alreadyTroops := 0
-					alreadyShips := 0
-					for _, c := range world.Campaigns {
-						if c.AttackerID == nid {
-							alreadyTroops += c.TroopsCommitted
-							alreadyShips += c.FleetCommitted
+						alreadyTroops := 0
+						alreadyShips := 0
+						for _, c := range world.Campaigns {
+							if c.AttackerID == nid {
+								alreadyTroops += c.TroopsCommitted
+								alreadyShips += c.FleetCommitted
+							}
 						}
-					}
-					availTroops := max(0, nation.StandingTroops-alreadyTroops)
-					availShips := max(0, nation.Fleet-alreadyShips)
-					route := GetRouteInfo(nid, targetID)
-					canStrikeNow := availTroops >= 2500 && nation.GrainStores > 30.0 && !(route.Route == "sea" && availShips < 8)
-					surpriseChance := 0.0
-					if nation.Warlikeness >= 7 {
-						surpriseChance = 0.25
-					} else if nation.Warlikeness >= 5 {
-						surpriseChance = 0.12
-					}
-					if canStrikeNow && rng.Float64() < surpriseChance {
-						commit := int(float64(availTroops) * rng.Uniform(0.55, 0.78))
-						fleetCommit := 0
-						if route.Route == "sea" {
-							fleetCommit = max(8, int(float64(availShips)*0.6))
-						} else if route.Route == "land/coast" {
-							fleetCommit = int(float64(availShips) * 0.6)
+						alreadyTroops += world.TroopsOnRoadHome(nid)
+						alreadyShips += world.FleetOnRoadHome(nid)
+						availTroops := max(0, nation.StandingTroops-alreadyTroops)
+						availShips := max(0, nation.Fleet-alreadyShips)
+						route := GetRouteInfo(nid, targetID)
+						canStrikeNow := availTroops >= 2500 && nation.GrainStores > 30.0 && !(route.Route == "sea" && availShips < 8)
+						surpriseChance := 0.0
+						if nation.Warlikeness >= 7 {
+							surpriseChance = 0.25
+						} else if nation.Warlikeness >= 5 {
+							surpriseChance = 0.12
 						}
-						fleetCommit = min(fleetCommit, availShips)
-						objective := rng.Pick([]string{"raid", "conquer_border"})
-						if route.Route == "sea" && rng.Float64() < 0.5 {
-							objective = "naval_raid"
+						if canStrikeNow && rng.Float64() < surpriseChance {
+							commit := int(float64(availTroops) * rng.Uniform(0.55, 0.78))
+							fleetCommit := 0
+							if route.Route == "sea" {
+								fleetCommit = max(8, int(float64(availShips)*0.6))
+							} else if route.Route == "land/coast" {
+								fleetCommit = int(float64(availShips) * 0.6)
+							}
+							fleetCommit = min(fleetCommit, availShips)
+							objective := rng.Pick([]string{"raid", "conquer_border"})
+							if route.Route == "sea" && rng.Float64() < 0.5 {
+								objective = "naval_raid"
+							}
+							terrain := route.Terrain
+							if objective == "naval_raid" && world.Nations[targetID].IsCoastal {
+								terrain = "coastal"
+							}
+							cmdName := PickCampaignCommander(world, nation)
+							camp := &Campaign{
+								ID:              fmt.Sprintf("C%d", world.NextCampaignNum),
+								AttackerID:      nid,
+								DefenderID:      targetID,
+								Objective:       objective,
+								TroopsCommitted: commit,
+								FleetCommitted:  fleetCommit,
+								DistanceYears:   route.Distance,
+								MarchYearsLeft:  max(0, route.Distance-1),
+								Terrain:         terrain,
+								GeneralName:     cmdName,
+								SupplyLevel:     100.0,
+								SurpriseAttack:  route.Distance <= 1, // an army a year on the road surprises no one
+								TransitPath:     []string{nid, targetID},
+							}
+							world.NextCampaignNum++
+							world.Campaigns = append(world.Campaigns, camp)
+							newlyLaunched[pair] = true
+							chronicleNotes = append(chronicleNotes, fmt.Sprintf(
+								"SURPRISE ATTACK! %s broke the peace without warning and struck %s with %s troops under %s (%s)!",
+								nation.Name, world.Nations[targetID].Name, FormatComma(commit), cmdName, FormatObjective(objective),
+							))
+						} else if isReligiousPretext {
+							nation.Religion.PriesthoodSatisfaction = Clamp(nation.Religion.PriesthoodSatisfaction+8.0, 0.0, 100.0)
+							chronicleNotes = append(chronicleNotes, fmt.Sprintf(
+								"WAR DECLARED! Urged on by %s as a pretext to spread %s and seize territory, %s declared war on %s!",
+								nation.Religion.PriesthoodName, myRelSpec.ShortName, nation.Name, world.Nations[targetID].Name,
+							))
+						} else {
+							chronicleNotes = append(chronicleNotes, fmt.Sprintf(
+								"WAR DECLARED! %s declared war on %s and is mustering forces!",
+								nation.Name, world.Nations[targetID].Name,
+							))
 						}
-						terrain := route.Terrain
-						if objective == "naval_raid" && world.Nations[targetID].IsCoastal {
-							terrain = "coastal"
-						}
-						cmdName := PickCampaignCommander(world, nation)
-						camp := &Campaign{
-							ID:              fmt.Sprintf("C%d", world.NextCampaignNum),
-							AttackerID:      nid,
-							DefenderID:      targetID,
-							Objective:       objective,
-							TroopsCommitted: commit,
-							FleetCommitted:  fleetCommit,
-							DistanceYears:   route.Distance,
-							Terrain:         terrain,
-							GeneralName:     cmdName,
-							SupplyLevel:     100.0,
-							SurpriseAttack:  true,
-							TransitPath:     []string{nid, targetID},
-						}
-						world.NextCampaignNum++
-						world.Campaigns = append(world.Campaigns, camp)
-						newlyLaunched[pair] = true
-						chronicleNotes = append(chronicleNotes, fmt.Sprintf(
-							"SURPRISE ATTACK! %s broke the peace without warning and struck %s with %s troops under %s (%s)!",
-							nation.Name, world.Nations[targetID].Name, FormatComma(commit), cmdName, FormatObjective(objective),
-						))
-					} else if isReligiousPretext {
-						nation.Religion.PriesthoodSatisfaction = Clamp(nation.Religion.PriesthoodSatisfaction+8.0, 0.0, 100.0)
-						chronicleNotes = append(chronicleNotes, fmt.Sprintf(
-							"WAR DECLARED! Urged on by %s as a pretext to spread %s and seize territory, %s declared war on %s!",
-							nation.Religion.PriesthoodName, myRelSpec.ShortName, nation.Name, world.Nations[targetID].Name,
-						))
-					} else {
-						chronicleNotes = append(chronicleNotes, fmt.Sprintf(
-							"WAR DECLARED! %s declared war on %s and is mustering forces!",
-							nation.Name, world.Nations[targetID].Name,
-						))
-					}
 
-					allyNotes := CallDefensiveAllies(world, nid, targetID)
-					chronicleNotes = append(chronicleNotes, allyNotes...)
-					for _, allyID := range world.AlliesOf(targetID) {
-						newlyDeclared[MakePair(nid, allyID)] = true
+						allyNotes := CallDefensiveAllies(world, nid, targetID)
+						chronicleNotes = append(chronicleNotes, allyNotes...)
+						for _, allyID := range world.AlliesOf(targetID) {
+							newlyDeclared[MakePair(nid, allyID)] = true
+						}
 					}
+				} else if d := nation.Design; d != nil && world.Year >= d.Since+d.ReadyIn {
+					nation.Design = nil // nothing left worth attacking
 				}
 			}
+		} else if d := nation.Design; d != nil && world.Year-d.Since >= 4 {
+			nation.Design = nil // overtaken by events: at war elsewhere, or too weak to go through with it
 		}
 
-		// 3. Consider suing for peace with AI enemies BEFORE dispatching new campaigns (avoids same-turn dispatch+peace)
+		// 3. Consider suing for peace BEFORE dispatching new campaigns (avoids same-turn dispatch+peace)
 		for _, enemyID := range world.EnemiesOf(nid) {
-			if enemyID == world.PlayerID {
-				continue
-			}
 			pair := MakePair(nid, enemyID)
 			if newlyDeclared[pair] || newlyLaunched[pair] {
 				continue
 			}
 			enemy := world.Nations[enemyID]
+
+			// 3a. A realm beaten three times running by this enemy weighs its choices each year:
+			// march again if it believes it can now win, sue for peace, or wait and keep drilling.
+			// Its judgement is imperfect and its patience varies, so the outcome differs from year
+			// to year and from realm to realm.
+			if failed := nation.FailedAttacksOn(enemyID); failed >= ChastenedAfter {
+				marching := false
+				for _, c := range world.Campaigns {
+					if c.AttackerID == nid && c.DefenderID == enemyID {
+						marching = true
+					}
+				}
+				strike := int(float64(world.HomeTroops(nid)) * 0.85)
+				thinksItCanWin := strike >= 2500 && BelievesReadyToAttack(world, nation, enemy, strike, rng)
+				willReengage[MakePair(nid, enemyID)] = thinksItCanWin
+				if !thinksItCanWin && !marching && world.Year >= nation.PeaceRefusedUntil[enemyID] && rng.Float64() < peaceChance(nation, failed) {
+					if enemyID == world.PlayerID {
+						offer := EnvoyProposal{
+							Kind: "peace", FromID: nid,
+							Title: "An offer of peace",
+							Text: fmt.Sprintf("%s sues for peace. Its last %d attacks on us have failed. Peace would end the war with a truce of four years, and each side would send its prisoners home. If we refuse, the war goes on, and in time they may rebuild their army and come again.",
+								nation.Name, failed),
+							Accept: "Accept the peace",
+							Refuse: "Refuse and fight on",
+						}
+						if askEnvoy(envoyPrompt, offer) {
+							prisonerNote := concludePeace(world, enemy, nation)
+							msg := fmt.Sprintf("PEACE TREATY: After %d failed attacks, %s sued for peace and %s accepted (4-yr truce).%s",
+								failed, nation.ShortName, enemy.ShortName, prisonerNote)
+							chronicleNotes = append(chronicleNotes, msg)
+							continue
+						}
+						if nation.PeaceRefusedUntil == nil {
+							nation.PeaceRefusedUntil = make(map[string]int)
+						}
+						nation.PeaceRefusedUntil[enemyID] = world.Year + rng.Range(2, 4)
+						chronicleNotes = append(chronicleNotes, fmt.Sprintf(
+							"%s sued for peace after %d failed attacks, but %s refused and the war goes on.",
+							nation.ShortName, failed, enemy.ShortName))
+						continue
+					}
+					world.RemoveWar(nid, enemyID)
+					world.SetTruce(nid, enemyID, 4)
+					world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool {
+						return MakePair(c.AttackerID, c.DefenderID) == pair
+					})
+					world.ReturnAllPrisonersBetween(nid, enemyID)
+					chronicleNotes = append(chronicleNotes, fmt.Sprintf(
+						"PEACE TREATY: After %d failed attacks, %s sued for peace with %s; both agreed to lay down arms and return all prisoners (4-yr truce).",
+						failed, nation.ShortName, enemy.ShortName))
+					continue
+				}
+			}
+			if enemyID == world.PlayerID {
+				continue
+			}
 			exhausted := nation.Stability < 42.0 || nation.GrainStores < 20.0 || nation.StandingTroops < 2500 || nation.Greer.CollapseStage >= 3
 			blockedDistant := false
 			if !IsDirectNeighbor(nid, enemyID) {
@@ -685,6 +807,8 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 					}
 				}
 			}
+			alreadyTroops += world.TroopsOnRoadHome(nid)
+			alreadyShips += world.FleetOnRoadHome(nid)
 			availTroops := max(0, nation.StandingTroops-alreadyTroops)
 			if !alreadyMarching && availTroops >= 2500 && nation.GrainStores > 30.0 {
 				if rng.Float64() >= 0.65 {
@@ -692,6 +816,15 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 				}
 				availShips := max(0, nation.Fleet-alreadyShips)
 				commit := int(float64(availTroops) * rng.Uniform(0.55, 0.78))
+				// A realm that has failed three times running against this enemy holds back until its
+				// soldiers are nearly as well drilled and clearly outnumber the enemy's home army; then
+				// it comes in strength.
+				if nation.FailedAttacksOn(enemyID) >= ChastenedAfter {
+					if !willReengage[MakePair(nid, enemyID)] {
+						continue
+					}
+					commit = int(float64(availTroops) * 0.85)
+				}
 
 				effTargetID := enemyID
 				var route RouteInfo
@@ -749,6 +882,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 					TroopsCommitted: commit,
 					FleetCommitted:  fleetCommit,
 					DistanceYears:   route.Distance,
+					MarchYearsLeft:  max(0, route.Distance-1),
 					Terrain:         terrain,
 					GeneralName:     cmdName,
 					SupplyLevel:     100.0,

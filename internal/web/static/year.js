@@ -1,0 +1,206 @@
+/* Kalyria web interface — what happens after the council: the field camp, decisions and battles
+   in the middle of the year, the year-end chronicle, and the ending. */
+(() => {
+  const { state, screens, actions, esc, int, words, choice, sure, page, keys, resultLine, post, render } = K;
+
+  const single = (html, cls = "narrow") => ({ mode: "over", html: html.replace('class="page ', `class="page ${cls} `) });
+
+  // ---------- Field camp ----------
+  screens.fieldCamp = (ui) => {
+    const p = ui.player;
+    const camp = p.ruler_campaign;
+    const key = keys();
+    const letter = (ui.deputy_report || []).map((l) => `<div class="said">${esc(l)}</div>`).join("");
+    const body = camp ? `
+      ${letter}
+      <p class="sentence">You are with ${int(camp.troops_committed)} soldiers in the field against ${esc(camp.defender_name)}.${camp.progress > 0 ? ` The campaign is ${Math.round(camp.progress)}% won.` : ""}</p>
+      <div role="list" class="choices">
+        ${choice({ key: key(), label: "Stay with the army", note: "Command it yourself this year.", act: "fieldCamp", a: "stay", cls: "opt" })}
+        ${choice({ key: key(), label: "Ride home", note: `Leave the army to Gen. ${camp.general_name}.`, act: "fieldCamp", a: "ride_home", cls: "opt" })}
+        ${choice({ key: key(), label: "Bring the whole army home", note: "Give up the campaign.", act: "fieldCamp", a: "recall", cls: "opt" })}
+      </div>` : `
+      ${letter}
+      <p class="sentence">You are on the road back to ${esc(p.capital)}. ${esc(K.titled(p.deputy))} governs until you arrive.</p>
+      <div role="list" class="choices">${choice({ key: key(), label: "Ride on", note: "The year passes on the road.", act: "fieldCamp", a: "continue_return", cls: "opt" })}</div>`;
+    return single(page({
+      head: `<h1>Spring, year ${ui.world_meta.year}, ${camp ? "in the field" : "on the road home"}</h1><p class="who">A letter has come from ${esc(K.titled(p.deputy))} in ${esc(p.capital)}</p>`,
+      body: resultLine(ui) + body,
+    }));
+  };
+  actions.fieldCamp = (d) => post("/api/field-camp", { choice: d.a });
+
+  // ---------- Decisions in the middle of the year ----------
+  function decision(ui, pr) {
+    const key = keys();
+    let rows = "";
+    if (pr.kind === "transit") {
+      rows = choice({ key: key(), label: "Let them pass", act: "answer", a: "bool", b: "1" })
+        + choice({ key: key(), label: "Refuse", act: "answer", a: "bool", b: "" });
+    } else if (pr.kind === "militia") {
+      const max = pr.militia_max || 0;
+      const half = Math.floor(max / 200) * 100;
+      rows = choice({ key: key(), label: `Call out all ${int(max)}`, act: "answer", a: "int", b: max, disabled: max < 200 })
+        + (half >= 200 ? choice({ key: key(), label: `Call out ${int(half)}`, act: "answer", a: "int", b: half }) : "")
+        + choice({ key: key(), label: "Call out no one", note: "The regular soldiers fight alone.", act: "answer", a: "int", b: 0 });
+    } else if (pr.kind === "visit") {
+      rows = choice({ key: key(), label: "Ride out and take command", act: "answer", a: "bool", b: "1" })
+        + choice({ key: key(), label: "Stay in the capital", note: "The general fights it his way.", act: "answer", a: "bool", b: "" });
+    } else if (pr.kind === "envoy") {
+      // The engine words these, so the terminal and the browser offer the same two answers.
+      rows = choice({ key: key(), label: pr.accept_label || "Accept", act: "answer", a: "bool", b: "1" })
+        + choice({ key: key(), label: pr.refuse_label || "Refuse", note: "They will not ask again for some years.", act: "answer", a: "bool", b: "" });
+    } else if (pr.kind === "post_visit") {
+      rows = choice({ key: key(), label: "Stay with the army", act: "answer", a: "bool", b: "1" })
+        + choice({ key: key(), label: "Ride home", act: "answer", a: "bool", b: "" });
+    }
+    return single(page({
+      head: `<h1>${esc(pr.title)}</h1>`,
+      body: `
+        ${pr.kind === "militia" ? "" : (pr.alerts || []).map((a) => `<div class="said bad">${esc(a)}</div>`).join("")}
+        <p class="sentence">${esc(pr.description)}</p>
+        ${pr.distant_warning ? `<p class="sentence t-warn">${esc(pr.distant_warning)}</p>` : ""}
+        <div role="list" class="choices">${rows}</div>`,
+    }));
+  }
+
+  function host(side, title, cls, maxTroops, away = 0) {
+    const doc = (state.catalogs?.doctrines || []).find((d) => d.id === side.DoctrineID);
+    // Say plainly who is in the host: regular soldiers and, separately, any militia.
+    const makeup = side.MilitiaTroops > 0
+      ? `${int(Math.max(0, side.Troops - side.MilitiaTroops))} regular soldiers and ${int(side.MilitiaTroops)} militia. `
+      : "";
+    return `
+      <div class="host">
+        <h3>${esc(title)}</h3>
+        <div class="row"><span>Soldiers</span><div class="measure ${cls}" aria-hidden="true"><i style="width:${Math.min(100, (side.Troops / maxTroops) * 100).toFixed(1)}%"></i></div><span>${int(side.Troops)}</span></div>
+        <div class="row"><span>Morale</span><div class="measure ${cls}" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, side.Morale)).toFixed(1)}%"></i></div><span>${Math.round(side.Morale)}</span></div>
+        <p class="soft">${makeup}${K.cap(words.drill(side.Training))}. ${esc(doc ? doc.name : "")}${side.Fortifications > 0 ? `. Behind ${words.forts(side.Fortifications)} walls` : ""}.${away > 0 ? ` Another ${int(away)} of our soldiers are away on campaign or on the road home, and cannot reach this fight.` : ""}</p>
+      </div>`;
+  }
+
+  function battle(ui, pr) {
+    const key = keys();
+    const me = pr.me;
+    const foe = pr.enemy;
+    const maxTroops = Math.max(1000, me.InitialTroops || me.Troops, foe.InitialTroops || foe.Troops);
+    const prev = (pr.prev_reports || []).slice(-1)[0];
+    const brief = pr.briefing || [];
+    const odds = brief.find((b) => b.startsWith("Battle Factors"));
+    const sea = brief.find((b) => b.startsWith("NAVAL"));
+    return single(page({
+      head: `<h1>${esc(pr.title)}</h1>`,
+      body: `
+        ${pr.round_num === 1 ? (pr.alerts || []).map((a) => `<div class="said bad">${esc(a)}</div>`).join("") : ""}
+        ${pr.round_num === 1 && sea ? `<div class="said warn">${esc(sea.replace(/^NAVAL CLASH:\s*/, "At sea: "))}</div>` : ""}
+        ${prev ? `<div class="said">${esc(prev.Narrative)}</div>` : ""}
+        <div class="hosts">
+          ${host(me, "Our host", "own", maxTroops, pr.away_troops || 0)}
+          ${host(foe, foe.Name, "foe", maxTroops)}
+        </div>
+        ${pr.is_militia_force ? `<p class="soft">Most of our host is militia. They cannot hold disciplined formations.</p>` : ""}
+        <div class="said good"><span class="by">${esc(pr.advice_header)}</span> ${esc(pr.advice_text)}</div>
+        <h2 class="sr-only">Choose a tactic</h2>
+        <div role="list" class="choices tactics">
+          ${(pr.tactics || []).map((t) => choice({
+            key: key(), label: t.name, stacked: true, flag: t.advised ? "advised" : "",
+            noteHTML: `<span class="desc">${esc(t.desc)} </span>${t.hint ? `<span class="hint">${esc(t.hint.replace(/\s*\|\s*/g, ". "))}.</span>` : ""}`,
+            act: "answer", a: "string", b: t.id, cls: t.advised ? "advised" : "",
+          })).join("")}
+        </div>
+        ${odds ? `<details><summary>The odds in detail</summary><ul><li>${esc(odds.replace("Battle Factors -> ", "").replace(/\s*\|\s*/g, "; "))}</li></ul></details>` : ""}`,
+    }), "");
+  }
+
+  screens.prompt = (ui) => {
+    const pr = ui.pending_prompt;
+    if (!pr) return "";
+    return pr.kind === "tactic" ? battle(ui, pr) : decision(ui, pr);
+  };
+  actions.answer = (d) => {
+    const body = d.a === "bool" ? { bool_val: Boolean(d.b) } : d.a === "int" ? { int_val: Number(d.b) } : { string_val: d.b };
+    post("/api/prompt/respond", body);
+  };
+
+  // ---------- The year-end chronicle ----------
+  const lines = (items) => items.map((l) => `<div class="said ${esc(l.tone || "")}">${esc(l.text)}</div>`).join("");
+  const fold = (label, items) => (items && items.length
+    ? `<details><summary>${esc(label)} (${items.length})</summary><ul>${items.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></details>` : "");
+
+  function chapters(st) {
+    const battles = (st.battles || []).map((b) => `
+      <div class="battle ${esc(b.outcome)}">
+        ${b.title === st.headline ? "" : `<h3>${esc(b.title)}</h3>`}
+        <p>${esc(b.text)}</p>
+        ${fold("How the battle went", b.details)}
+      </div>`);
+    const deputy = (st.deputy || []).length ? `<h2 class="group-title">From the capital</h2>${lines(st.deputy.map((t) => ({ text: t })))}` : "";
+    const home = `${deputy}${lines(st.realm || [])}${fold("Lesser matters", st.minor)}`;
+    const abroad = (st.world || []).length || (st.world_more || []).length
+      ? `<h2 class="group-title">From abroad</h2>${lines(st.world || [])}${fold("Other news", st.world_more)}` : "";
+
+    const out = [];
+    // Two battles to a page, so a year of war never runs off the bottom.
+    for (let i = 0; i < battles.length; i += 2) {
+      out.push({ name: i === 0 ? "the battles" : "more battles", html: battles.slice(i, i + 2).join("") });
+    }
+    if (home) out.push({ name: "matters at home", html: home });
+    if (abroad) out.push({ name: "news from abroad", html: abroad });
+    if (!out.length) out.push({ name: "", html: `<p class="soft">Nothing of note was recorded.</p>` });
+    // A quiet year fits on one page.
+    if (!battles.length && out.length === 2 && (st.realm || []).length + (st.world || []).length <= 5) {
+      return [{ name: "", html: out[0].html + out[1].html }];
+    }
+    return out;
+  }
+
+  screens.summary = (ui) => {
+    const s = ui.last_summary;
+    const st = (s && s.story) || { headline: "The year ends" };
+    const pages = chapters(st);
+    const at = Math.min(state.chapter, pages.length - 1);
+    const last = at === pages.length - 1;
+    const over = ui.world_meta.game_over || !ui.player.alive;
+    const deltas = (st.deltas || []).length ? `<ul class="deltas" aria-label="How the realm changed this year">${st.deltas.map((d) => `
+      <li class="delta"><span class="what">${esc(d.label)}</span> <span class="${d.tone === "bad" ? "t-bad" : d.tone === "good" ? "t-good" : ""}">${esc(d.before)} to ${esc(d.after)}</span></li>`).join("")}</ul>` : "";
+
+    const html = page({
+          head: `<p class="chron-year">The chronicle of year ${s ? s.year : ""}</p><h1 class="headline">${esc(st.headline)}</h1>${st.climate ? `<p class="soft">${esc(st.climate)}</p>` : ""}`,
+          body: `${at === 0 ? deltas : ""}${pages[at].html}`,
+          foot: `
+            ${at > 0 ? `<button type="button" class="btn" data-act="chapter" data-a="${at - 1}">Back</button>` : ""}
+            <span class="spacer"></span>
+            ${last
+              ? `<button type="button" class="btn primary" data-act="nextYear" data-primary>${over ? "See how it ends" : `Begin year ${ui.world_meta.year}`}<kbd aria-hidden="true">Enter</kbd></button>`
+              : `<button type="button" class="btn primary" data-act="chapter" data-a="${at + 1}" data-primary>Next: ${esc(pages[at + 1].name)}<kbd aria-hidden="true">Enter</kbd></button>`}`,
+    });
+    return { mode: "beside", html, caption: `Kalyria at the end of year ${s ? s.year : ""}` };
+  };
+  actions.chapter = (d) => { state.chapter = Number(d.a); render(); };
+  actions.nextYear = () => post("/api/summary/continue");
+
+  // ---------- The ending ----------
+  screens.epitaph = (ui) => {
+    const p = ui.player;
+    const ep = ui.epitaph || { title: "The end", verdict: "", rows: [], moments: [], year: ui.world_meta.year };
+    const html = page({
+          head: `<p class="chron-year">${esc(p.name)}, year ${ep.year}</p><h1 class="headline">${esc(ep.title)}</h1>`,
+          body: `
+            ${resultLine(ui)}
+            <p class="sentence">${esc(ep.verdict)}</p>
+            <table class="compare">
+              <thead><tr><td></td><th scope="col">At your accession</th><th scope="col">Today</th></tr></thead>
+              <tbody>${(ep.rows || []).map((r) => `<tr><th scope="row">${esc(r.label)}</th><td>${esc(r.then)}</td><td>${esc(r.now)}</td></tr>`).join("")}</tbody>
+            </table>
+            ${(ep.moments || []).length ? `<h2 class="group-title">What the chronicle remembers</h2><ul class="chronicle-list fit">${ep.moments.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>` : ""}`,
+          foot: `
+            ${p.alive ? `<button type="button" class="btn" data-act="endless">Rule on past the fiftieth year</button>` : ""}
+            <span class="spacer"></span>
+            <button type="button" class="btn primary" data-act="toTitle" data-primary>Return to the title</button>`,
+    });
+    return { mode: "epitaph", html };
+  };
+  actions.endless = () => post("/api/endless");
+
+  // Boot.
+  K.call("GET", "/api/state?catalogs=1");
+})();

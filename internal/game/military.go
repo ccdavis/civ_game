@@ -998,6 +998,7 @@ func ResolveBattle(
 			fortBonus = math.Max(0.0, (defN.Fortifications/200.0)-(atkDoc.Siege-1.0)*0.25)
 		}
 	}
+	fortBonus *= 1.0 - event.WallsBetrayed // a fifth column inside the walls (see faithwar.go)
 	atkTrainMult := 0.65 + atk.Training/160.0
 	defRegEffMult := (0.65 + defN.ArmyTraining/160.0) * (1.0 + defVetBonus)
 	defMilEffMult := (0.65 + dfn.MilitiaTraining/160.0) * dfn.MilitiaEffectiveness
@@ -1876,24 +1877,13 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 				notes = append(notes, urgeMsg)
 			}
 		} else {
-			tributeAmt := RoundTo(math.Max(25.0, dfn.Treasury*0.15+22.0), 1)
-			world.Tributes[dfn.ID] = Tribute{Overlord: atk.ID, Amount: tributeAmt}
-			notes = append(notes, fmt.Sprintf("%s bowed before %s, agreeing to pay %.0f annual tribute!", dfn.ShortName, atk.ShortName, tributeAmt))
-			if libMsg := liberateVictorsCaptives(world, atk, dfn); libMsg != "" {
-				notes = append(notes, libMsg)
-			}
-			world.RemoveWar(atk.ID, dfn.ID)
-			world.SetTruce(atk.ID, dfn.ID, 4)
-			world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool {
-				if c != campaign && MakePair(c.AttackerID, c.DefenderID) == MakePair(atk.ID, dfn.ID) {
-					if owner := world.Nations[c.AttackerID]; owner != nil && owner.RulerLocation == c.ID {
-						owner.RulerLocation = "capital"
-					}
-					return true
-				}
-				return false
-			})
+			// The defender has nothing left but its capital province: taking that ends the realm.
+			notes = append(notes, ConquerRealm(world, atk, dfn)...)
 		}
+		campaignEnded = true
+	} else if campaign.Objective == "besiege_capital" && campaign.Progress >= 85.0 && dfn.Provinces <= 1 {
+		// A capital with no provinces behind it cannot buy the besiegers off with tribute.
+		notes = append(notes, ConquerRealm(world, atk, dfn)...)
 		campaignEnded = true
 	} else if campaign.Objective == "besiege_capital" && campaign.Progress >= 85.0 {
 		plunder := math.Min(dfn.Treasury*0.40, 150.0)
@@ -1939,6 +1929,52 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 	}
 
 	world.ReconcileCampaignForces()
+	return notes
+}
+
+// ConquerRealm ends dfn as a realm when its last province is taken: its remaining land, most of
+// its people and its treasury pass to atk. If dfn is the player, the game is over.
+func ConquerRealm(world *WorldState, atk, dfn *Nation) []string {
+	spoils := RoundTo(dfn.Treasury*0.6, 1)
+	atk.Treasury += spoils
+	dfn.Treasury = 0
+	atk.GrainStores = math.Min(atk.GranaryCapacity(), atk.GrainStores+dfn.GrainStores*0.5)
+	dfn.GrainStores = 0
+
+	farmers := RoundTo(dfn.Smallholders*0.6, 3)
+	townsfolk := RoundTo(dfn.UrbanFree*0.5, 3)
+	slaves := RoundTo(dfn.Slaves*0.5, 3)
+	atk.Smallholders += farmers
+	atk.UrbanFree += townsfolk
+	atk.Slaves += slaves
+	atk.Religion.BlendForeignPopulation(dfn.Religion.StateReligionID, farmers+townsfolk, atk.TotalPopulation())
+
+	world.NormalizeProvinces()
+	for _, p := range KalyriaProvinces {
+		if world.ProvinceOwners[p.ID] == dfn.ID {
+			world.ProvinceOwners[p.ID] = atk.ID
+		}
+	}
+	atk.Provinces += max(1, dfn.Provinces)
+	dfn.Provinces = 0
+	dfn.ConqueredBy = atk.ID
+
+	atk.AssimilationUnrest = Clamp(atk.AssimilationUnrest+5.0, 0.0, 25.0)
+	atk.Prestige = Clamp(atk.Prestige+15.0, 0.0, 100.0)
+
+	msg := fmt.Sprintf(
+		"REALM CONQUERED! %s has fallen: %s took %s, its last stronghold, and annexed what remained of its lands and people.",
+		dfn.Name, atk.ShortName, dfn.Capital,
+	)
+	notes := []string{msg}
+	if urgeMsg := CheckConquestUrgeFulfilled(world, atk, dfn); urgeMsg != "" {
+		notes = append(notes, urgeMsg)
+	}
+	world.DissolveNation(dfn.ID)
+	world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, msg))
+	if dfn.ID == world.PlayerID {
+		world.GameOver = true
+	}
 	return notes
 }
 
@@ -2264,15 +2300,9 @@ func buildSingleCampaignBattlePair(world *WorldState, camp *Campaign) CampaignBa
 	atk := world.Nations[camp.AttackerID]
 	dfn := world.Nations[camp.DefenderID]
 
-	dfnDeployedElsewhere := 0
-	dfnFleetDeployed := 0
-	for _, c := range world.Campaigns {
-		if c.AttackerID == dfn.ID {
-			dfnDeployedElsewhere += c.TroopsCommitted
-			dfnFleetDeployed += c.FleetCommitted
-		}
-	}
-	dfnTroops := max(0, dfn.StandingTroops-dfnDeployedElsewhere)
+	// Only soldiers actually at home defend it: not those on campaign, and not those on the road
+	// back from a campaign that ended earlier this year.
+	dfnTroops := world.GarrisonAtHome(dfn.ID)
 	dfnMilitia := 0
 	if isMilitiaEligibleObjective(camp.Objective) {
 		dfnMilitia = max(0, dfn.MilitiaTroops)
@@ -2283,7 +2313,7 @@ func buildSingleCampaignBattlePair(world *WorldState, camp *Campaign) CampaignBa
 	if isNavalContext {
 		atkFleet = camp.FleetCommitted
 		if dfn.IsCoastal {
-			dfnFleet = max(0, dfn.Fleet-dfnFleetDeployed)
+			dfnFleet = world.FleetAtHome(dfn.ID)
 		}
 	}
 
@@ -2414,6 +2444,9 @@ func BuildBattleEvents(world *WorldState) []CampaignBattlePair {
 			}
 			continue
 		}
+		if camp.MarchYearsLeft > 0 {
+			continue // still on the road: no battle this year
+		}
 		events = append(events, buildSingleCampaignBattlePair(world, camp))
 	}
 	return events
@@ -2436,6 +2469,9 @@ func BuildBattleEventsWithInterceptions(world *WorldState, rng *RNG) []CampaignB
 				atk.RulerLocation = "capital"
 			}
 			continue
+		}
+		if camp.MarchYearsLeft > 0 {
+			continue // still on the road: no battle this year
 		}
 		valid = append(valid, camp)
 	}
@@ -2581,6 +2617,8 @@ func LaunchPlayerCampaign(
 			alreadyFleet += c.FleetCommitted
 		}
 	}
+	alreadyCommitted += world.TroopsOnRoadHome(player.ID)
+	alreadyFleet += world.FleetOnRoadHome(player.ID)
 	avail := max(0, player.StandingTroops-alreadyCommitted)
 	if troops < 1000 || troops > avail {
 		return false, fmt.Sprintf("Invalid troop commitment (available standing/levied troops: %s).", FormatComma(avail))
@@ -2745,6 +2783,7 @@ func LaunchPlayerCampaign(
 		TroopsCommitted: troops,
 		FleetCommitted:  fleet,
 		DistanceYears:   route.Distance,
+		MarchYearsLeft:  max(0, route.Distance-1),
 		Terrain:         terrain,
 		GeneralName:     cmdName,
 		RulerPresent:    rulerGoesWithArmy,
@@ -2761,6 +2800,9 @@ func LaunchPlayerCampaign(
 		allySuffix = " " + strings.Join(allyMsgs, " ")
 	}
 	garrisonNote := fmt.Sprintf(" (Leaving %s troops and %d %s to guard home.)", FormatComma(homeTroops), homeShips, Pluralize(homeShips, "ship", "ships"))
+	if camp.MarchYearsLeft > 0 {
+		garrisonNote += fmt.Sprintf(" %s is a year's march away: the army will be on the road all this year and will fight next year at the earliest, and the march home will take a year as well.", target.ShortName)
+	}
 
 	if rulerGoesWithArmy {
 		player.RulerLocation = camp.ID

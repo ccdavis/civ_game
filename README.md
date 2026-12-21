@@ -21,6 +21,14 @@ go build -o kalyria ./cmd/kalyria
 ./kalyria
 ```
 
+Play in the browser instead of the terminal:
+
+```bash
+go run ./cmd/kalyria --web
+```
+
+Then open http://127.0.0.1:8080 (change the address with `--addr`).
+
 Optional flags:
 - `--no-color` — plain text without ANSI colors
 - `--load saves/<file>.json` — resume a saved chronicle (compatible with existing Python JSON saves)
@@ -50,6 +58,7 @@ go test -bench=. -benchmem ./internal/game
 - `cmd/kalyria/` — CLI entry point
 - `internal/game/` — Core simulation engine, models, Greer economy, weather/events, military tactics & transit, covert espionage, AI realms, save/load, and ASCII/SVG map rendering
 - `internal/cli/` — Interactive terminal interface and scripted CLI tests
+- `internal/web/` — Browser interface: a small JSON API over the same engine, plus the static pages in `internal/web/static/`
 
 Go 1.27 features leveraged:
 - **Generic Methods**: Type-safe sampling methods on `*game.RNG` (`Range[Int]`, `Pick[T]`, `WeightedPick[T]`, backed by `math/rand/v2`'s generic `(*Rand).N`) and interactive menu selection on `*cli.CLI` (`PickIndexed[T]`).

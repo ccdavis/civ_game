@@ -132,22 +132,27 @@ type CaptiveCohort struct {
 
 // Campaign represents an active military expedition.
 type Campaign struct {
-	ID              string   `json:"id"`
-	AttackerID      string   `json:"attacker_id"`
-	DefenderID      string   `json:"defender_id"`
-	Objective       string   `json:"objective"` // raid, conquer_border, besiege_capital, naval_raid
-	TroopsCommitted int      `json:"troops_committed"`
-	FleetCommitted  int      `json:"fleet_committed"`
-	DistanceYears   int      `json:"distance_years"` // 1 = adjacent border, 2 = distant/overseas
-	Terrain         string   `json:"terrain"`        // plain, hills, pass, river, coastal, siege
-	GeneralName     string   `json:"general_name"`
-	RulerPresent    bool     `json:"ruler_present"`
-	TurnsActive     int      `json:"turns_active"`
-	Progress        float64  `json:"progress"`
-	SupplyLevel     float64  `json:"supply_level"`
-	ReturningHome   bool     `json:"returning_home"`
-	SurpriseAttack  bool     `json:"surprise_attack"`
-	TransitPath     []string `json:"transit_path,omitempty"`
+	ID              string  `json:"id"`
+	AttackerID      string  `json:"attacker_id"`
+	DefenderID      string  `json:"defender_id"`
+	Objective       string  `json:"objective"` // raid, conquer_border, besiege_capital, naval_raid
+	TroopsCommitted int     `json:"troops_committed"`
+	FleetCommitted  int     `json:"fleet_committed"`
+	DistanceYears   int     `json:"distance_years"` // 1 = adjacent border, 2 = distant/overseas
+	Terrain         string  `json:"terrain"`        // plain, hills, pass, river, coastal, siege
+	GeneralName     string  `json:"general_name"`
+	RulerPresent    bool    `json:"ruler_present"`
+	TurnsActive     int     `json:"turns_active"`
+	Progress        float64 `json:"progress"`
+	SupplyLevel     float64 `json:"supply_level"`
+	ReturningHome   bool    `json:"returning_home"`
+	// MarchYearsLeft is how many more years the army must march before it reaches its target and
+	// can fight; YearsAway is how many year-ends it has spent away from home (see marches.go).
+	MarchYearsLeft int `json:"march_years_left,omitempty"`
+	YearsAway      int `json:"years_away,omitempty"`
+	sentHome       bool
+	SurpriseAttack bool     `json:"surprise_attack"`
+	TransitPath    []string `json:"transit_path,omitempty"`
 }
 
 // NationIdentity holds static descriptive identity fields embedded in Nation.
@@ -169,6 +174,9 @@ type NationTraits struct {
 	Friendliness    int `json:"friendliness"`
 	Warlikeness     int `json:"warlikeness"`
 	Industriousness int `json:"industriousness"`
+	// Guile is how readily the realm plots: secret preparation before a war, agents in wartime,
+	// meddling in peace (see envoys.go). Shown to the player as "Cunning".
+	Guile int `json:"guile,omitempty"`
 }
 
 // Nation represents one of the seven civilizations of Kalyria.
@@ -201,12 +209,20 @@ type Nation struct {
 	MilitiaInitialThisYear  int           `json:"militia_initial_this_year,omitempty"`
 	MilitiaRaisedThisYear   bool          `json:"militia_raised_this_year,omitempty"`
 	Fleet                   int           `json:"fleet"`
-	ArmyTraining            float64       `json:"army_training"`  // 20..100
-	Fortifications          float64       `json:"fortifications"` // 10..100
-	General                 General       `json:"general"`
-	Deputy                  Deputy        `json:"deputy"`
-	ReformTargetID          *string       `json:"reform_target_id"`
-	ReformYearsLeft         int           `json:"reform_years_left"`
+	ArmyTraining            float64       `json:"army_training"` // 20..100
+	// FailedAttacks counts, per foe, attacks in a row that this realm has lost against it (see lessons.go).
+	FailedAttacks map[string]int `json:"failed_attacks,omitempty"`
+	// PeaceRefusedUntil records, per foe, the year before which this realm will not ask that foe for peace again.
+	PeaceRefusedUntil map[string]int `json:"peace_refused_until,omitempty"`
+	// Design is a settled intention to attack a neighbour once prepared; EnvoyMemory records, per
+	// kind of proposal, the year before which this realm will not put it to the player again.
+	Design          *WarDesign     `json:"design,omitempty"`
+	EnvoyMemory     map[string]int `json:"envoy_memory,omitempty"`
+	Fortifications  float64        `json:"fortifications"` // 10..100
+	General         General        `json:"general"`
+	Deputy          Deputy         `json:"deputy"`
+	ReformTargetID  *string        `json:"reform_target_id"`
+	ReformYearsLeft int            `json:"reform_years_left"`
 
 	// Social & political
 	Stability          float64         `json:"stability"`
@@ -224,6 +240,8 @@ type Nation struct {
 	// Ruler whereabouts: "capital", "returning", or campaign.ID
 	RulerLocation string `json:"ruler_location"`
 	Alive         bool   `json:"alive"`
+	// ConqueredBy names the realm that took this realm's last province, if it fell by conquest.
+	ConqueredBy string `json:"conquered_by,omitempty"`
 
 	// Last year summary deltas
 	LastCoinNet           float64 `json:"last_coin_net"`
@@ -883,6 +901,10 @@ type BattleEvent struct {
 	DefenderCampaignID    string
 	DefenderGeneralName   string
 	DefenderRulerPresent  bool
+	// WallsBetrayed is the fraction of the defender's wall bonus lost in this battle to
+	// co-religionists of the attacker acting from inside; FifthColumn tells what they did.
+	WallsBetrayed float64
+	FifthColumn   string
 }
 
 // Tribute represents an annual war tribute paid by a tributary to an overlord.
@@ -928,12 +950,90 @@ type WorldState struct {
 	NextCampaignNum     int                           `json:"next_campaign_num"`
 	GameOver            bool                          `json:"game_over"`
 	EndlessMode         bool                          `json:"endless_mode"`
+	// ReturningArmies are forces on the road home from distant campaigns (see marches.go).
+	ReturningArmies []ReturningArmy `json:"returning_armies,omitempty"`
+
+	// seasonGarrison and seasonFleet hold, during the campaigning season only, the soldiers and
+	// ships each realm had at home when the season began, less what it has since lost defending
+	// its own land. An army that finishes or abandons a campaign during the season is on the road
+	// home until the year ends, so it must not be counted as defending the homeland that year.
+	// Both are nil outside the season and are never saved.
+	seasonGarrison map[string]int
+	seasonFleet    map[string]int
+}
+
+// BeginCampaignSeason fixes who is at home for the season's battles.
+func (w *WorldState) BeginCampaignSeason() {
+	w.ReconcileCampaignForces()
+	w.seasonGarrison = make(map[string]int, len(w.Nations))
+	w.seasonFleet = make(map[string]int, len(w.Nations))
+	for id := range w.Nations {
+		w.seasonGarrison[id] = w.HomeTroops(id)
+		w.seasonFleet[id] = w.homeFleet(id)
+	}
+}
+
+// EndCampaignSeason releases the season's bookkeeping: returning armies are home again.
+func (w *WorldState) EndCampaignSeason() {
+	w.seasonGarrison = nil
+	w.seasonFleet = nil
+}
+
+// NoteHomeLosses records what a realm lost defending its own land this season.
+func (w *WorldState) NoteHomeLosses(nationID string, soldiers, ships int) {
+	if w.seasonGarrison == nil {
+		return
+	}
+	w.seasonGarrison[nationID] = max(0, w.seasonGarrison[nationID]-max(0, soldiers))
+	w.seasonFleet[nationID] = max(0, w.seasonFleet[nationID]-max(0, ships))
+}
+
+func (w *WorldState) homeFleet(nationID string) int {
+	n := w.Nations[nationID]
+	if n == nil {
+		return 0
+	}
+	away := 0
+	for _, c := range w.Campaigns {
+		if c.AttackerID == nationID {
+			away += c.FleetCommitted
+		}
+	}
+	return max(0, n.Fleet-away-w.FleetOnRoadHome(nationID))
+}
+
+// GarrisonAtHome returns the soldiers who can actually defend the homeland right now: those not
+// on campaign and, during the campaigning season, not on the road back from one that ended this year.
+func (w *WorldState) GarrisonAtHome(nationID string) int {
+	home := w.HomeTroops(nationID)
+	if w.seasonGarrison != nil {
+		if start, ok := w.seasonGarrison[nationID]; ok {
+			return min(home, start)
+		}
+	}
+	return home
+}
+
+// FleetAtHome is GarrisonAtHome for warships.
+func (w *WorldState) FleetAtHome(nationID string) int {
+	home := w.homeFleet(nationID)
+	if w.seasonFleet != nil {
+		if start, ok := w.seasonFleet[nationID]; ok {
+			return min(home, start)
+		}
+	}
+	return home
 }
 
 // Normalize ensures all maps and slices are non-nil after loading legacy JSON saves.
 func (w *WorldState) Normalize() {
 	if w.Nations == nil {
 		w.Nations = make(map[string]*Nation)
+	}
+	for id, n := range w.Nations {
+		if n.Guile == 0 { // saves made before the trait existed
+			n.Guile = defaultGuile[id]
+		}
 	}
 	if w.Relations == nil {
 		w.Relations = make(map[string]map[string]int)
@@ -1800,6 +1900,7 @@ func (w *WorldState) AdjustRelation(a, b string, delta int) int {
 // uprisings, storms, desertion, sabotage, or simultaneous battles), and never leave any
 // ruler_location orphaned pointing to a removed campaign.
 func (w *WorldState) ReconcileCampaignForces() {
+	defer w.trimReturningArmies()
 	// 1. Remove campaigns whose realms are dead or no longer at war.
 	kept := make([]*Campaign, 0, len(w.Campaigns))
 	for _, c := range w.Campaigns {
@@ -1903,6 +2004,45 @@ func (w *WorldState) ReconcileCampaignForces() {
 
 // CleanupCollapsedNation removes all diplomatic ties, wars, truces, tributes, and campaigns
 // referencing a realm that has collapsed, and resets any affected ruler locations.
+// DissolveNation ends a realm as a power: it is marked dead, everyone it held captive goes free,
+// and its wars, pacts, tributes and truces are cleared.
+func (w *WorldState) DissolveNation(nid string) {
+	nation := w.Nations[nid]
+	if nation == nil {
+		return
+	}
+	nation.Alive = false
+	heldFrom := func(inner map[string]int) []string {
+		ids := make([]string, 0, len(inner))
+		for oid := range inner {
+			ids = append(ids, oid)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	if inner, ok := w.MilitaryPrisoners[nid]; ok {
+		for _, oid := range heldFrom(inner) {
+			w.ReleaseMilitaryPrisoners(nid, oid, -1)
+		}
+	}
+	if inner, ok := w.CivilianCaptives[nid]; ok {
+		ids := make([]string, 0, len(inner))
+		for oid := range inner {
+			ids = append(ids, oid)
+		}
+		slices.Sort(ids)
+		for _, oid := range ids {
+			w.ReleaseCivilianCaptives(nid, oid, -1)
+		}
+	}
+	if inner, ok := w.CapturedPriests[nid]; ok {
+		for _, oid := range heldFrom(inner) {
+			w.ReleaseCapturedPriests(nid, oid, -1)
+		}
+	}
+	w.CleanupCollapsedNation(nid)
+}
+
 func (w *WorldState) CleanupCollapsedNation(nid string) {
 	containsNID := func(p NationPair) bool { return p[0] == nid || p[1] == nid }
 	w.Wars = slices.DeleteFunc(w.Wars, containsNID)

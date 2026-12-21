@@ -33,9 +33,14 @@ type SimulateOptions struct {
 	PostVisitStay    func(camp *Campaign) bool
 	DeputyAlreadyRan bool
 	BattleAnnounce   func(ev BattleEvent, camp *Campaign)
-	PreBattleBrief   PreBattleBriefFn
-	TransitPrompt    TransitPromptFn
-	MilitiaPrompt    MilitiaPromptFn
+	// BattleStart is called once for every battle the player has a side in, before anything
+	// else is said or asked about it.
+	BattleStart    func(ev BattleEvent)
+	PreBattleBrief PreBattleBriefFn
+	TransitPrompt  TransitPromptFn
+	MilitiaPrompt  MilitiaPromptFn
+	// EnvoyPrompt puts a foreign realm's proposal (peace, trade, alliance, ransom) to the player.
+	EnvoyPrompt EnvoyPromptFn
 }
 
 // ---------------------------------------------------------------------------
@@ -90,6 +95,7 @@ func DisbandTroops(nation *Nation, world *WorldState, amount int) (bool, string)
 			deployed += c.TroopsCommitted
 		}
 	}
+	deployed += world.TroopsOnRoadHome(nation.ID)
 	if amount <= 0 || nation.StandingTroops-amount < deployed {
 		return false, fmt.Sprintf("Must keep at least %s troops (accounting for deployed campaigns).", FormatComma(deployed))
 	}
@@ -424,27 +430,14 @@ func DrillArmy(nation *Nation, world *WorldState) (bool, string) {
 	if nation.StandingTroops <= 0 {
 		return false, "You have no standing troops to drill."
 	}
-	costCoin := 35.0
-	if nation.Treasury < costCoin {
-		return false, fmt.Sprintf("Need %.0f %s for maneuvers and drill.", costCoin, nation.CurrencyName)
+	if nation.Treasury < drillCost {
+		return false, fmt.Sprintf("Need %.0f %s for maneuvers and drill.", drillCost, nation.CurrencyName)
 	}
-	doc := Doctrines[nation.DoctrineID]
-	capTrain := math.Min(98.0, doc.TrainingBase+14.0)
+	capTrain := drillCeiling(nation)
 	if nation.ArmyTraining >= capTrain {
 		return false, fmt.Sprintf("Army training is already near doctrinal peak (%.0f).", capTrain)
 	}
-	nation.Treasury -= costCoin
-	deployed := 0
-	if world != nil {
-		for _, c := range world.Campaigns {
-			if c.AttackerID == nation.ID {
-				deployed += c.TroopsCommitted
-			}
-		}
-	}
-	homeFrac := Clamp(float64(max(0, nation.StandingTroops-deployed))/float64(max(1, nation.StandingTroops)), 0.0, 1.0)
-	gain := 6.5 * (0.40 + 0.60*homeFrac)
-	nation.ArmyTraining = Clamp(nation.ArmyTraining+gain, 20.0, capTrain)
+	gain, deployed := applyDrill(nation, world)
 	if world != nil {
 		world.TurnActionsUsed = append(world.TurnActionsUsed, "drill")
 	}
@@ -573,7 +566,12 @@ func EvaluatePeaceWillingness(world *WorldState, playerID, targetID string, inde
 	if target.GrainStores < 25.0 {
 		lowGrainBonus = 10.0
 	}
-	exhaustionFactor := float64(target.Greer.CollapseStage)*10.0 + (65.0-target.Stability)*0.7 + lowGrainBonus
+	// A realm whose attacks on the player keep failing is readier to give the war up.
+	lessonBonus := 0.0
+	if failed := target.FailedAttacksOn(playerID); failed >= ChastenedAfter {
+		lessonBonus = float64(min(failed, 6)) * 4.0
+	}
+	exhaustionFactor := float64(target.Greer.CollapseStage)*10.0 + (65.0-target.Stability)*0.7 + lowGrainBonus + lessonBonus
 	prestigeFactor := (player.Prestige - target.Prestige) * 0.25
 	relationFactor := float64(rel) * 0.25
 	indemnityBonus := indemnity * 0.22
@@ -1073,9 +1071,19 @@ func PrisonerExchangeAction(world *WorldState, targetID, mode string, rng *RNG) 
 func concludePeace(world *WorldState, player, target *Nation) string {
 	world.RemoveWar(player.ID, target.ID)
 	world.SetTruce(player.ID, target.ID, 4)
+	// Campaigns come off the books before their armies turn for home, so that the soldiers are
+	// not counted both in the field and on the road.
+	var ended []*Campaign
 	world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool {
-		return MakePair(c.AttackerID, c.DefenderID) == MakePair(player.ID, target.ID)
+		if MakePair(c.AttackerID, c.DefenderID) == MakePair(player.ID, target.ID) {
+			ended = append(ended, c)
+			return true
+		}
+		return false
 	})
+	for _, c := range ended {
+		world.sendHome(c)
+	}
 	if player.RulerLocation != "capital" {
 		stillActive := false
 		for _, c := range world.Campaigns {
@@ -1157,19 +1165,14 @@ func DiplomacyAction(world *WorldState, targetID, action string, rng *RNG) (bool
 		if player.Treasury < cost {
 			return false, fmt.Sprintf("Need %.0f %s for diplomatic gifts.", cost, player.CurrencyName)
 		}
-		player.Treasury -= cost
-		target.Treasury += cost * 0.8
 		world.TurnActionsUsed = append(world.TurnActionsUsed, giftKey)
+		gain, newRel := SendGift(world, player, target) // the same rule every realm's gifts follow
 		if world.AtWar(player.ID, targetID) {
-			gain := 4 + (target.Friendliness / 4)
-			newRel := world.AdjustRelation(player.ID, targetID, gain)
 			return true, fmt.Sprintf(
 				"Wartime appeasement gifts delivered to %s (relations +%d, now %+d). While war rages, gifts only slowly thaw hostility—peace also depends on army balance, enemy exhaustion, or a War Indemnity.",
 				target.Capital, gain, newRel,
 			)
 		}
-		gain := 14 + (target.Friendliness / 2)
-		newRel := world.AdjustRelation(player.ID, targetID, gain)
 		return true, fmt.Sprintf("Envoys delivered lavish gifts to %s (relations +%d, now %+d).", target.Capital, gain, newRel)
 
 	case "trade":
@@ -1341,6 +1344,7 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 	summary := YearSummary{Year: world.Year}
 	player := world.Nations[world.PlayerID]
 	wasReturningAtStart := player.RulerLocation == "returning"
+	campaignsAtStart := slices.Clone(world.Campaigns)
 	for _, n := range world.AllNations() {
 		n.BattleDeathsThisYearK = 0.0
 	}
@@ -1362,16 +1366,18 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 			summary.WorldNews = append(summary.WorldNews, RunAIDomesticPolicy(nation, world, rng)...)
 		}
 	}
-	diploNotes := RunAIDiplomacyAndCampaigns(world, rng, opts.TransitPrompt)
+	diploNotes := RunAIDiplomacyAndCampaigns(world, rng, opts.TransitPrompt, opts.EnvoyPrompt)
 	for _, note := range diploNotes {
 		mentionsPlayer := strings.Contains(note, player.Name) || strings.Contains(note, player.ShortName)
 		if mentionsPlayer && containsAny(note,
 			"WAR DECLARED", "SURPRISE ATTACK", "ALLIANCE HONORED", "ALLIANCE BROKEN", "ALLIANCE UNDERMINED",
-			"PASSAGE GRANTED", "PASSAGE DENIED", "PASSAGE BLOCKED", "PASSAGE FORCED", "dispatched",
+			"PASSAGE GRANTED", "PASSAGE DENIED", "PASSAGE BLOCKED", "PASSAGE FORCED", "dispatched", "sued for peace",
+			"ENVOYS:", "SABOTAGE:", "MISSION:", "over the plot",
 		) {
 			summary.PlayerNotes = append(summary.PlayerNotes, note)
 			if containsAny(note,
-				"WAR DECLARED", "SURPRISE ATTACK", "ALLIANCE HONORED", "ALLIANCE BROKEN", "ALLIANCE UNDERMINED", "PASSAGE FORCED",
+				"WAR DECLARED", "SURPRISE ATTACK", "ALLIANCE HONORED", "ALLIANCE BROKEN", "ALLIANCE UNDERMINED", "PASSAGE FORCED", "sued for peace",
+				"SABOTAGE:", "MISSION:", "swore a defensive alliance", "signed a trade pact",
 			) {
 				world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, note))
 			}
@@ -1381,6 +1387,10 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 	}
 
 	// 4. Resolve Battles for all active campaigns (including Meeting Engagements when opposing armies cross paths)
+	// Order of the year: armies sent at the spring council have already left. Every battle of the
+	// season is then fought with whoever is where they were when the season began. An army whose
+	// campaign ends this year spends the rest of it marching home and defends nothing until next year.
+	world.BeginCampaignSeason()
 	battlePairs := BuildBattleEventsWithInterceptions(world, rng)
 	rulerBusyThisSeason := player.RulerLocation != "capital"
 	for _, pair := range battlePairs {
@@ -1395,6 +1405,9 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 		}
 		// Refresh live troop/militia/fleet counts in case an earlier battle this season already caused losses
 		RefreshBattleEventForces(world, camp, counterCamp, &ev)
+		if opts.BattleStart != nil && ev.IsPlayerInvolved {
+			opts.BattleStart(ev)
+		}
 		if opts.BattleAnnounce != nil && ev.IsPlayerInvolved && (ev.PlayerSide == "defender" || ev.IsSurpriseAttack || ev.IsMeetingEngagement) {
 			opts.BattleAnnounce(ev, camp)
 		}
@@ -1450,6 +1463,28 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 			rulerBusyThisSeason = true
 		}
 
+		// Followers of the attacker's faith inside the defender's realm may act for the attacker
+		// when it comes to take land or the capital (see faithwar.go).
+		if counterCamp == nil && (camp.Objective == "conquer_border" || camp.Objective == "besiege_capital") {
+			regulars := ev.DefenderTroops
+			factor, note := fifthColumn(world, world.Nations[camp.AttackerID], world.Nations[camp.DefenderID], &regulars, rng)
+			if note != "" {
+				world.NoteHomeLosses(camp.DefenderID, ev.DefenderTroops-regulars, 0)
+				ev.DefenderTroops = regulars
+				ev.WallsBetrayed = 1.0 - factor
+				ev.FifthColumn = note
+				if ev.IsPlayerInvolved {
+					summary.BattleNotes = append(summary.BattleNotes, note)
+					world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, note))
+					if opts.BattleAnnounce != nil {
+						opts.BattleAnnounce(ev, camp)
+					}
+				} else {
+					summary.WorldNews = append(summary.WorldNews, note)
+				}
+			}
+		}
+
 		var tc TacticChooserFn
 		var pbb PreBattleBriefFn
 		if ev.IsPlayerInvolved {
@@ -1459,17 +1494,45 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 		result := ResolveBattle(world, ev, rng, playerVisits, tc, pbb)
 		summary.BattleResults = append(summary.BattleResults, result)
 
+		// What each side learns from the result (see lessons.go). When two marching armies met,
+		// both were attacking, so the loser of the meeting counts it as a failed attack.
+		attackerWon, attackerLost := result.WinnerSide == "attacker", result.WinnerSide == "defender"
+		var lesson string
+		if counterCamp != nil {
+			lesson = RecordAttackOutcome(world, camp.AttackerID, counterCamp.AttackerID, attackerWon, attackerLost)
+			if other := RecordAttackOutcome(world, counterCamp.AttackerID, camp.AttackerID, attackerLost, attackerWon); other != "" {
+				lesson = other
+			}
+		} else {
+			lesson = RecordAttackOutcome(world, camp.AttackerID, camp.DefenderID, attackerWon, attackerLost)
+		}
+
 		var outcomeNotes []string
 		if counterCamp != nil {
 			outcomeNotes = ApplyMeetingEngagementOutcome(world, camp, counterCamp, result, rng)
 		} else {
+			defender := world.Nations[camp.DefenderID]
+			standingBefore := defender.StandingTroops
 			outcomeNotes = ApplyBattleAndCampaignOutcome(world, camp, result, rng)
+			world.NoteHomeLosses(defender.ID, standingBefore-defender.StandingTroops, result.DefenderFleetLosses)
+		}
+		if lesson != "" {
+			outcomeNotes = append(outcomeNotes, lesson)
+			if !ev.IsPlayerInvolved {
+				summary.WorldNews = append(summary.WorldNews, lesson)
+			}
 		}
 		if ev.IsPlayerInvolved {
 			summary.BattleNotes = append(summary.BattleNotes, outcomeNotes...)
 			world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, result.Summary))
 		} else {
 			summary.WorldNews = append(summary.WorldNews, result.Summary)
+			// What the battle decided, when it changed the map or ended a realm.
+			for _, note := range outcomeNotes {
+				if containsAny(note, "REALM CONQUERED", "PROVINCE CONQUERED", "HUMBLED", "bowed before") {
+					summary.WorldNews = append(summary.WorldNews, note)
+				}
+			}
 		}
 
 		visitedOwnCampaign := playerVisits && (ev.PlayerSide == "attacker" || counterCamp != nil) && playerCamp.DistanceYears >= 2
@@ -1490,6 +1553,8 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 			}
 		}
 	}
+
+	world.EndCampaignSeason()
 
 	if wasReturningAtStart && player.RulerLocation == "returning" {
 		player.RulerLocation = "capital"
@@ -1515,51 +1580,20 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 		if nid == world.PlayerID {
 			summary.PlayerNotes = append(summary.PlayerNotes, allNotes...)
 			for _, nLine := range allNotes {
-				if containsAny(nLine, "SEVERE DECLINE", "PLAGUE", "FAMINE", "UPRISING", "BREAKTHROUGH", "REFORM COMPLETE", "RELIGIOUS DISCORD", "RELIGIOUS REVIVAL", "FOREIGN FAITH") {
+				if containsAny(nLine, "SEVERE DECLINE", "PLAGUE", "FAMINE", "UPRISING", "BREAKTHROUGH", "REFORM COMPLETE", "RELIGIOUS DISCORD", "RELIGIOUS STRIFE", "RELIGIOUS REVIVAL", "FOREIGN FAITH") {
 					world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, nLine))
 				}
 			}
 		} else {
 			for _, nLine := range allNotes {
-				if containsAny(nLine, "SEVERE DECLINE", "PLAGUE", "FAMINE", "UPRISING", "EARTHQUAKE", "RELIGIOUS DISCORD") {
+				if containsAny(nLine, "SEVERE DECLINE", "PLAGUE", "FAMINE", "UPRISING", "EARTHQUAKE", "RELIGIOUS DISCORD", "RELIGIOUS STRIFE") {
 					summary.WorldNews = append(summary.WorldNews, fmt.Sprintf("[%s] %s", nation.ShortName, nLine))
 				}
 			}
 		}
 
 		if nation.TotalPopulation() < 12.0 || nation.Provinces <= 0 {
-			nation.Alive = false
-			if inner, ok := world.MilitaryPrisoners[nid]; ok {
-				origIDs := make([]string, 0, len(inner))
-				for oid := range inner {
-					origIDs = append(origIDs, oid)
-				}
-				slices.Sort(origIDs)
-				for _, oid := range origIDs {
-					world.ReleaseMilitaryPrisoners(nid, oid, -1)
-				}
-			}
-			if inner, ok := world.CivilianCaptives[nid]; ok {
-				origIDs := make([]string, 0, len(inner))
-				for oid := range inner {
-					origIDs = append(origIDs, oid)
-				}
-				slices.Sort(origIDs)
-				for _, oid := range origIDs {
-					world.ReleaseCivilianCaptives(nid, oid, -1)
-				}
-			}
-			if inner, ok := world.CapturedPriests[nid]; ok {
-				origIDs := make([]string, 0, len(inner))
-				for oid := range inner {
-					origIDs = append(origIDs, oid)
-				}
-				slices.Sort(origIDs)
-				for _, oid := range origIDs {
-					world.ReleaseCapturedPriests(nid, oid, -1)
-				}
-			}
-			world.CleanupCollapsedNation(nid)
+			world.DissolveNation(nid)
 			msg := fmt.Sprintf("%s has fractured into scattered villages and vanished as a great power!", nation.Name)
 			world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, msg))
 			if nid == world.PlayerID {
@@ -1586,6 +1620,10 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 		}
 	}
 	world.TurnActionsUsed = world.TurnActionsUsed[:0]
+
+	// 7. Armies on the road: those marching out draw nearer, those whose campaigns ended this
+	// year turn for home, and those marching home arrive (see marches.go).
+	summary.PlayerNotes = append(summary.PlayerNotes, world.advanceMarches(campaignsAtStart)...)
 
 	world.Year++
 	if !world.EndlessMode && world.Year > world.MaxYears {

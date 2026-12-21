@@ -396,6 +396,14 @@ proudest empire begins the long, stair-step decline.
 // CreateInitialNations builds the seven distinct civilizations of Kalyria.
 // Uses Go 1.27 promoted field selectors in struct literals for NationIdentity, NationTraits, and Officer.
 func CreateInitialNations() map[string]*Nation {
+	nations := initialNations()
+	for id, n := range nations {
+		n.Guile = defaultGuile[id]
+	}
+	return nations
+}
+
+func initialNations() map[string]*Nation {
 	return map[string]*Nation{
 		"thalassos": {
 			ID:           "thalassos",

@@ -14,16 +14,23 @@ type NationMapColor struct {
 	Name   string `json:"name"`
 }
 
-// NationMapColors defines distinct, harmonious classical map shading colors per realm.
+// NationMapColors gives each realm its shading on the map. The seven fills were chosen by
+// measurement, as they appear when drawn over the parchment at ProvinceFillOpacity: every pair is
+// at least 16 apart for ordinary vision (15 is the least that can be told apart) and at least 8.4
+// apart under simulated red-green colour blindness (8 is the target). Changing a fill or the
+// opacity means measuring again.
 var NationMapColors = map[string]NationMapColor{
-	"thalassos":    {Fill: "#3b82a6", Stroke: "#1d4f6b", Badge: "#2d6d8e", Name: "Aegean Blue"},
-	"veldria":      {Fill: "#4d8c5b", Stroke: "#275332", Badge: "#3d7449", Name: "Sylvan Green"},
-	"orestia":      {Fill: "#c24e3b", Stroke: "#7a2719", Badge: "#a63d2c", Name: "Imperial Terracotta"},
-	"kratos":       {Fill: "#7c5c8e", Stroke: "#4a3159", Badge: "#664877", Name: "Iron Plum"},
-	"ardasha":      {Fill: "#cc9a34", Stroke: "#7c5812", Badge: "#ad7e1f", Name: "Royal Ochre"},
-	"qart_melqart": {Fill: "#9e3f6e", Stroke: "#601d3f", Badge: "#832e58", Name: "Tyrian Purple"},
-	"solyma":       {Fill: "#d97a2b", Stroke: "#84430f", Badge: "#b8621c", Name: "Solar Amber"},
+	"thalassos":    {Fill: "#3787e0", Stroke: "#1e4a7b", Badge: "#2c6cb3", Name: "Aegean Blue"},
+	"veldria":      {Fill: "#338955", Stroke: "#1c4b2f", Badge: "#296e44", Name: "Forest Green"},
+	"orestia":      {Fill: "#8d0d1e", Stroke: "#4e0710", Badge: "#710a18", Name: "Crimson"},
+	"kratos":       {Fill: "#4b2f86", Stroke: "#291a4a", Badge: "#3c266b", Name: "Iron Indigo"},
+	"ardasha":      {Fill: "#d9a400", Stroke: "#775a00", Badge: "#ae8300", Name: "Royal Gold"},
+	"qart_melqart": {Fill: "#d8599f", Stroke: "#773157", Badge: "#ad477f", Name: "Tyrian Rose"},
+	"solyma":       {Fill: "#bd5b00", Stroke: "#683200", Badge: "#974900", Name: "Burnt Amber"},
 }
+
+// ProvinceFillOpacity is how strongly a realm's colour is laid over the parchment.
+const ProvinceFillOpacity = 0.84
 
 // GetNationMapColor returns the shading palette for a nation ID (with a neutral fallback).
 func GetNationMapColor(nationID string) NationMapColor {

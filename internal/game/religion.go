@@ -23,7 +23,10 @@ type ReligionSpec struct {
 	SeasonalBelief  float64 // 0..1 belief that rites sway weather, harvests, and plagues
 	DonationRate    float64 // multiplier on direct popular offerings to temples
 	ConversionPower float64 // relative strength of missionary / passive conversion
-	Description     string
+	// Zeal (0..1) is how readily the faith's followers act on it against a state that is not
+	// theirs: agitating as a minority, and siding with a co-religionist invader (see faithwar.go).
+	Zeal        float64
+	Description string
 }
 
 // ReligionOrder defines the canonical display and iteration order of Kalyria's 7 religious branches.
@@ -54,6 +57,7 @@ var Religions = map[string]ReligionSpec{
 		SeasonalBelief:  0.40,
 		DonationRate:    0.85,
 		ConversionPower: 0.40,
+		Zeal:            0.15,
 		Description:     "Polytheistic maritime pantheon honoring sea, craft, and patron city gods. Tolerant of foreign shrines, modest in political influence, and largely harmonious with philosophers.",
 	},
 	"saronian_augury": {
@@ -71,6 +75,7 @@ var Religions = map[string]ReligionSpec{
 		SeasonalBelief:  0.55,
 		DonationRate:    1.00,
 		ConversionPower: 0.55,
+		Zeal:            0.40,
 		Description:     "Civic branch of the Saronian Pantheon centered on auspices, state vows, and sacred oaths. Tolerates foreign deities (often absorbing them), yet priests invoke omens to sanction expansion.",
 	},
 	"saronian_martial": {
@@ -88,6 +93,7 @@ var Religions = map[string]ReligionSpec{
 		SeasonalBelief:  0.45,
 		DonationRate:    0.75,
 		ConversionPower: 0.45,
+		Zeal:            0.55,
 		Description:     "Austere warrior branch of the Saronian faith venerating ancestral hero-kings and battle omens. Deeply believes sacrifice and omen-reading sway victory; distrusts foreign speculation.",
 	},
 	"solymic_solar": {
@@ -105,6 +111,7 @@ var Religions = map[string]ReligionSpec{
 		SeasonalBelief:  0.95,
 		DonationRate:    1.25,
 		ConversionPower: 0.85,
+		Zeal:            0.50,
 		Description:     "Ancient monotheistic worship of the One Undying Sun. Priests and scholars are one and the same—astronomers, physicians, and scribes—boosting inquiry while remaining fiercely intolerant of rival cults.",
 	},
 	"flame_ardasha": {
@@ -122,6 +129,7 @@ var Religions = map[string]ReligionSpec{
 		SeasonalBelief:  0.80,
 		DonationRate:    1.30,
 		ConversionPower: 1.05,
+		Zeal:            0.90,
 		Description:     "Militant monotheistic fire-priesthood preaching cosmic order against darkness. Intolerant of other faiths, eager to urge wars of conversion and temple-endowment, and hostile to secular physicians who undercut temple healing rites.",
 	},
 	"melqart_covenant": {
@@ -139,6 +147,7 @@ var Religions = map[string]ReligionSpec{
 		SeasonalBelief:  0.85,
 		DonationRate:    1.45,
 		ConversionPower: 0.75,
+		Zeal:            0.75,
 		Description:     "Exclusive, wealthy maritime temple hierarchy funded by merchant tithes and votive healing offerings. Believes stern vows sway tempests and plagues, urges lucrative expansion, and resists secular medicine that threatens temple coffers.",
 	},
 	"sylvan_hearth": {
@@ -156,6 +165,7 @@ var Religions = map[string]ReligionSpec{
 		SeasonalBelief:  0.50,
 		DonationRate:    0.55,
 		ConversionPower: 0.30,
+		Zeal:            0.10,
 		Description:     "Decentralized northern reverence for ancestral hearths, cedar groves, and river spirits. Very tolerant of neighbors' faiths, light in political weight, and unopposed to practical learning.",
 	},
 }
@@ -726,6 +736,18 @@ func RunAnnualReligion(nation *Nation, world *WorldState, rng *RNG, weatherName 
 		}
 	}
 
+	// 5b. Zealous foreign faiths among the people breed strife, whatever the state's own piety.
+	if loss, worst := religiousStrife(nation); loss > 0.05 {
+		nation.Stability = Clamp(nation.Stability-loss, 0.0, 100.0)
+		if worst != "" && rng.Float64() < math.Min(0.40, 0.12+(r.FaithShares[worst]-strifeOutbreakShare)*2.0) {
+			nation.Stability = Clamp(nation.Stability-2.0, 0.0, 100.0)
+			notes = append(notes, fmt.Sprintf(
+				"RELIGIOUS STRIFE! Followers of %s and of %s fought in the streets of %s. %.0f in every hundred of the people now hold to that foreign faith.",
+				FaithWords(worst), FaithWords(rel.ID), nation.Capital, r.FaithShares[worst]*100,
+			))
+		}
+	}
+
 	// 6. Slow, realistic religious conversion & trade-partner minority diffusion
 	if r.MinorityFaithShare() > 0.02 && r.TempleNetwork >= 40.0 && r.PriesthoodSatisfaction >= 52.0 {
 		passiveRate := 0.003 * rel.ConversionPower * (r.TempleNetwork / 65.0)
@@ -1006,21 +1028,8 @@ func MissionaryEffortAction(nation *Nation, world *WorldState, rng *RNG) (bool, 
 	if nation.Treasury < cost {
 		return false, fmt.Sprintf("Need %.0f %s to fund missionary preaching and shrines (have %.0f).", cost, nation.CurrencyName, nation.Treasury)
 	}
-	nation.Treasury -= cost
 	rel := Religions[nation.Religion.StateReligionID]
-	baseShift := (0.015 + 0.028*rel.ConversionPower) * (0.6 + 0.4*(nation.Religion.TempleNetwork/100.0))
-	if rng != nil {
-		baseShift *= rng.Uniform(0.80, 1.20)
-	}
-	shifted := nation.Religion.ConvertToward(nation.Religion.StateReligionID, baseShift)
-	stabHit := 1.5
-	if rel.Intolerant {
-		stabHit = 2.8
-		nation.Religion.PriesthoodSatisfaction = Clamp(nation.Religion.PriesthoodSatisfaction+6.0, 0.0, 100.0)
-	} else {
-		nation.Religion.PriesthoodSatisfaction = Clamp(nation.Religion.PriesthoodSatisfaction+3.0, 0.0, 100.0)
-	}
-	nation.Stability = Clamp(nation.Stability-stabHit, 0.0, 100.0)
+	shifted, stabHit := sponsorHomeMission(nation, rng)
 	if world != nil {
 		world.TurnActionsUsed = append(world.TurnActionsUsed, "missionary")
 	}
@@ -1145,10 +1154,48 @@ func AdoptStateReligionAction(nation *Nation, world *WorldState, newRelID string
 }
 
 // RunAIReligionPolicy manages an AI realm's religious policy, donations, and rites each year.
+// homeMissionCost is what a season of preaching the state faith at home costs.
+const homeMissionCost = 45.0
+
+// sponsorHomeMission pays for preaching the state faith among the realm's own people and returns
+// the share won back and the stability lost to resistance. The rule is the same for every realm.
+func sponsorHomeMission(nation *Nation, rng *RNG) (shifted, stabHit float64) {
+	nation.Treasury -= homeMissionCost
+	rel := Religions[nation.Religion.StateReligionID]
+	baseShift := (0.015 + 0.028*rel.ConversionPower) * (0.6 + 0.4*(nation.Religion.TempleNetwork/100.0))
+	if rng != nil {
+		baseShift *= rng.Uniform(0.80, 1.20)
+	}
+	shifted = nation.Religion.ConvertToward(nation.Religion.StateReligionID, baseShift)
+	stabHit = 1.5
+	if rel.Intolerant {
+		stabHit = 2.8
+		nation.Religion.PriesthoodSatisfaction = Clamp(nation.Religion.PriesthoodSatisfaction+6.0, 0.0, 100.0)
+	} else {
+		nation.Religion.PriesthoodSatisfaction = Clamp(nation.Religion.PriesthoodSatisfaction+3.0, 0.0, 100.0)
+	}
+	nation.Stability = Clamp(nation.Stability-stabHit, 0.0, 100.0)
+	return shifted, stabHit
+}
+
 func RunAIReligionPolicy(nation *Nation, world *WorldState, rng *RNG) {
 	r := &nation.Religion
 	r.Normalize(nation.ID)
 	rel := Religions[r.StateReligionID]
+
+	// A zealous foreign faith taking root is answered with preaching of the realm's own, as the
+	// player can answer it.
+	if _, zealous := religiousStrife(nation); nation.Treasury > homeMissionCost+90.0 {
+		threatened := zealous != ""
+		for faithID, share := range r.FaithShares {
+			if faithID != r.StateReligionID && share >= 0.14 && Religions[faithID].Zeal >= 0.5 && !ReligionsShareParent(faithID, r.StateReligionID) {
+				threatened = true
+			}
+		}
+		if threatened && rng.Float64() < 0.55 {
+			sponsorHomeMission(nation, rng)
+		}
+	}
 
 	if r.PriesthoodSatisfaction < 48.0 && nation.Treasury > 80.0 {
 		r.Policy = "patronize"

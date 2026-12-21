@@ -58,6 +58,7 @@ func (s *Server) registerRoutes() error {
 	s.mux.HandleFunc("POST /api/tech", s.handleTech)
 	s.mux.HandleFunc("POST /api/military/action", s.handleMilitaryAction)
 	s.mux.HandleFunc("POST /api/military/campaign", s.handleLaunchCampaign)
+	s.mux.HandleFunc("POST /api/military/counsel", s.handleCampaignCounsel)
 	s.mux.HandleFunc("POST /api/diplomacy/action", s.handleDiplomacyAction)
 	s.mux.HandleFunc("POST /api/diplomacy/covert", s.handleCovertAction)
 	s.mux.HandleFunc("POST /api/diplomacy/prisoners", s.handlePrisonerExchange)
@@ -91,7 +92,12 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMapSVG(w http.ResponseWriter, r *http.Request) {
-	svg := s.Session.RenderMapSVG()
+	var svg string
+	if r.URL.Query().Get("start") == "1" {
+		svg = s.Session.RenderStartMapSVG()
+	} else {
+		svg = s.Session.RenderMapSVG()
+	}
 	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
@@ -211,6 +217,22 @@ func (s *Server) handleLaunchCampaign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.Session.LaunchCampaign(req.TargetID, req.Objective, req.Troops, req.Fleet, req.RulerLeads, req.TransitID, req.ForceTransit))
+}
+
+// handleCampaignCounsel returns the general's advice on a plan of campaign without changing anything.
+func (s *Server) handleCampaignCounsel(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TargetID   string `json:"target_id"`
+		Objective  string `json:"objective"`
+		Troops     int    `json:"troops"`
+		Fleet      int    `json:"fleet"`
+		RulerLeads bool   `json:"ruler_leads"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.Session.CampaignCounsel(req.TargetID, req.Objective, req.Troops, req.Fleet, req.RulerLeads))
 }
 
 func (s *Server) handleDiplomacyAction(w http.ResponseWriter, r *http.Request) {

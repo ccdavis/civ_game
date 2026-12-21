@@ -61,6 +61,11 @@ func TestMarchingWithArmyCommandsRoundOneAndTriggersDeputyNextYear(t *testing.T)
 		t.Fatalf("expected ruler away from capital")
 	}
 
+	// Solyma is a year's march away: no battle until the army has spent a year on the road.
+	if got := len(BuildBattleEvents(world)); got != 0 {
+		t.Fatalf("an army still on the road should fight no battle, got %d", got)
+	}
+	world.Campaigns[0].MarchYearsLeft = 0 // the year's march is done
 	ev := BuildBattleEvents(world)[0].Event
 	if !ev.PlayerAlreadyPresent {
 		t.Fatalf("expected PlayerAlreadyPresent=true")
@@ -1144,7 +1149,7 @@ func TestAIDoesNotLaunchCampaignAndSignPeaceSameTurn(t *testing.T) {
 		w.Nations["solyma"].StandingTroops = 3000
 		w.Nations["qart_melqart"].StandingTroops = 3000
 
-		news := RunAIDiplomacyAndCampaigns(w, NewRNG(seed), nil)
+		news := RunAIDiplomacyAndCampaigns(w, NewRNG(seed), nil, nil)
 		// If a pair launched a campaign this turn, it must still be at war (not peaced out same turn)
 		for _, line := range news {
 			if strings.Contains(line, "dispatched ") && strings.Contains(line, " against ") {
@@ -1509,5 +1514,231 @@ func TestFrontierMilitiaOutperformsWeakNonFrontierMilitia(t *testing.T) {
 	if !(frontierWins > carthWins || frontierAtkLoss > carthAtkLoss*1.25) {
 		t.Fatalf("expected Frontier militia (wins=%d, avgAtkLoss=%.0f) to strongly outperform Carthaginian militia (wins=%d, avgAtkLoss=%.0f)",
 			frontierWins, frontierAtkLoss, carthWins, carthAtkLoss)
+	}
+}
+
+func TestRealmFallsWhenItsLastProvinceIsTaken(t *testing.T) {
+	// A capital siege against a realm that still has provinces only humbles it (covered above).
+	// Against a realm down to its last province, the same victory ends the realm.
+	w := mustNewWorld(t, "veldria", "", 42, 50)
+	orestia, veldria := w.Nations["orestia"], w.Nations["veldria"]
+	orestia.StandingTroops = 8000
+	veldria.StandingTroops = 600
+	veldria.Fortifications = 48.0
+	w.Nations["thalassos"].Provinces += veldria.Provinces - 1
+	veldria.Provinces = 1
+	w.NormalizeProvinces()
+	w.Wars = append(w.Wars, MakePair("orestia", "veldria"))
+	c := &Campaign{ID: "C1", AttackerID: "orestia", DefenderID: "veldria", Objective: "besiege_capital", TroopsCommitted: 8000, DistanceYears: 1, Terrain: "river", GeneralName: "Marcus Valerios"}
+	w.Campaigns = append(w.Campaigns, c)
+	before := orestia.Provinces
+
+	ev := BuildBattleEvents(w)[0].Event
+	res := ResolveBattle(w, ev, NewRNG(16), false, nil, nil)
+	if res.WinnerSide != "attacker" {
+		t.Fatalf("expected the besiegers to win, got %+v", res)
+	}
+	notes := strings.Join(ApplyBattleAndCampaignOutcome(w, c, res, NewRNG(16)), "\n")
+
+	if !strings.Contains(notes, "REALM CONQUERED") || strings.Contains(notes, "HUMBLED") {
+		t.Fatalf("expected the realm to be conquered, notes=%s", notes)
+	}
+	if veldria.Alive || veldria.ConqueredBy != "orestia" || veldria.Provinces != 0 {
+		t.Fatalf("veldria should be dead and conquered by orestia: alive=%v by=%q provinces=%d", veldria.Alive, veldria.ConqueredBy, veldria.Provinces)
+	}
+	if !w.GameOver {
+		t.Fatal("the player's realm fell, so the game should be over")
+	}
+	if orestia.Provinces != before+1 {
+		t.Fatalf("orestia should gain the last province: %d -> %d", before, orestia.Provinces)
+	}
+	if left := w.ProvincesControlledBy("veldria"); len(left) != 0 {
+		t.Fatalf("no province should still be marked as veldria's on the map, got %v", left)
+	}
+	if w.AtWar("orestia", "veldria") || slices.Contains(w.Campaigns, c) {
+		t.Fatal("the war and the campaign should be over")
+	}
+	if !strings.Contains(strings.Join(w.Chronicle, "\n"), "has fallen") {
+		t.Fatalf("the chronicle should record the fall, got %v", w.Chronicle)
+	}
+
+	// The year can still be played out for everyone else without the dead realm causing trouble.
+	w2 := mustNewWorld(t, "orestia", "", 7, 50)
+	ConquerRealm(w2, w2.Nations["ardasha"], w2.Nations["solyma"])
+	for range 12 {
+		SimulateYear(w2, SimulateOptions{})
+	}
+	if w2.Nations["solyma"].Alive {
+		t.Fatal("a conquered realm must stay dead")
+	}
+}
+
+// An army that finishes or abandons a campaign during the year is on the road home until the year
+// ends. It must not also fight for the homeland against an invader who arrives later that year.
+func TestReturningArmyDoesNotAlsoDefendHomeTheSameYear(t *testing.T) {
+	returnedBeforeInvasion := 0
+	for seed := int64(1); seed <= 12; seed++ {
+		w := mustNewWorld(t, "orestia", "", seed, 50)
+		p := w.Nations["orestia"]
+		standing := p.StandingTroops
+		w.RemoveTradePact("thalassos", "orestia")
+		w.Wars = append(w.Wars, MakePair("thalassos", "orestia"))
+
+		// The player's raid is first in the order of battles, so it is over before the invader arrives.
+		if ok, msg := LaunchPlayerCampaign(w, "veldria", "raid", 4000, 0, false, "", false); !ok {
+			t.Fatalf("launch: %s", msg)
+		}
+		w.Campaigns = append(w.Campaigns, &Campaign{
+			ID: "E1", AttackerID: "thalassos", DefenderID: "orestia", Objective: "conquer_border",
+			TroopsCommitted: 3500, DistanceYears: 1, Terrain: "hills", GeneralName: "Nikandros", SupplyLevel: 100,
+		})
+		homeAtStart := w.HomeTroops("orestia")
+		if homeAtStart != standing-4000 {
+			t.Fatalf("seed %d: home garrison should exclude the army sent away: %d of %d", seed, homeAtStart, standing)
+		}
+
+		invaderMet := -1
+		raidOverFirst := false
+		SimulateYear(w, SimulateOptions{
+			MilitiaPrompt: func(ev BattleEvent, camp *Campaign, cap MilitiaCapability) int {
+				if ev.AttackerID == "thalassos" {
+					invaderMet = ev.DefenderTroops
+					raidOverFirst = true
+					for _, c := range w.Campaigns {
+						if c.AttackerID == "orestia" {
+							raidOverFirst = false
+						}
+					}
+				}
+				return 0
+			},
+		})
+		if invaderMet < 0 {
+			t.Fatalf("seed %d: the invader never arrived", seed)
+		}
+		if invaderMet > homeAtStart {
+			t.Fatalf("seed %d: the invader met %d defenders, but only %d were at home when the raiders left", seed, invaderMet, homeAtStart)
+		}
+		if raidOverFirst {
+			returnedBeforeInvasion++
+		}
+		// Next spring the survivors are home again and count as the garrison.
+		if w.HomeTroops("orestia") != w.GarrisonAtHome("orestia") {
+			t.Fatalf("seed %d: after the year ends, everyone not on campaign is at home", seed)
+		}
+	}
+	if returnedBeforeInvasion == 0 {
+		t.Fatal("the test never exercised the case it is about: a raid ending before the invader arrived")
+	}
+}
+
+// A distant realm is a year's march away each way: no battle in the year the army sets out, and a
+// full year on the road home after the campaign ends, during which the army is not at home.
+func TestDistantCampaignTakesAYearThereAndAYearBack(t *testing.T) {
+	w := mustNewWorld(t, "orestia", "", 5, 50)
+	p := w.Nations["orestia"]
+	p.Treasury, p.GrainStores = 2000, 250
+	// Career soldiers, so that four-year levies going home do not empty the army mid-test.
+	if ok, msg := SetServiceTerm(p, w, "career"); !ok {
+		t.Fatalf("service term: %s", msg)
+	}
+	p.StandingTroops = 0
+	p.TroopCohorts = nil
+	if ok, msg := RecruitTroops(p, 9000); !ok {
+		t.Fatalf("recruit: %s", msg)
+	}
+	p.Treasury, p.GrainStores = 2000, 250
+	if ok, msg := LaunchPlayerCampaign(w, "solyma", "raid", 4000, 0, false, "", false); !ok {
+		t.Fatalf("launch: %s", msg)
+	}
+	camp := w.Campaigns[len(w.Campaigns)-1]
+	if !camp.IsDistant() || camp.MarchYearsLeft != 1 {
+		t.Fatalf("Solyma should be a year's march away: distance %d, march left %d", camp.DistanceYears, camp.MarchYearsLeft)
+	}
+	homeAfterLaunch := w.HomeTroops("orestia")
+
+	foughtSolyma := func(s YearSummary) bool {
+		for _, br := range s.BattleResults {
+			if br.AttackerID == "orestia" && br.DefenderID == "solyma" {
+				return true
+			}
+		}
+		return false
+	}
+	joined := func(s YearSummary) string { return strings.Join(s.PlayerNotes, "\n") }
+
+	// Year 1: on the road. No battle.
+	y1 := SimulateYear(w, SimulateOptions{})
+	if foughtSolyma(y1) {
+		t.Fatal("the army fought in the year it set out")
+	}
+	if !strings.Contains(joined(y1), "spent the year on the march toward Solyma") {
+		t.Fatalf("year 1 should report the march, got: %s", joined(y1))
+	}
+	if !slices.Contains(w.Campaigns, camp) || camp.MarchYearsLeft != 0 {
+		t.Fatalf("after a year the army should have arrived: march left %d", camp.MarchYearsLeft)
+	}
+
+	// Year 2: it arrives and fights. When the campaign ends, the army turns for home.
+	y2 := SimulateYear(w, SimulateOptions{})
+	if !foughtSolyma(y2) {
+		t.Fatal("the army should fight in its second year")
+	}
+	// The campaign may run on for a year or two; follow it until it ends.
+	for extra := 0; slices.Contains(w.Campaigns, camp) && extra < 6; extra++ {
+		y2 = SimulateYear(w, SimulateOptions{})
+	}
+	if slices.Contains(w.Campaigns, camp) {
+		t.Fatal("the campaign never ended")
+	}
+	onRoad := w.TroopsOnRoadHome("orestia")
+	if onRoad <= 0 {
+		t.Fatalf("the survivors should be on the road home, notes: %s", joined(y2))
+	}
+	if !strings.Contains(joined(y2), "begun the long march home") {
+		t.Fatalf("the year the campaign ends should report the march home, got: %s", joined(y2))
+	}
+	if home := w.HomeTroops("orestia"); home > p.StandingTroops-onRoad {
+		t.Fatalf("soldiers on the road home must not count as at home: home %d, standing %d, on road %d", home, p.StandingTroops, onRoad)
+	}
+	if ok, _ := LaunchPlayerCampaign(w, "veldria", "raid", p.StandingTroops, 0, false, "", false); ok {
+		t.Fatal("soldiers on the road home cannot be sent on another campaign")
+	}
+	_ = homeAfterLaunch
+
+	// The following year is spent marching home; the spring after, the army is home.
+	y3 := SimulateYear(w, SimulateOptions{})
+	if w.TroopsOnRoadHome("orestia") != 0 {
+		t.Fatal("after a year on the road the army should be home")
+	}
+	if !strings.Contains(joined(y3), "has come home from Solyma") {
+		t.Fatalf("year 3 should report the homecoming, got: %s", joined(y3))
+	}
+	if w.HomeTroops("orestia") != p.StandingTroops {
+		t.Fatalf("everyone should be at home again: home %d of %d", w.HomeTroops("orestia"), p.StandingTroops)
+	}
+}
+
+// A neighbour is a season's march away: the army fights the year it is sent.
+func TestNeighbourCampaignFightsTheSameYear(t *testing.T) {
+	w := mustNewWorld(t, "orestia", "", 5, 50)
+	if ok, msg := LaunchPlayerCampaign(w, "veldria", "raid", 4000, 0, false, "", false); !ok {
+		t.Fatalf("launch: %s", msg)
+	}
+	if w.Campaigns[len(w.Campaigns)-1].MarchYearsLeft != 0 {
+		t.Fatal("a neighbour should need no year on the road")
+	}
+	y1 := SimulateYear(w, SimulateOptions{})
+	fought := false
+	for _, br := range y1.BattleResults {
+		if br.AttackerID == "orestia" && br.DefenderID == "veldria" {
+			fought = true
+		}
+	}
+	if !fought {
+		t.Fatal("an army sent against a neighbour should fight that year")
+	}
+	if w.TroopsOnRoadHome("orestia") != 0 {
+		t.Fatal("an army returning from a neighbour is home by spring, not a year on the road")
 	}
 }
