@@ -39,43 +39,43 @@ var Tactics = map[string]TacticMeta{
 	"phalanx_push": {
 		ID:   "phalanx_push",
 		Name: "Advance Heavy Line",
-		Desc: "Heavy infantry shock; excels for Spartan, Roman, and Macedonian lines.",
+		Desc: "Drive forward in close order with heavy spearmen; formidable for Spartan, Roman, and Macedonian lines.",
 		Hint: "Strong vs Skirmish | Weak vs Flanking & Feigned Retreat",
 	},
 	"flank_cavalry": {
 		ID:   "flank_cavalry",
 		Name: "Flanking Envelopment",
-		Desc: "Turn enemy wings with cavalry/fast detachments; devastating on plains.",
+		Desc: "Turn the enemy wings with horsemen and swift detachments; ruinous on open plains.",
 		Hint: "Strong vs Heavy Line & Skirmish | Weak vs Defensive Anchor",
 	},
 	"skirmish_harass": {
 		ID:   "skirmish_harass",
 		Name: "Skirmish & Missile Volley",
-		Desc: "Harass enemy lines with arrows, javelins, and slings to erode cohesion.",
+		Desc: "Gall the enemy ranks with arrows, javelins, and sling-stones to loosen their formation.",
 		Hint: "Strong vs Defensive Anchor | Weak vs Heavy Line & Flanking",
 	},
 	"shield_wall": {
 		ID:   "shield_wall",
 		Name: "Defensive Anchor & Entrench",
-		Desc: "Hold ground and cut losses (-25%); lethal in passes, hills, and rivers.",
+		Desc: "Lock shields and hold fast to cut losses (-25%); commanding in defiles, hills, and river fords.",
 		Hint: "Strong vs Flanking, Heavy Line & Ambush | Weak vs Skirmish",
 	},
 	"feigned_retreat": {
 		ID:   "feigned_retreat",
 		Name: "Feigned Retreat & Ambush",
-		Desc: "Lure foes into a trap; huge payoff if well-trained (>=62), risky if low morale.",
+		Desc: "Give ground in seeming flight to draw the foe into a trap; decisive for well-drilled troops (>=62), perilous when morale wavers.",
 		Hint: "Strong vs Heavy Line & Flanking | Weak vs Defensive Anchor",
 	},
 	"orderly_withdraw": {
 		ID:   "orderly_withdraw",
 		Name: "Orderly Withdrawal",
-		Desc: "Disengage cleanly to preserve the army for another season.",
+		Desc: "Break off battle in good order to preserve the host for another season.",
 		Hint: "Cedes the field immediately with light casualties",
 	},
 	"irregular_ambush": {
 		ID:   "irregular_ambush",
 		Name: "Local Ambush & Swarm",
-		Desc: "Irregular militia tactic using local roads, woods, and alleys to ambush enemy columns.",
+		Desc: "Waylay enemy columns from woods, hollow lanes, and rooftops without risking a close-order line.",
 		Hint: "Strong vs Heavy Line & Flanking | Weak vs Skirmish, Shield Wall & Feigned Retreat",
 	},
 }
@@ -340,14 +340,14 @@ func RunDeputyCapitalTurn(nation *Nation, world *WorldState, rng *RNG) []string 
 	case "Cautious Steward":
 		if g.LastSurplus < 2.0 || g.CollapseStage >= 2 {
 			p.CapitalStance = "retrench"
-			actions = append(actions, "  - Ordered prudent retrenchment to protect the treasury and halt infrastructure decay.")
+			actions = append(actions, "  - Ordered prudent retrenchment to safeguard the treasury and arrest the decay of public works.")
 		} else {
 			p.CapitalStance = "maintain"
-			actions = append(actions, "  - Maintained existing roads, granaries, and civic offices without risky expansion.")
+			actions = append(actions, "  - Kept existing roads, granaries, and magistracies in repair without costly new works.")
 		}
 		if g.SoilFertility < 62.0 && nation.GrainStores > 50.0 {
 			p.LandPolicy = "fallow_restoration"
-			actions = append(actions, "  - Enforced fallow soil restoration across overworked estates.")
+			actions = append(actions, "  - Enforced fallow rotation across overworked estates.")
 		}
 		p.TaxLevel = "moderate"
 		p.CoinPolicy = "sound_coin"
@@ -365,9 +365,9 @@ func RunDeputyCapitalTurn(nation *Nation, world *WorldState, rng *RNG) []string 
 		} else {
 			p.TaxLevel = "moderate"
 		}
-		actions = append(actions, "  - Favored noble latifundia estates and raised levies on smallholders to fill aristocratic coffers.")
+		actions = append(actions, "  - Favored senatorial latifundia estates and laid heavier dues upon smallholders to enrich the grandees.")
 		if p.CapitalStance == "expand" {
-			actions = append(actions, "  - Commissioned grand monuments in the capital, increasing maintenance burdens.")
+			actions = append(actions, "  - Commissioned grand monuments in the capital, adding to the state's yearly upkeep.")
 		}
 
 	case "Populist Reformer":
@@ -379,7 +379,7 @@ func RunDeputyCapitalTurn(nation *Nation, world *WorldState, rng *RNG) []string 
 		}
 		p.SlaveryPolicy = "restrict_manumit"
 		p.CoinPolicy = "sound_coin"
-		actions = append(actions, "  - Distributed debt relief to free smallholders, restricted slavery/promoted manumission, and eased taxes, winning popular cheers.")
+		actions = append(actions, "  - Granted debt relief to freeholding farmers, curbed bondage in favor of manumission, and lightened taxes to popular acclaim.")
 
 	case "Warhawk":
 		p.TaxLevel = "heavy"
@@ -393,17 +393,17 @@ func RunDeputyCapitalTurn(nation *Nation, world *WorldState, rng *RNG) []string 
 				costCoin, costGrain := nation.QuoteRecruitCost(addTroops, nation.ServiceTerm)
 				if nation.Treasury >= costCoin+40.0 && nation.GrainStores >= costGrain+15.0 {
 					if okR, _ := RecruitTroops(nation, addTroops); okR {
-						actions = append(actions, fmt.Sprintf("  - Levied %s fresh soldiers from the populace and raised war taxes to press the conflict.", FormatComma(addTroops)))
+						actions = append(actions, fmt.Sprintf("  - Levied %s fresh soldiers from the citizenry and raised war taxes to press the campaign.", FormatComma(addTroops)))
 						break
 					}
 				}
 				addTroops -= 500
 			}
 			if len(actions) == 1 {
-				actions = append(actions, "  - Imposed war taxes and diverted funds from scholars to military readiness.")
+				actions = append(actions, "  - Imposed war taxes and diverted funds from the academies to military readiness.")
 			}
 		} else {
-			actions = append(actions, "  - Tightened war taxes and drilled home garrisons.")
+			actions = append(actions, "  - Tightened war taxes and drilled the home garrisons.")
 		}
 
 	case "Scholarly Patron":
@@ -414,7 +414,7 @@ func RunDeputyCapitalTurn(nation *Nation, world *WorldState, rng *RNG) []string 
 		}
 		p.CapitalStance = "maintain"
 		p.TaxLevel = "moderate"
-		actions = append(actions, fmt.Sprintf("  - Funded academies and workshops (%s patronage) focused on %s.", p.TechPatronage, nation.Tech.Focus))
+		actions = append(actions, fmt.Sprintf("  - Endowed academies and workshops (%s patronage) devoted to %s.", p.TechPatronage, nation.Tech.Focus))
 
 	default: // Corrupt Favorite
 		skimmed := math.Min(nation.Treasury*0.18, 45.0)
@@ -423,9 +423,9 @@ func RunDeputyCapitalTurn(nation *Nation, world *WorldState, rng *RNG) []string 
 		p.TaxLevel = "heavy"
 		if nation.Treasury < 60.0 {
 			p.CoinPolicy = "mild_debase"
-			actions = append(actions, "  - Quietly debased the coinage while enriching palace cronies!")
+			actions = append(actions, "  - Secretly debased the coinage while enriching court favorites!")
 		} else {
-			actions = append(actions, fmt.Sprintf("  - Siphoned ~%.0f %s in 'administrative fees' and raised taxes.", skimmed, nation.CurrencyName))
+			actions = append(actions, fmt.Sprintf("  - Diverted ~%.0f %s in 'magistrates' dues' and raised the tax assessments.", skimmed, nation.CurrencyName))
 		}
 	}
 
@@ -730,7 +730,7 @@ func AdviseBattleTactic(me, enemy BattleSideState, terrain string, roundNum int,
 	switch {
 	case enemyTer-myTer >= 0.10:
 		if me.CommanderSkill >= 6 && deficiency != "" {
-			s1 = fmt.Sprintf("%s's %s doctrine excels %s (%+.0f%% vs our %+.0f%%), and %s.",
+			s1 = fmt.Sprintf("%s's %s doctrine excels %s (%+.0f%% vs our %+.0f%%), while %s.",
 				enemy.Name, enemyDocLbl, terPhrase, enemyTer*100, myTer*100, deficiency)
 		} else {
 			s1 = fmt.Sprintf("%s's %s doctrine has the edge %s (%+.0f%% vs our %+.0f%%).",
@@ -739,7 +739,7 @@ func AdviseBattleTactic(me, enemy BattleSideState, terrain string, roundNum int,
 	case myTer <= -0.05:
 		suffix := "."
 		if deficiency != "" {
-			suffix = fmt.Sprintf(", and %s.", deficiency)
+			suffix = fmt.Sprintf(", where %s.", deficiency)
 		}
 		s1 = fmt.Sprintf("Our %s formations struggle %s (%+.0f%%)%s", myDocLbl, terPhrase, myTer*100, suffix)
 	case myTer-enemyTer >= 0.10:
@@ -748,7 +748,7 @@ func AdviseBattleTactic(me, enemy BattleSideState, terrain string, roundNum int,
 	case enemyDoc.Cavalry >= 1.25 && doc.Cavalry <= 0.85 && deficiency != "":
 		s1 = fmt.Sprintf("%s's %s cavalry threatens our wings, where %s.", enemy.Name, enemyDocLbl, deficiency)
 	case enemyDoc.HeavyInfantry >= 1.25 && doc.HeavyInfantry <= 0.95:
-		s1 = fmt.Sprintf("%s's %s heavy line outmatches ours in a frontal brawl.", enemy.Name, enemyDocLbl)
+		s1 = fmt.Sprintf("%s's %s heavy line outmatches ours in a direct clash.", enemy.Name, enemyDocLbl)
 	case deficiency != "":
 		s1 = fmt.Sprintf("Keep in mind %s against %s's %s host.", deficiency, enemy.Name, enemyDocLbl)
 	default:
@@ -760,12 +760,12 @@ func AdviseBattleTactic(me, enemy BattleSideState, terrain string, roundNum int,
 		var s2 string
 		if hopelessOdds {
 			s2 = fmt.Sprintf(
-				"We are hopelessly outnumbered (%s vs %s) and risk near-total annihilation in a pitched clash—I advise %s to save the army for another season.",
+				"We are hopelessly outnumbered (%s vs %s) and court destruction in a pitched battle; I advise %s to preserve the army for another season.",
 				FormatComma(me.Troops), FormatComma(enemy.Troops), recName,
 			)
 		} else {
 			s2 = fmt.Sprintf(
-				"With %s troops remaining and morale at %.0f, I advise %s to save the army for another season.",
+				"With %s troops remaining and morale at %.0f, I advise %s to preserve the army for another season.",
 				FormatComma(me.Troops), me.Morale, recName,
 			)
 		}
@@ -838,12 +838,12 @@ func AdviseBattleTactic(me, enemy BattleSideState, terrain string, roundNum int,
 		if enemy.Fortifications >= 55.0 || enemyPrev == "shield_wall" {
 			purpose = "to wear down their entrenched line from range"
 		} else {
-			purpose = "to erode their cohesion with missile volleys"
+			purpose = "to disorder their ranks with missile volleys"
 		}
 	case "irregular_ambush":
-		purpose = "to leverage our local militia's familiarity with the ground and swarm their columns without attempting complex formations"
+		purpose = "to turn our militia's knowledge of the local country against their columns without hazarding close-order formations"
 	default:
-		purpose = "to lure their aggressive ranks into a disciplined ambush"
+		purpose = "to draw their advancing ranks into a prepared ambush"
 	}
 
 	var s2 string
@@ -1182,7 +1182,7 @@ func ResolveBattle(
 			AttackerMorale:            RoundTo(atk.Morale, 1),
 			DefenderMorale:            0.0,
 			CommanderControlledPlayer: false,
-			Narrative:                 fmt.Sprintf("%s had no standing troops left to take the field! %s advanced virtually unopposed.%s", dfn.Name, atk.Name, wallMsg),
+			Narrative:                 fmt.Sprintf("%s had no standing troops left to keep the field; %s advanced almost unopposed.%s", dfn.Name, atk.Name, wallMsg),
 		})
 	} else if atk.Troops <= 0 {
 		winnerSide = "defender"
@@ -1427,7 +1427,7 @@ func ResolveBattle(
 			if visitedLate && rnd == 1 {
 				lateTag = " [You were still riding to the field; your general directed Round 1.]"
 			} else if visitedLate && rnd == 2 {
-				lateTag = " [You galloped onto the field and assumed direct command!]"
+				lateTag = " [You rode onto the field and took command in person!]"
 			}
 
 			var capParts []string
@@ -1840,7 +1840,7 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 
 	campaignEnded := false
 	if result.WinnerSide == "defender" || campaign.TroopsCommitted < 900 {
-		notes = append(notes, fmt.Sprintf("%s's campaign against %s was repulsed and withdrew!", atk.ShortName, dfn.ShortName))
+		notes = append(notes, fmt.Sprintf("%s's host marching against %s was repulsed and withdrew!", atk.ShortName, dfn.ShortName))
 		campaignEnded = true
 	} else if (campaign.Objective == "raid" || campaign.Objective == "naval_raid") && result.WinnerSide == "attacker" {
 		plunderCoin := math.Min(dfn.Treasury*0.25, rng.Uniform(35.0, 85.0))
@@ -2720,12 +2720,12 @@ func LaunchPlayerCampaign(
 	byFrontier = byFrontier && AimsAtFrontier(objective)
 	if objective == "naval_raid" {
 		if !player.IsCoastal || !target.IsCoastal {
-			return false, fmt.Sprintf("A raid from the sea needs a coast at both ends, and %s cannot make one on %s.", player.ShortName, target.ShortName)
+			return false, fmt.Sprintf("A raid from the sea requires a coast at both ends; %s cannot mount one against %s.", player.ShortName, target.ShortName)
 		}
 		route = coastRaidRoute
 	} else if byFrontier {
 		route = frontier
-		transitNote = fmt.Sprintf(" The army goes by land to %s, which they hold.", frontierName)
+		transitNote = fmt.Sprintf(" The host marches overland upon %s, now held by the enemy.", frontierName)
 	} else if IsDirectNeighbor(player.ID, targetID) {
 		route = GetRouteInfo(player.ID, targetID)
 	} else {
@@ -2880,7 +2880,7 @@ func LaunchPlayerCampaign(
 	}
 	garrisonNote := fmt.Sprintf(" (Leaving %s troops and %d %s to guard home.)", FormatComma(homeTroops), homeShips, Pluralize(homeShips, "ship", "ships"))
 	if camp.MarchYearsLeft > 0 {
-		garrisonNote += fmt.Sprintf(" %s is a year's march away: the army will be on the road all this year and will fight next year at the earliest, and the march home will take a year as well.", target.ShortName)
+		garrisonNote += fmt.Sprintf(" %s is a year's march away: the host will spend this year upon the road, join battle no sooner than next spring, and require another full year for the march home.", target.ShortName)
 	}
 
 	if rulerGoesWithArmy {

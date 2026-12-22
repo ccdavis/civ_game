@@ -461,7 +461,7 @@ func (s Side) doing(us bool) string {
 		}
 		return fmt.Sprintf("%s %s shooting from open order: %s", who, are, light)
 	case "flank_cavalry":
-		return fmt.Sprintf("%s %s charging with %s, and one wing rides round over the high ground", who, are, horse)
+		return fmt.Sprintf("%s %s charging with %s while one wing sweeps round over the high ground", who, are, horse)
 	case "feigned_retreat":
 		return fmt.Sprintf("%s %s running, glancing back, while the rest of %s men crouch behind bushes and rocks", who, are, their)
 	case "irregular_ambush":
@@ -475,33 +475,33 @@ func (s Side) doing(us bool) string {
 // meeting tells what happens where two tactics meet. A stands for the first, B for the second.
 var meeting = map[[2]string]string{
 	{"phalanx_push", "phalanx_push"}:         "The two lines crash together, shield on shield.",
-	{"phalanx_push", "shield_wall"}:          "A's spears drive against B's stakes and shields, and the wood splinters.",
-	{"phalanx_push", "skirmish_harass"}:      "Missiles rain on A's line as it comes on, and B's foremost man has already turned to run.",
+	{"phalanx_push", "shield_wall"}:          "A's spears drive hard against B's stakes and locked shields, splintering the timber.",
+	{"phalanx_push", "skirmish_harass"}:      "Darts and arrows hail upon A's advancing wall while B's foremost skirmisher turns to flee.",
 	{"phalanx_push", "flank_cavalry"}:        "A's line pushes forward as B's riders sweep round toward its open side.",
 	{"phalanx_push", "feigned_retreat"}:      "A's line has broken step in the chase and strings out toward the men hidden by B.",
 	{"phalanx_push", "irregular_ambush"}:     "A's column is struck from the trees before it can close its ranks.",
-	{"phalanx_push", "orderly_withdraw"}:     "A presses after B, but finds only the rearguard's shield.",
+	{"phalanx_push", "orderly_withdraw"}:     "A presses after B, finding only the rearguard's locked shields.",
 	{"shield_wall", "shield_wall"}:           "Neither side stirs. They watch each other over the rims of their shields.",
-	{"shield_wall", "skirmish_harass"}:       "Arrows stand thick in A's shields, and there is no one within reach to strike.",
-	{"shield_wall", "flank_cavalry"}:         "The leading horse of B rears before A's stakes and will not go on.",
-	{"shield_wall", "feigned_retreat"}:       "B's runners look back in vain. A's wall has not moved to follow.",
+	{"shield_wall", "skirmish_harass"}:       "Arrows stand thick in A's locked shields, yet no foe comes within spear-reach.",
+	{"shield_wall", "flank_cavalry"}:         "The leading horse of B rears before A's stakes, refusing the hedge of points.",
+	{"shield_wall", "feigned_retreat"}:       "B's runners look back in vain; A's shield-wall has not stirred from its ground.",
 	{"shield_wall", "irregular_ambush"}:      "The ambush set by B breaks on A's shields.",
 	{"shield_wall", "orderly_withdraw"}:      "A holds its ground and watches B go.",
 	{"skirmish_harass", "skirmish_harass"}:   "Arrows and javelins cross in the air between two scattered lines.",
-	{"skirmish_harass", "flank_cavalry"}:     "B's riders are among A's scattered men, and the nearest throws down his arms to run.",
-	{"skirmish_harass", "feigned_retreat"}:   "A's shots follow B's runners, but no one gives chase.",
+	{"skirmish_harass", "flank_cavalry"}:     "B's horsemen ride down A's open skirmish line as the nearest footman casts away his arms in flight.",
+	{"skirmish_harass", "feigned_retreat"}:   "A's shots follow B's runners, though no one breaks rank to give chase.",
 	{"skirmish_harass", "irregular_ambush"}:  "Stones and arrows fly between the trees from both sides.",
 	{"skirmish_harass", "orderly_withdraw"}:  "A's last arrows fall among B's slung shields.",
 	{"flank_cavalry", "flank_cavalry"}:       "Horse meets horse in the middle of the field.",
-	{"flank_cavalry", "feigned_retreat"}:     "A's riders gallop after the runners, straight toward the bushes where B's men are waiting.",
+	{"flank_cavalry", "feigned_retreat"}:     "A's riders gallop after the runners, straight toward the bushes where B's men lie in wait.",
 	{"flank_cavalry", "irregular_ambush"}:    "A's horses shy as men leap up from the rocks on B's side.",
-	{"flank_cavalry", "orderly_withdraw"}:    "A's horsemen ride along B's column, looking for a gap.",
-	{"feigned_retreat", "feigned_retreat"}:   "Both armies are running away, and both look back in wonder.",
-	{"feigned_retreat", "irregular_ambush"}:  "Two traps lie facing each other, and someone must walk into the first.",
-	{"feigned_retreat", "orderly_withdraw"}:  "A's men run and B's men march away, and the field between them is empty.",
+	{"flank_cavalry", "orderly_withdraw"}:    "A's horsemen ride along B's column, testing the rearguard for a gap.",
+	{"feigned_retreat", "feigned_retreat"}:   "Both hosts feign flight at once, each glancing back in astonishment for a pursuer that never comes.",
+	{"feigned_retreat", "irregular_ambush"}:  "Two ambuscades face one another across empty ground, each waiting for the other to step forward.",
+	{"feigned_retreat", "orderly_withdraw"}:  "While A's bait flees one way, B's column marches calmly off the other, leaving an empty field between them.",
 	{"irregular_ambush", "irregular_ambush"}: "Farmers fight farmers from tree to tree.",
 	{"irregular_ambush", "orderly_withdraw"}: "A's farmers come out of hiding to find B already on the road.",
-	{"orderly_withdraw", "orderly_withdraw"}: "Both armies have had enough, and turn their backs.",
+	{"orderly_withdraw", "orderly_withdraw"}: "Both hosts break off the engagement in good order, turning their standards from the field.",
 }
 
 // Words describes the picture.
@@ -532,12 +532,12 @@ func (b Battle) Words() string {
 	case b.Theirs.Troops <= 0:
 		out.WriteString(" Of theirs, no one is left standing.")
 	case b.Edge > 0.3:
-		out.WriteString(" We are having the better of it.")
+		out.WriteString(" Our line is pressing the enemy back.")
 	case b.Edge < -0.3:
-		out.WriteString(" The fight is going against us.")
+		out.WriteString(" Our ranks are giving ground.")
 	}
 	if b.Ours.Ruler && b.Ours.Troops > 0 {
-		out.WriteString(" You are there on horseback, in purple.")
+		out.WriteString(" Behind the ranks you sit your horse, cloaked in royal purple.")
 	}
 	return out.String()
 }

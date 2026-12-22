@@ -37,7 +37,7 @@ var CovertOps = map[string]CovertOpSpec{
 		Cost:        65.0,
 		BaseSuccess: 0.62,
 		BaseDetect:  0.28,
-		Desc:        "Bribe gatekeepers & undermine walls/towers (-10 to -18 Forts, -1.5 Capital).",
+		Desc:        "Bribe gate-wardens and undermine curtain walls and towers (-10 to -18 Forts, -1.5 Capital).",
 	},
 	"sabotage_fleet": {
 		ID:          "sabotage_fleet",
@@ -45,7 +45,7 @@ var CovertOps = map[string]CovertOpSpec{
 		Cost:        85.0,
 		BaseSuccess: 0.56,
 		BaseDetect:  0.34,
-		Desc:        "Torch harbor slipways & warships (destroys 15-28% of fleet, -2.0 Forests).",
+		Desc:        "Set fire to harbor slipways and moored war-galleys (destroys 15-28% of fleet, -2.0 Forests).",
 	},
 	"sabotage_barracks": {
 		ID:          "sabotage_barracks",
@@ -53,7 +53,7 @@ var CovertOps = map[string]CovertOpSpec{
 		Cost:        75.0,
 		BaseSuccess: 0.58,
 		BaseDetect:  0.32,
-		Desc:        "Ruin camp rations, taint wells & spur desertion (-6 to -11 Train, -4 to -9% Troops, -10 to -22k Grain).",
+		Desc:        "Spoil camp provisions, foul wells, and suborn desertion (-6 to -11 Train, -4 to -9% Troops, -10 to -22k Grain).",
 	},
 	"sabotage_infra": {
 		ID:          "sabotage_infra",
@@ -61,7 +61,7 @@ var CovertOps = map[string]CovertOpSpec{
 		Cost:        90.0,
 		BaseSuccess: 0.55,
 		BaseDetect:  0.35,
-		Desc:        "Breach canals, burn granaries & smash roads (-3.5 to -6.5 Capital into Waste, -4 to -7 Stability).",
+		Desc:        "Breach irrigation canals, fire public granaries, and break causeways (-3.5 to -6.5 Capital, -4 to -7 Stability).",
 	},
 	"foment_unrest": {
 		ID:          "foment_unrest",
@@ -69,7 +69,7 @@ var CovertOps = map[string]CovertOpSpec{
 		Cost:        60.0,
 		BaseSuccess: 0.66,
 		BaseDetect:  0.26,
-		Desc:        "Fund rival factions, agitators & restive laborers (-7 to -12 Stability, +8 to +15 Slave Unrest).",
+		Desc:        "Suborn rival factions, street orators, and restive bondmen (-7 to -12 Stability, +8 to +15 Slave Unrest).",
 	},
 	"undermine_alliance": {
 		ID:          "undermine_alliance",
@@ -77,7 +77,7 @@ var CovertOps = map[string]CovertOpSpec{
 		Cost:        80.0,
 		BaseSuccess: 0.64,
 		BaseDetect:  0.30,
-		Desc:        "Plant forged letters & stir public opposition against a rival's ally/partner (strains or shatters alliances).",
+		Desc:        "Circulate forged dispatches and stir faction clamor against a rival's ally or trading partner.",
 	},
 	"spread_faith": {
 		ID:          "spread_faith",
@@ -85,7 +85,7 @@ var CovertOps = map[string]CovertOpSpec{
 		Cost:        55.0,
 		BaseSuccess: 0.70,
 		BaseDetect:  0.10,
-		Desc:        "Preachers win converts to our state faith among their people. Hard where throne and temple are close; a zealous minority breeds strife and may side with us in war.",
+		Desc:        "Dispatch preachers to win converts to our state faith; difficult where throne and temple stand close, though a zealous minority breeds discord and may aid our armies.",
 	},
 	"strike_temples": {
 		ID:          "strike_temples",
@@ -93,7 +93,7 @@ var CovertOps = map[string]CovertOpSpec{
 		Cost:        80.0,
 		BaseSuccess: 0.55,
 		BaseDetect:  0.36,
-		Desc:        "Raiders burn shrines, loot offerings and carry off priests. Shakes a state that leans on its temples; pointless against one that does not.",
+		Desc:        "Send night-raiders to burn shrines, seize votive offerings, and carry off priests; potent against a temple-led state, vain where priests hold little sway.",
 	},
 }
 
@@ -435,7 +435,7 @@ func runCovertOperation(world *WorldState, actorID, targetID, opID string, rng *
 			stabDmg := rng.Uniform(4.0, 7.0)
 			target.Stability = Clamp(target.Stability-stabDmg, 0.0, 100.0)
 			parts = append(parts, fmt.Sprintf(
-				"INFRASTRUCTURE SABOTAGE SUCCEEDED! Breached canals and torched granaries ruined %.1f of %s's capital into waste and shook stability (-%.0f).",
+				"INFRASTRUCTURE SABOTAGE SUCCEEDED! Breached canals and fired granaries laid waste %.1f of %s's public works and shook public order (-%.0f).",
 				capDmg, target.ShortName, stabDmg,
 			))
 			effect = fmt.Sprintf("breached canals and burned granaries did great damage to %s's public works", target.ShortName)
@@ -450,7 +450,7 @@ func runCovertOperation(world *WorldState, actorID, targetID, opID string, rng *
 				slaveMsg = fmt.Sprintf(" and inflamed servile unrest (+%.0f, now %.0f)", unrestAdd, target.SlaveUnrest)
 			}
 			parts = append(parts, fmt.Sprintf(
-				"SUBVERSION SUCCEEDED! Funded factions and agitators shook %s (-%.0f Stability, now %.0f)%s.",
+				"SUBVERSION SUCCEEDED! Suborned factions and street agitators convulsed %s (-%.0f Stability, now %.0f)%s.",
 				target.ShortName, stabDmg, target.Stability, slaveMsg,
 			))
 			effect = fmt.Sprintf("paid agitators stirred riots and faction strife in %s", target.ShortName)
@@ -466,7 +466,7 @@ func runCovertOperation(world *WorldState, actorID, targetID, opID string, rng *
 		case "strike_temples":
 			priests, loot := strikeTemples(world, player, target, rng)
 			parts = append(parts, fmt.Sprintf(
-				"TEMPLES STRUCK! Our raiders burned shrines in %s, carried off %d %s and %.0f in offerings. Their priesthood is in uproar.",
+				"TEMPLES STRUCK! Raiders put shrines in %s to the torch, carrying off %d %s and %.0f in votive treasure; their priesthood is in uproar.",
 				target.ShortName, priests, Pluralize(priests, "priest", "priests"), loot,
 			))
 			effect = fmt.Sprintf("raiders in the night burned shrines in %s and carried off %d %s", target.ShortName, priests, Pluralize(priests, "priest", "priests"))
@@ -484,7 +484,7 @@ func runCovertOperation(world *WorldState, actorID, targetID, opID string, rng *
 				if newTRel < 12 || (target.Stability < 50.0 && rng.Float64() < 0.65) {
 					world.RemoveAlliance(targetID, thirdPartyID)
 					parts = append(parts, fmt.Sprintf(
-						"ALLIANCE SHATTERED! Forged dispatches and paid orators turned %s and %s against each other (mutual Rel %+d)—their Defensive Alliance collapsed!",
+						"ALLIANCE SHATTERED! Forged dispatches and paid orators turned %s and %s against one another (mutual Rel %+d), shattering their Defensive Alliance!",
 						target.ShortName, third.ShortName, newTRel,
 					))
 					effect = fmt.Sprintf("forged letters and paid orators broke the alliance between %s and %s", target.ShortName, third.ShortName)
@@ -494,7 +494,7 @@ func runCovertOperation(world *WorldState, actorID, targetID, opID string, rng *
 					))
 				} else {
 					parts = append(parts, fmt.Sprintf(
-						"ALLIANCE UNDERMINED! Anti-war unrest and suspicion now divide %s and %s (mutual Rel %+d). For the next 3 years, they are likely to refuse to aid each other if attacked!",
+						"ALLIANCE UNDERMINED! Suspicion and faction clamor now divide %s and %s (mutual Rel %+d); for the next 3 years they are likely to refuse aid if either is attacked!",
 						target.ShortName, third.ShortName, newTRel,
 					))
 					effect = fmt.Sprintf("forged letters and paid orators turned %s and its ally %s against each other; for some years neither is likely to come to the other's aid", target.ShortName, third.ShortName)
@@ -548,7 +548,7 @@ func runCovertOperation(world *WorldState, actorID, targetID, opID string, rng *
 				target.Treasury += seized
 				player.Stability = Clamp(player.Stability-4.0, 0.0, 100.0)
 				blowbackNotes = append(blowbackNotes, fmt.Sprintf(
-					"BLOW-BACK: Captured agents confessed—%s seized %.0f of your bribe coin and domestic scandal shook your council (-4 Stability)!",
+					"BLOW-BACK: Captured agents confessed under questioning; %s seized %.0f of your bribe silver and scandal shook your council (-4 Stability)!",
 					target.ShortName, seized,
 				))
 				if opID == "undermine_alliance" && thirdPartyID != "" {
@@ -605,9 +605,9 @@ func runCovertOperation(world *WorldState, actorID, targetID, opID string, rng *
 		}
 	} else {
 		if succeeded {
-			parts = append(parts, "Your agents slipped away undetected—no trail leads back to your council.")
+			parts = append(parts, "Your agents withdrew undetected, leaving no trail back to your council.")
 		} else {
-			parts = append(parts, "Your agents aborted quietly and escaped before the watch could identify them.")
+			parts = append(parts, "Your agents broke off the attempt quietly and slipped past the watch unrecognized.")
 		}
 	}
 

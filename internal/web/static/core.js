@@ -145,7 +145,7 @@ window.K = (() => {
     } catch (err) {
       state.busy = false;
       if (state.ui) {
-        state.ui.feedback = { ok: false, message: `That did not go through: ${err.message}. Check that the game is still running, then try again.` };
+        state.ui.feedback = { ok: false, message: `Unable to reach the server (${err.message}). Verify that the game process is still running, then try again.` };
         render();
       }
     }

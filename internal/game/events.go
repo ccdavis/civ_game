@@ -52,20 +52,20 @@ func AdvanceClimate(world *WorldState, rng *RNG) string {
 	if newPhase == oldPhase {
 		contBlurbs := map[string]string{
 			"Temperate":      "Mild, temperate seasons continue unbroken across Kalyria.",
-			"Bountiful Wet":  "The Bountiful Wet spell persists, blessing Kalyria with further generous rains.",
+			"Bountiful Wet":  "The Bountiful Wet spell holds, bringing another stretch of generous rains to Kalyria.",
 			"Arid Drift":     "The Arid Drift shows no sign of breaking, parching Kalyria for another stretch of years.",
-			"Cool & Stormy":  "Bitter Cool & Stormy weather lingers across the Gulf of Saron.",
-			"Volcanic Chill": "Ash-veiled skies refuse to clear—the harsh Volcanic Chill endures across Kalyria!",
+			"Cool & Stormy":  "Bleak Cool & Stormy seasons linger over the Gulf of Saron.",
+			"Volcanic Chill": "Ash-veiled skies still dim the sun; the harsh Volcanic Chill endures across Kalyria!",
 		}
 		return contBlurbs[newPhase]
 	}
 
 	blurbs := map[string]string{
-		"Temperate":      "Climate settles into mild, temperate seasons across Kalyria.",
-		"Bountiful Wet":  "Gentle rains and warm springs usher in a Bountiful Wet spell across the continent.",
-		"Arid Drift":     "Hot southern winds dry the rivers—an Arid Drift settles over Kalyria!",
-		"Cool & Stormy":  "Bitter gales and short summers mark a Cool & Stormy turn across the Gulf of Saron.",
-		"Volcanic Chill": "Distant volcanic ash dims the sun! A harsh Volcanic Chill grips Kalyria.",
+		"Temperate":      "The skies clear into mild, temperate seasons across Kalyria.",
+		"Bountiful Wet":  "Soft rains and early springs usher in a Bountiful Wet cycle across the continent.",
+		"Arid Drift":     "Scorching southern winds shrink the rivers as an Arid Drift settles over Kalyria!",
+		"Cool & Stormy":  "Fierce gales and brief summers herald a Cool & Stormy age upon the Gulf of Saron.",
+		"Volcanic Chill": "Ash from a distant eruption dims the sun, plunging Kalyria into a bitter Volcanic Chill!",
 	}
 	return blurbs[newPhase]
 }
@@ -183,18 +183,18 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 			nation.Religion.PriesthoodInfluence = Clamp(nation.Religion.PriesthoodInfluence+1.5, 5.0, 100.0)
 			if nation.Religion.RitesHeldThisYear {
 				stabLoss = math.Max(2.0, stabLoss-2.0)
-				relPlagueNote = fmt.Sprintf(" Temple purification rites of %s steadied the stricken populace.", relSpec.ShortName)
+				relPlagueNote = fmt.Sprintf(" Purification rites of %s steadied the stricken citizens.", relSpec.ShortName)
 			} else if nation.Religion.PriesthoodSatisfaction < 45.0 {
 				stabLoss += 2.0
-				relPlagueNote = fmt.Sprintf(" Disgruntled priests of %s blamed royal impiety for the pestilence!", nation.Religion.PriesthoodName)
+				relPlagueNote = fmt.Sprintf(" Priests of %s laid the pestilence to royal impiety, deepening the panic!", nation.Religion.PriesthoodName)
 			} else {
-				relPlagueNote = fmt.Sprintf(" Frightened citizens brought healing offerings to %s.", nation.Religion.PriesthoodName)
+				relPlagueNote = fmt.Sprintf(" Terrified townsfolk crowded the precincts of %s with votive offerings.", nation.Religion.PriesthoodName)
 			}
 		}
 		nation.Stability = Clamp(nation.Stability-stabLoss, 0.0, 100.0)
 		nation.PlagueCooldown = 3
 		notes = append(notes, fmt.Sprintf(
-			"PLAGUE in %s! Pestilence swept crowded quarters, claiming ~%.1f%% of the populace and %s soldiers, and shaking civic morale.%s",
+			"PLAGUE in %s! Pestilence swept the crowded wards, carrying off ~%.1f%% of the people along with %s soldiers and shaking public order.%s",
 			nation.Capital, share*100, FormatComma(troopsLost), relPlagueNote,
 		))
 		return notes
@@ -232,7 +232,7 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 		nation.Stability = Clamp(nation.Stability-10.0, 0.0, 100.0)
 		nation.SlaveUnrest = Clamp(nation.SlaveUnrest-16.0, 5.0, 100.0)
 		notes = append(notes, fmt.Sprintf(
-			"SLAVE UPRISING! Bound laborers burned estates across %s; putting down the rising cost %s soldiers and ravaged granaries.",
+			"SLAVE UPRISING! Rising bondmen put the great estates of %s to the torch; crushing the revolt cost %s soldiers and gutted provincial granaries.",
 			nation.ShortName, FormatComma(troopLoss),
 		))
 		return notes
@@ -256,16 +256,16 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 		if relSpec := Religions[nation.Religion.StateReligionID]; relSpec.SeasonalBelief >= 0.50 && nation.Religion.PriesthoodInfluence >= 40.0 {
 			nation.Religion.TempleWealth += 14.0
 			if nation.Religion.RitesHeldThisYear {
-				relQuakeNote = fmt.Sprintf(" Devout citizens took heart from your Sacred Rites of %s.", relSpec.ShortName)
+				relQuakeNote = fmt.Sprintf(" The faithful took heart from your Sacred Rites of %s.", relSpec.ShortName)
 			} else if nation.Religion.PriesthoodSatisfaction < 45.0 {
 				nation.Stability = Clamp(nation.Stability-2.0, 0.0, 100.0)
-				relQuakeNote = fmt.Sprintf(" Priests of %s declared the tremor an omen of royal impiety (-2 Stability).", nation.Religion.PriesthoodName)
+				relQuakeNote = fmt.Sprintf(" Priests of %s pronounced the tremor an omen of royal impiety (-2 Stability).", nation.Religion.PriesthoodName)
 			} else {
-				relQuakeNote = fmt.Sprintf(" Shaken folk brought propitiation offerings to %s.", thePriesthood(nation.Religion.PriesthoodName))
+				relQuakeNote = fmt.Sprintf(" Shaken townsfolk bore propitiatory offerings to %s.", thePriesthood(nation.Religion.PriesthoodName))
 			}
 		}
 		notes = append(notes, fmt.Sprintf(
-			"EARTHQUAKE shook %s! City walls cracked and %.1f infrastructure collapsed into rubble.%s%s",
+			"EARTHQUAKE shook %s! City walls cracked and %.1f of public works collapsed into rubble.%s%s",
 			nation.ShortName, dmgCap, spilledNote, relQuakeNote,
 		))
 		return notes
@@ -274,7 +274,7 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 		nation.GrainStores = math.Max(0.0, nation.GrainStores-lostGrain)
 		nation.Greer.SoilFertility = math.Max(15.0, nation.Greer.SoilFertility-3.0)
 		notes = append(notes, fmt.Sprintf(
-			"CROP BLIGHT & LOCUSTS struck %s, devouring %.0fk of grain reserves!",
+			"CROP BLIGHT & LOCUSTS descended upon %s, devouring %.0fk of stored grain!",
 			nation.ShortName, lostGrain,
 		))
 		return notes
@@ -287,10 +287,10 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 		relFloodNote := ""
 		if relSpec := Religions[nation.Religion.StateReligionID]; relSpec.SeasonalBelief >= 0.55 && nation.Religion.PriesthoodInfluence >= 40.0 {
 			nation.Religion.PriesthoodSatisfaction = Clamp(nation.Religion.PriesthoodSatisfaction+2.5, 0.0, 100.0)
-			relFloodNote = fmt.Sprintf(" Priests hailed the fertile silt as a blessing of %s.", relSpec.ShortName)
+			relFloodNote = fmt.Sprintf(" Priests hailed the dark river-silt as a blessing of %s.", relSpec.ShortName)
 		}
 		notes = append(notes, fmt.Sprintf(
-			"GREAT FLOOD inundated %s's valleys—damaging dikes and stores, yet depositing rich silt (+8.5 soil fertility)!%s",
+			"GREAT FLOOD inundated %s's valleys, breaching dikes and wetting grain stores while leaving a rich coat of river silt behind (+8.5 soil fertility)!%s",
 			nation.ShortName, relFloodNote,
 		))
 		return notes
@@ -304,7 +304,7 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 		bonusCoin := rng.Uniform(35.0, 70.0)
 		nation.Treasury += bonusCoin
 		notes = append(notes, fmt.Sprintf(
-			"NEW ORE VEIN struck in %s's hills! (+%.0f mine reserves, +%.0f %s).",
+			"NEW ORE VEIN discovered in the hills of %s! (+%.0f mine reserves, +%.0f %s).",
 			nation.ShortName, seam, bonusCoin, nation.CurrencyName,
 		))
 	} else if windfallRoll < 0.085 && nation.Attractiveness >= 7 {
@@ -312,7 +312,7 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 		nation.UrbanFree += migrants
 		nation.Prestige = Clamp(nation.Prestige+2.0, 0.0, 100.0)
 		notes = append(notes, fmt.Sprintf(
-			"Artisans and scholars migrated to renowned %s (+%.1fk urban craftsmen).",
+			"Skilled artisans and scholars settled in renowned %s (+%.1fk urban craftsmen).",
 			nation.Capital, migrants,
 		))
 	} else if windfallRoll < 0.110 {
@@ -324,7 +324,7 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 			nation.Religion.PriesthoodInfluence = Clamp(nation.Religion.PriesthoodInfluence+2.5, 5.0, 100.0)
 			if shifted >= 0.01 {
 				notes = append(notes, fmt.Sprintf(
-					"RELIGIOUS REVIVAL! Charismatic preachers of %s won over %.1f%% of %s's populace and filled temple coffers.",
+					"RELIGIOUS REVIVAL! Inspired preachers of %s won over %.1f%% of %s's people and swelled the temple treasuries.",
 					Religions[nation.Religion.StateReligionID].ShortName, shifted*100, nation.ShortName,
 				))
 			}
@@ -347,7 +347,7 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 				}
 				nation.Religion.BlendForeignPopulation(srcFaith, nation.TotalPopulation()*shift, nation.TotalPopulation()*(1.0+shift))
 				notes = append(notes, fmt.Sprintf(
-					"FOREIGN FAITH SPREADS: Traveling mystics from %s drew ~%.1f%% of %s's townsfolk toward %s.",
+					"FOREIGN FAITH SPREADS: Wandering mystics from %s drew ~%.1f%% of %s's townsfolk toward %s.",
 					src.ShortName, shift*100, nation.ShortName, Religions[srcFaith].ShortName,
 				))
 			}

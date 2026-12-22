@@ -358,7 +358,7 @@ func ResolveAITransit(
 			if canForce && rng.Float64() < forceProb {
 				allyNotes := declareAIWar(world, nid, playerID)
 				notes := append([]string{
-					fmt.Sprintf("PASSAGE FORCED! Defying %s's refusal, %s violated your borders with %s troops under %s—sparking war!",
+					fmt.Sprintf("PASSAGE FORCED! Defying %s's refusal, %s crossed your frontier in arms with %s troops under %s, kindling open war!",
 						player.ShortName, nation.Name, FormatComma(commit), nation.General.Name),
 				}, allyNotes...)
 				return playerID, directRoute, notes
@@ -441,7 +441,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 				partner := rng.Pick(candidates)
 				world.TradePacts = append(world.TradePacts, MakePair(nid, partner))
 				world.AdjustRelation(nid, partner, 8)
-				chronicleNotes = append(chronicleNotes, fmt.Sprintf("%s and %s signed a maritime/overland trade pact.", nation.ShortName, world.Nations[partner].ShortName))
+				chronicleNotes = append(chronicleNotes, fmt.Sprintf("%s and %s concluded a trade pact.", nation.ShortName, world.Nations[partner].ShortName))
 			}
 		}
 
@@ -672,12 +672,12 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 						} else if isReligiousPretext {
 							nation.Religion.PriesthoodSatisfaction = Clamp(nation.Religion.PriesthoodSatisfaction+8.0, 0.0, 100.0)
 							chronicleNotes = append(chronicleNotes, fmt.Sprintf(
-								"WAR DECLARED! Urged on by %s as a pretext to spread %s and seize territory, %s declared war on %s!",
+								"WAR DECLARED! At the urging of %s to spread %s and win new provinces, %s declared war upon %s!",
 								nation.Religion.PriesthoodName, myRelSpec.ShortName, nation.Name, world.Nations[targetID].Name,
 							))
 						} else {
 							chronicleNotes = append(chronicleNotes, fmt.Sprintf(
-								"WAR DECLARED! %s declared war on %s and is mustering forces!",
+								"WAR DECLARED! %s declared war upon %s and began mustering its host!",
 								nation.Name, world.Nations[targetID].Name,
 							))
 						}
@@ -723,7 +723,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 						offer := EnvoyProposal{
 							Kind: "peace", FromID: nid,
 							Title: "An offer of peace",
-							Text: fmt.Sprintf("%s sues for peace. Its last %d attacks on us have failed. Peace would end the war with a truce of four years, and each side would send its prisoners home. If we refuse, the war goes on, and in time they may rebuild their army and come again.",
+							Text: fmt.Sprintf("%s sues for peace. Its last %d attacks on us have failed. Peace would end the war under a four-year truce with all captives restored on both sides; if we refuse, hostilities continue until they can rebuild their host and try our borders anew.",
 								nation.Name, failed),
 							Accept: "Accept the peace",
 							Refuse: "Refuse and fight on",
@@ -740,7 +740,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 						}
 						nation.PeaceRefusedUntil[enemyID] = world.Year + rng.Range(2, 4)
 						chronicleNotes = append(chronicleNotes, fmt.Sprintf(
-							"%s sued for peace after %d failed attacks, but %s refused and the war goes on.",
+							"%s sued for peace after %d failed attacks, though %s refused and the war continues.",
 							nation.ShortName, failed, enemy.ShortName))
 						continue
 					}

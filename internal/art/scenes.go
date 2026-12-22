@@ -80,7 +80,7 @@ func (m Muster) Words() string {
 	if m.Doctrine == "carthaginian" {
 		mount = "A war elephant with a tower on its back waits"
 	}
-	return fmt.Sprintf("In the manner of %s. %s %s before the city walls: %s. %s beside them, and the general speaks to the men.", styleOf(battleStyle, m.Nation).manner, size, order, armyInWords[m.Doctrine], mount)
+	return fmt.Sprintf("In the manner of %s. %s %s before the city walls: %s. %s on the flank while the general addresses the ranks.", styleOf(battleStyle, m.Nation).manner, size, order, armyInWords[m.Doctrine], mount)
 }
 
 // March is a foreign column on the road.
@@ -310,7 +310,7 @@ func (s Scholars) Words() string {
 		"philosophy": "around a blue globe of the heavens set with stars",
 	}[s.Focus]
 	if doing == "" {
-		doing = "in talk, with nothing particular in hand"
+		doing = "in quiet discourse beneath the portico"
 	}
 	return fmt.Sprintf("In the manner of %s. In a shaded colonnade with a garden beyond, bearded scholars in white and their young pupils stand %s. A chest of scrolls stands open.", styleOf(cityStyle, s.Nation).manner, doing)
 }

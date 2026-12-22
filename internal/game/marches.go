@@ -289,10 +289,10 @@ func (w *WorldState) RecallCampaign(c *Campaign) {
 // use on the closing page. year is the last year played.
 func FallVerdict(world *WorldState, n *Nation, year int) string {
 	if by := world.Nations[n.ConqueredBy]; by != nil {
-		return fmt.Sprintf("%s was conquered by %s. %s fell in year %d, and with it the last land that answered to you. Its cities stand, but they are ruled from %s now.",
+		return fmt.Sprintf("%s was conquered by %s. With the fall of %s in Year %d, the last province answering to your rule was lost; its cities endure, though they take their law now from %s.",
 			n.Name, by.Name, n.Capital, year, by.Capital)
 	}
-	return fmt.Sprintf("%s has fallen into history. Its people scattered to their villages, and no one now rules in its name.", n.Name)
+	return fmt.Sprintf("%s has passed out of history, its magistracies dissolved and its surviving folk scattered among unruled villages.", n.Name)
 }
 
 // IsDistant reports whether the campaign's target is a year's march away.
@@ -338,7 +338,7 @@ func (w *WorldState) advanceMarches(startOfYear []*Campaign) []string {
 		if len(w.ReturningArmies) > before && c.AttackerID == w.PlayerID {
 			marching := w.ReturningArmies[len(w.ReturningArmies)-1].Troops
 			notes = append(notes, fmt.Sprintf(
-				"Our army of %s has left %s and begun the long march home. It will be on the road all of next year.",
+				"Our army of %s has left %s and begun the long march home; it will remain on the road throughout the coming year.",
 				FormatComma(marching), name(c.DefenderID)))
 		}
 	}
@@ -360,11 +360,11 @@ func (w *WorldState) advanceMarches(startOfYear []*Campaign) []string {
 		switch {
 		case player != nil && c.AttackerID == w.PlayerID:
 			notes = append(notes, fmt.Sprintf(
-				"Our army of %s spent the year on the march toward %s. It will arrive and fight %s.",
+				"Our army of %s spent the year on the march toward %s; it will reach the field %s.",
 				FormatComma(c.TroopsCommitted), name(c.DefenderID), when))
 		case player != nil && c.DefenderID == w.PlayerID:
 			notes = append(notes, fmt.Sprintf(
-				"An army of %s from %s is on the march toward us. It will arrive %s.",
+				"An army of %s from %s is on the march toward us; it will reach our borders %s.",
 				FormatComma(c.TroopsCommitted), name(c.AttackerID), when))
 		}
 	}

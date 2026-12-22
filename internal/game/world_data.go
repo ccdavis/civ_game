@@ -24,10 +24,10 @@ var Doctrines = map[string]MilitaryDoctrine{
 		ID:                    "athenian",
 		Name:                  "Civic Hoplite & Trireme Fleet (Athenian)",
 		HistoricalInspiration: "Classical Athens",
-		Organization:          "Citizen Hoplite Militia + Professional Rowers",
-		Description: "A proud citizen-militia backed by a supreme oared navy and fortified ports. " +
-			"Excels at sea control, amphibious raids, and protecting maritime trade, " +
-			"but fields modest cavalry and relies on seasonal citizen call-ups on land.",
+		Organization:          "Citizen Hoplite Levy & Paid Oarsmen",
+		Description: "A citizen levy of bronze-clad spearmen backed by swift trireme squadrons and walled harbors. " +
+			"Master of the sea lanes and sudden descents upon a hostile coast, " +
+			"it fields few horsemen and depends ashore upon husbandmen who must return to their harvests.",
 		HeavyInfantry:     1.05,
 		LightInfantry:     0.95,
 		Cavalry:           0.70,
@@ -41,17 +41,17 @@ var Doctrines = map[string]MilitaryDoctrine{
 		TerrainBonuses:    map[string]float64{"coastal": 0.25, "hills": 0.05, "plain": -0.05},
 		ReformYears:       5,
 		ReformCostCoin:    260.0,
-		Strengths:         "Dominant navy, amphibious reach, strong coastal defense, low peacetime land upkeep.",
-		Weaknesses:        "Weak cavalry on open plains; citizen militia suffers if campaigns drag through harvest.",
+		Strengths:         "Mastery at sea, swift coastal raids, stout harbor defenses, and modest peacetime land upkeep.",
+		Weaknesses:        "Thin cavalry on open plains; citizen levies chafe when campaigns drag past the harvest.",
 	},
 	"spartan": {
 		ID:                    "spartan",
 		Name:                  "Warrior-Caste Phalanx (Spartan)",
 		HistoricalInspiration: "Classical Sparta",
-		Organization:          "Full-Time Standing Heavy Infantry Elite",
-		Description: "A lifelong martial brotherhood drilled from youth into an unbreakable bronze phalanx. " +
-			"Peerless in close combat and mountain passes, yet chronically short of manpower, " +
-			"ships, and horsemen—and dependent on subject laborers back home.",
+		Organization:          "Sworn Brotherhood of Heavy Spearmen",
+		Description: "A sworn brotherhood bred from boyhood to war and drilled into an unbroken wall of bronze shields. " +
+			"Peerless in close battle and narrow defiles, it is ever straitened for citizen numbers, " +
+			"ships, and horse, since its warriors live off the labor of bound helots at home.",
 		HeavyInfantry:     1.48,
 		LightInfantry:     0.75,
 		Cavalry:           0.55,
@@ -65,17 +65,17 @@ var Doctrines = map[string]MilitaryDoctrine{
 		TerrainBonuses:    map[string]float64{"pass": 0.30, "river": 0.15, "plain": 0.10, "siege": -0.15},
 		ReformYears:       7,
 		ReformCostCoin:    320.0,
-		Strengths:         "Unmatched heavy infantry discipline and morale; deadly in passes and pitched battle.",
-		Weaknesses:        "Small manpower pool, weak navy & siegecraft, scarce cavalry, high domestic risk if away.",
+		Strengths:         "Unmatched discipline and nerve in the heavy line; formidable in defiles and pitched battle.",
+		Weaknesses:        "Scant citizen reserves, weak fleet and siegecraft, few horsemen, and grave peril at home when the army marches afar.",
 	},
 	"roman": {
 		ID:                    "roman",
 		Name:                  "Manipular Citizen-Levy & Engineers (Roman)",
 		HistoricalInspiration: "Mid-to-Late Roman Republic",
-		Organization:          "Disciplined Civic Levy Cohorts + Field Engineers",
-		Description: "Flexible infantry lines drawn from smallholding farmers, trained in entrenchment, " +
-			"road-building, and relentless siegecraft. Less dazzling than shock cavalry, " +
-			"yet brutally resilient in rough ground and prolonged wars of attrition.",
+		Organization:          "Citizen Cohorts & Camp Engineers",
+		Description: "Supple lines of heavy infantry drawn from freeholding farmers, schooled as thoroughly with pick and spade " +
+			"as with javelin and sword. Though lacking the dash of eastern horsemen, these cohorts fortify every camp, " +
+			"press sieges methodically, and endure long wars that break flashier hosts.",
 		HeavyInfantry:     1.28,
 		LightInfantry:     1.05,
 		Cavalry:           0.85,
@@ -89,17 +89,17 @@ var Doctrines = map[string]MilitaryDoctrine{
 		TerrainBonuses:    map[string]float64{"hills": 0.20, "siege": 0.25, "river": 0.10, "plain": 0.08},
 		ReformYears:       6,
 		ReformCostCoin:    280.0,
-		Strengths:         "Adaptable in all terrain, superior siegecraft, deep citizen reserves, rapid recovery.",
-		Weaknesses:        "Vulnerable if smallholders are displaced by latifundia estates; modest cavalry.",
+		Strengths:         "Steady on every ground, masterful in siegeworks and entrenched camps, and sustained by deep citizen reserves.",
+		Weaknesses:        "Modest cavalry; its recruiting base withers if great latifundia estates swallow the freeholding peasantry.",
 	},
 	"carthaginian": {
 		ID:                    "carthaginian",
 		Name:                  "Mercenary & Naval Combine (Carthaginian)",
 		HistoricalInspiration: "Carthage",
-		Organization:          "Elite Citizen Guard + Specialist Mercenaries & Great Fleet",
-		Description: "Wealthy maritime power combining a huge war fleet with hired specialists—" +
-			"steppe horsemen, island slingers, heavy shock troops, and war beasts. " +
-			"Devastating while the treasury flows, dangerous if pay falls into arrears.",
+		Organization:          "Sacred Citizen Band, Hired Auxiliaries & War Fleet",
+		Description: "A rich seafaring armament uniting a great fleet of war-galleys with hired companies from every shore: " +
+			"steppe horsemen, island slingers, veteran spearmen, and war beasts. " +
+			"So long as silver flows from the counting-houses it strikes hard, but an empty chest turns its own camps mutinous.",
 		HeavyInfantry:     1.00,
 		LightInfantry:     1.20,
 		Cavalry:           1.25,
@@ -113,17 +113,17 @@ var Doctrines = map[string]MilitaryDoctrine{
 		TerrainBonuses:    map[string]float64{"coastal": 0.22, "plain": 0.15, "hills": 0.05},
 		ReformYears:       5,
 		ReformCostCoin:    300.0,
-		Strengths:         "Versatile combined arms, top-tier navy, spares citizen farmers from fighting.",
-		Weaknesses:        "Very expensive in coin; mercenaries waver or mutiny if treasury runs dry or coin is debased.",
+		Strengths:         "Supple combined arms and formidable sea power that spare citizen husbandmen from the ranks.",
+		Weaknesses:        "Costly in coin; hired companies waver or mutiny when pay falls into arrears or the coinage is debased.",
 	},
 	"persian": {
 		ID:                    "persian",
 		Name:                  "Imperial Cavalry & Provincial Levies (Persian)",
 		HistoricalInspiration: "Achaemenid Persia",
-		Organization:          "Standing Royal Guard + Vast Horse-Archer & Levy Host",
-		Description: "A grand imperial host anchored by armored royal guards, swarms of horse archers, " +
-			"shock cavalry, and massive provincial levies. Overwhelms foes on open plains, " +
-			"though logistics are heavy and levies struggle in narrow mountain passes.",
+		Organization:          "Standing Royal Guard, Noble Cavalry & Satrapal Levies",
+		Description: "A vast imperial host built around an armored royal guard, clouds of horse-archers, " +
+			"noble lancers, and the levies of many provinces. On wide plains it sweeps lesser armies from the field, " +
+			"though its baggage trains are heavy to feed and its multitudes crowd awkwardly in narrow mountain passes.",
 		HeavyInfantry:     0.92,
 		LightInfantry:     1.22,
 		Cavalry:           1.45,
@@ -137,17 +137,17 @@ var Doctrines = map[string]MilitaryDoctrine{
 		TerrainBonuses:    map[string]float64{"plain": 0.28, "river": 0.05, "pass": -0.18},
 		ReformYears:       6,
 		ReformCostCoin:    310.0,
-		Strengths:         "Dominant cavalry and archers, huge manpower pool, strong siege logistics.",
-		Weaknesses:        "Struggles in mountain passes; heavy grain and maintenance footprint.",
+		Strengths:         "Commanding cavalry and archery, deep provincial levies, and ample engineers for a siege.",
+		Weaknesses:        "Cramped and vulnerable in mountain passes; demands heavy stores of grain and coin to keep the field.",
 	},
 	"macedonian": {
 		ID:                    "macedonian",
 		Name:                  "Pike Phalanx & Companion Cavalry (Macedonian)",
 		HistoricalInspiration: "Philip II & Alexander",
-		Organization:          "Professional Hammer-and-Anvil Combined Arms",
-		Description: "A tightly coordinated standing army pairing long-pike phalanxes as an immovable anvil " +
-			"with elite noble shock cavalry as the hammer. Expensive and demanding to train, " +
-			"yet lethal in decisive pitched battles.",
+		Organization:          "Standing Pike Phalanx & Noble Companion Horse",
+		Description: "A standing royal army drilled to fight as hammer and anvil: dense syntagmata of long pikes pin the enemy line " +
+			"while heavy companion cavalry drive home the decisive blow. Costly to maintain and slow to school, " +
+			"it is unmatched in a set-piece battle on open ground.",
 		HeavyInfantry:     1.32,
 		LightInfantry:     1.00,
 		Cavalry:           1.35,
@@ -161,17 +161,17 @@ var Doctrines = map[string]MilitaryDoctrine{
 		TerrainBonuses:    map[string]float64{"plain": 0.22, "river": 0.12, "hills": -0.05},
 		ReformYears:       7,
 		ReformCostCoin:    350.0,
-		Strengths:         "Deadly combined-arms synergy, strong siege train, high professionalism.",
-		Weaknesses:        "High standing coin upkeep; long and costly to reform into; modest navy.",
+		Strengths:         "Deadly concert of pike and heavy horse, seasoned regular ranks, and formidable siege engines.",
+		Weaknesses:        "Heavy standing outlay in silver, long years required to train, and only a modest war fleet.",
 	},
 	"frontier": {
 		ID:                    "frontier",
 		Name:                  "Frontier Militia & Forest Skirmishers",
 		HistoricalInspiration: "Thracian / Samnite / Highland Confederacies",
-		Organization:          "Decentralized Regional Militia & Light Infantry",
-		Description: "Hardy local warbands, bowmen, and javelineers who know every ridge and ford. " +
-			"Very cheap to maintain and punishing to invaders in rough terrain, " +
-			"though outmatched by heavy phalanxes on open ground.",
+		Organization:          "Clan Warbands, Woodsmen & Highland Skirmishers",
+		Description: "Hardy clan warbands, bowmen, and javelineers who know every timbered ridge, hollow road, and river ford. " +
+			"Light upon the treasury and ruinous to invaders in broken country, " +
+			"they lack the weight of armor to stand before a heavy phalanx on level ground.",
 		HeavyInfantry:     0.80,
 		LightInfantry:     1.35,
 		Cavalry:           0.95,
@@ -185,8 +185,8 @@ var Doctrines = map[string]MilitaryDoctrine{
 		TerrainBonuses:    map[string]float64{"hills": 0.28, "pass": 0.22, "river": 0.15, "plain": -0.15},
 		ReformYears:       4,
 		ReformCostCoin:    190.0,
-		Strengths:         "Very low upkeep, excels in hills/passes/ambushes, minimal harvest disruption.",
-		Weaknesses:        "Weak in open-field pitched battles and formal city sieges.",
+		Strengths:         "Lightest upkeep of all traditions, deadly in hills, woods, and passes, and sparing of the harvest.",
+		Weaknesses:        "Ill-suited to pitched battle on open plains or the slow reduction of walled cities.",
 	},
 }
 
@@ -386,19 +386,21 @@ func GetRouteInfo(src, dst string) RouteInfo {
 // WorldOverview is the introductory lore text for Kalyria.
 const WorldOverview = `THE CONTINENT OF KALYRIA & THE GULF OF SARON
 ============================================
-West of the endless Myrtoan Ocean lies the continent of KALYRIA—a sun-baked realm of
-fertile river valleys, terraced limestone highlands, cedar-clad northern ridges, arid
-southern oases, and island-studded seas.
+Bounded on the west by the wide Myrtoan Ocean lies the continent of KALYRIA, a land of
+alluvial river valleys, terraced limestone highlands, cedar-clad northern ridges, arid
+southern oases, and island-strewn inner seas.
 
-Civilization stands at a classical crossroads: iron plows and bronze-armored phalanxes,
-trireme fleets, silver coinage circulating in bustling harbors while country folk still
-barter grain and olive oil, and great estates worked by enslaved captives steadily crowding
-out ancient smallholding villages.
+Its peoples stand in the full tide of a classical age. Iron shares break the valley loam,
+bronze-clad spearmen and trireme fleets contest the straits, and stamped silver passes
+from hand to hand in the harbor markets while upland villages still reckon their dues in
+barley and oil. Across the older plains, senator and grandee buy up indebted crofts to
+work wide estates with captives taken in war.
 
-Seven realms vie for survival, prosperity, or hegemony—yet every ruler faces an older foe
-than rival armies: the quiet arithmetic of soil, timber, ore, and maintenance. Build your
-roads, temples, fleets, and bureaucracy beyond what your land can sustain, and even the
-proudest empire begins the long, stair-step decline.
+Seven powers contend for primacy around the Gulf of Saron, yet every throne answers to an
+older reckoning than rival spears. Roads, canals, granaries, fleets, and magistracies must
+all be kept in repair out of the yearly yield of soil, forest, and mine. When a state's
+works outgrow the land that feeds them, its splendors become its burden, and the long
+descent into ruin begins.
 `
 
 // CreateInitialNations builds the seven distinct civilizations of Kalyria.
@@ -420,7 +422,7 @@ func initialNations() map[string]*Nation {
 			ShortName:    "Thalassos",
 			Capital:      "Kyme-on-the-Sound",
 			RegionDesc:   "Western Archipelago & Rocky Headlands on the Gulf of Saron",
-			SocietyDesc:  "A lively maritime merchant-republic of craftsmen, shipwrights, and silver-traders. Rich in coin and civic brilliance, yet its rocky soil cannot feed its cities alone—it depends on sea lanes, tribute, and grain imports.",
+			SocietyDesc:  "A seafaring merchant league of shipwrights, potters, and silver-changers. Though rich in coin and civic pride, its stony headlands cannot feed its crowded ports; Thalassos lives by its oars, its trade pacts, and grain brought over the water.",
 			CurrencyName: "Silver Staters",
 			IsCoastal:    true,
 			IsIsland:     true,
@@ -476,7 +478,7 @@ func initialNations() map[string]*Nation {
 			ShortName:    "Orestia",
 			Capital:      "Orestium",
 			RegionDesc:   "Fertile Central Valley of the Great River Halyx",
-			SocietyDesc:  "A sturdy, ambitious civic republic built on free farming villages—now feeling the pull of senatorial latifundia estates buying up debt-ridden farms with war captives. Balanced, resilient, and positioned at the crossroads of the continent.",
+			SocietyDesc:  "A vigorous civic republic raised upon freeholding country towns along the Halyx. Its legions draw their strength from those small farms, even as senatorial grandees buy up debt-burdened plots to work broad estates with captives of war.",
 			CurrencyName: "Silver Drachms",
 			IsCoastal:    true,
 			IsIsland:     false,
@@ -532,7 +534,7 @@ func initialNations() map[string]*Nation {
 			ShortName:    "Kratos",
 			Capital:      "Lakedor",
 			RegionDesc:   "Fortified Highland Basin & Southern Mountain Passes",
-			SocietyDesc:  "An austere, xenophobic warrior-oligarchy ruling a vast bound helot population. Trade and silver are officially scorned in favor of iron tokens and barracks discipline. Feared on every battlefield, yet forever haunted by the threat of servile revolt.",
+			SocietyDesc:  "A stern warrior oligarchy set over a subjected multitude of bound helots. Silver and foreign trade are spurned by law for iron spits and the discipline of the barracks; feared on every field of battle, Kratos rules in unceasing dread of a rising among its bondmen.",
 			CurrencyName: "Iron Obeloi",
 			IsCoastal:    true,
 			IsIsland:     false,
@@ -588,7 +590,7 @@ func initialNations() map[string]*Nation {
 			ShortName:    "Ardasha",
 			Capital:      "Susa-Kalyr",
 			RegionDesc:   "Broad Eastern Plains, Royal Roads & Steppe Marches",
-			SocietyDesc:  "A glittering imperial monarchy with royal highways, irrigated estates, horse-breeding steppes, and vast tribute coffers. Enormously rich and imposing, yet its immense palaces, roads, and canals already press hard against its maintenance threshold.",
+			SocietyDesc:  "A splendid eastern monarchy of royal post-roads, watered gardens, horse-breeding plains, and full tribute-chests. Its might and magnificence awe its neighbors, though the yearly upkeep of so many palaces, canals, and garrisons already strains even its wide domains.",
 			CurrencyName: "Gold Dariks",
 			IsCoastal:    true,
 			IsIsland:     false,
@@ -644,7 +646,7 @@ func initialNations() map[string]*Nation {
 			ShortName:    "Qart-Melqart",
 			Capital:      "Qart-Hadasht",
 			RegionDesc:   "Southern Barrier Isles & Fertile Cape across the Gulf of Saron",
-			SocietyDesc:  "A shrewd maritime plutocracy of navigators, silver-miners, and plantation lords. Its harbors overflow with foreign wares and hired mercenaries, while slave-worked coastal estates export olive oil and grain—quietly exhausting the fragile coastal topsoil.",
+			SocietyDesc:  "A mercantile commonwealth of master mariners, silver-factors, and coastal planters. Foreign wares and hired soldiers throng its double harbors, while great slave-worked plantations ship oil and wheat abroad at a steady cost to the thin soils of the cape.",
 			CurrencyName: "Silver Shekels",
 			IsCoastal:    true,
 			IsIsland:     true,
@@ -700,7 +702,7 @@ func initialNations() map[string]*Nation {
 			ShortName:    "Veldria",
 			Capital:      "Branford",
 			RegionDesc:   "Northern Timberlands, Twin Rivers & Copper Hills",
-			SocietyDesc:  "A rugged, neighborly league of free smallholding clans, river rafters, and hill-miners. Coinage is still rare outside market towns and grand monuments are few—giving Veldria abundant virgin soil, dense forests, and vast room to grow without maintenance strain.",
+			SocietyDesc:  "A loose confederacy of freeholding clans, timber-rafters, and hill-miners in the north. Stamped coin is scarce beyond its market fords and great stone monuments are few, leaving Veldria rich in unbroken soil, tall timber, and room to grow unburdened by costly public works.",
 			CurrencyName: "Copper Talons",
 			IsCoastal:    true,
 			IsIsland:     false,
@@ -756,7 +758,7 @@ func initialNations() map[string]*Nation {
 			ShortName:    "Solyma",
 			Capital:      "Heliopolis-Solyma",
 			RegionDesc:   "Ancient Southern River Oasis & Terraced Foothills",
-			SocietyDesc:  "The oldest literate civilization in Kalyria: astronomers, physicians, stone-canal engineers, and temple scribes. Widely admired and peaceful, yet centuries of dense irrigation have salinized soils and thinned its forests, leaving a grand capital teetering close to ecological limits.",
+			SocietyDesc:  "The oldest seat of letters in Kalyria, governed from ancient temple-precincts by astronomers, physicians, canal-wardens, and scribes. Honored everywhere for learning and peace, it nonetheless tills fields grown salt from ages of irrigation and felled hillsides that leave scant margin for misfortune.",
 			CurrencyName: "Electrum Minas",
 			IsCoastal:    true,
 			IsIsland:     false,
@@ -908,7 +910,7 @@ func CreateNewWorld(playerID, chosenDoctrineID string, seed int64, maxYears int)
 		TurnActionsUsed:     []string{},
 		Campaigns:           []*Campaign{},
 		Chronicle: []string{
-			fmt.Sprintf("Year 1: You ascend to lead %s from %s under the %s tradition.",
+			fmt.Sprintf("Year 1: You ascend to the rule of %s at %s, marshaling its forces in the %s tradition.",
 				player.Name, player.Capital, Doctrines[player.DoctrineID].Name),
 		},
 		RNGSeed:         seed,

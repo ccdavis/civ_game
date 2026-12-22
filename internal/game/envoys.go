@@ -278,12 +278,12 @@ func runAIEnvoys(world *WorldState, nation *Nation, neighbors []string, rng *RNG
 			})
 			if accepted {
 				if ok, _ := PrisonerExchangeAction(world, nation.ID, "ransom_to_them", rng); ok {
-					notes = append(notes, fmt.Sprintf("ENVOYS: %s paid %s %.0f %s in ransom, and its captives were sent home.", nation.ShortName, player.ShortName, ev.RansomCoin, player.CurrencyName))
+					notes = append(notes, fmt.Sprintf("ENVOYS: %s paid %s %.0f %s in ransom for the return of its captives.", nation.ShortName, player.ShortName, ev.RansomCoin, player.CurrencyName))
 				}
 				nation.envoyRemember("ransom", year+1)
 			} else {
 				nation.envoyRemember("ransom", year+3)
-				notes = append(notes, fmt.Sprintf("ENVOYS: %s offered a ransom for its captives, but %s refused it.", nation.ShortName, player.ShortName))
+				notes = append(notes, fmt.Sprintf("ENVOYS: %s offered a ransom for its captives, which %s refused.", nation.ShortName, player.ShortName))
 			}
 		}
 	}
@@ -343,7 +343,7 @@ func runAIEnvoys(world *WorldState, nation *Nation, neighbors []string, rng *RNG
 			world.Relations[nation.ID][player.ID] >= 30 && nation.envoyMayAsk("alliance", year) && rng.Float64() < 0.5 {
 			errands--
 			notes = append(notes, proposeAllianceToPlayer(world, nation, player, prompt,
-				fmt.Sprintf(" They fear %s, whose army is far larger than their own.", threat.ShortName))...)
+				fmt.Sprintf(" They look with dread upon %s, whose host far outnumbers their own.", threat.ShortName))...)
 		}
 	}
 
@@ -449,7 +449,7 @@ func giftNote(world *WorldState, from, to *Nation) string {
 	SendGift(world, from, to)
 	trace("gift", from.ID, to.ID)
 	if to.ID == world.PlayerID {
-		return fmt.Sprintf("ENVOYS: Envoys from %s brought gifts worth %.0f %s to %s. They think better of us for accepting them.",
+		return fmt.Sprintf("ENVOYS: Envoys from %s brought gifts worth %.0f %s to %s, warming goodwill between our courts.",
 			from.ShortName, giftCost*0.8, to.CurrencyName, to.ShortName)
 	}
 	return fmt.Sprintf("%s sent envoys with gifts to %s.", from.ShortName, to.ShortName)
@@ -459,7 +459,7 @@ func proposeTradeToPlayer(world *WorldState, nation, player *Nation, prompt Envo
 	accepted := askEnvoy(prompt, EnvoyProposal{
 		Kind: "trade", FromID: nation.ID,
 		Title:  "A proposal of trade",
-		Text:   fmt.Sprintf("Envoys from %s propose a trade pact. Merchants would travel freely between our realms, bringing both of us coin and grain every year. The pact ends if we go to war with them.", nation.Name),
+		Text:   fmt.Sprintf("Envoys from %s propose a pact of trade. Merchants would pass freely between our ports and markets, bringing coin and grain to both realms each year so long as peace holds between us.", nation.Name),
 		Accept: "Sign the trade pact",
 		Refuse: "Decline",
 	})
@@ -471,14 +471,14 @@ func proposeTradeToPlayer(world *WorldState, nation, player *Nation, prompt Envo
 	}
 	world.AdjustRelation(nation.ID, player.ID, -4)
 	nation.envoyRemember("trade", world.Year+4)
-	return []string{fmt.Sprintf("ENVOYS: %s proposed a trade pact, but %s declined it.", nation.ShortName, player.ShortName)}
+	return []string{fmt.Sprintf("ENVOYS: %s proposed a trade pact, which %s declined.", nation.ShortName, player.ShortName)}
 }
 
 func proposeAllianceToPlayer(world *WorldState, nation, player *Nation, prompt EnvoyPromptFn, why string) []string {
 	accepted := askEnvoy(prompt, EnvoyProposal{
 		Kind: "alliance", FromID: nation.ID,
 		Title:  "A proposal of alliance",
-		Text:   fmt.Sprintf("Envoys from %s propose a defensive alliance.%s Each of us would be sworn to come to the other's defence if attacked, and neither could attack the other.", nation.Name, why),
+		Text:   fmt.Sprintf("Envoys from %s propose a defensive alliance.%s Each realm would swear to take up arms should the other be attacked, keeping sworn peace with one another.", nation.Name, why),
 		Accept: "Swear the alliance",
 		Refuse: "Decline",
 	})
@@ -490,5 +490,5 @@ func proposeAllianceToPlayer(world *WorldState, nation, player *Nation, prompt E
 	}
 	world.AdjustRelation(nation.ID, player.ID, -6)
 	nation.envoyRemember("alliance", world.Year+5)
-	return []string{fmt.Sprintf("ENVOYS: %s proposed an alliance, but %s declined it.", nation.ShortName, player.ShortName)}
+	return []string{fmt.Sprintf("ENVOYS: %s proposed an alliance, which %s declined.", nation.ShortName, player.ShortName)}
 }

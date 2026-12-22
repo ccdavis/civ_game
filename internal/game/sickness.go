@@ -94,7 +94,7 @@ func (w *WorldState) campaignSickness() (player, news []string) {
 		}
 		if epidemic {
 			c.SickThisYear = dead
-			line := fmt.Sprintf("SICKNESS IN THE CAMP! Fever and flux swept %s's army %s. %s of its %s soldiers died.",
+			line := fmt.Sprintf("SICKNESS IN THE CAMP! Camp fever and flux swept %s's host %s, carrying off %s of its %s soldiers.",
 				atk.ShortName, where, FormatComma(dead), FormatComma(before))
 			if atk.ID == w.PlayerID {
 				player = append(player, line)
@@ -103,7 +103,7 @@ func (w *WorldState) campaignSickness() (player, news []string) {
 				news = append(news, line)
 			}
 		} else if atk.ID == w.PlayerID {
-			player = append(player, fmt.Sprintf("Camp sickness killed %s of our soldiers %s.", FormatComma(dead), where))
+			player = append(player, fmt.Sprintf("Camp sickness carried off %s of our soldiers %s.", FormatComma(dead), where))
 		}
 	}
 	// The defenders can be sick too, above all when they are shut up behind their walls.
@@ -140,12 +140,12 @@ func (ev BattleEvent) SickWords() string {
 	}
 	out := ""
 	if ours > 0 {
-		out += fmt.Sprintf(" %s of our soldiers are sick and will miss the first round.", FormatComma(ours))
+		out += fmt.Sprintf(" %s of our soldiers are sick and unfit for the opening round.", FormatComma(ours))
 	}
 	if theirs > 0 {
-		out += fmt.Sprintf(" %s of the enemy are sick and will miss it too.", FormatComma(theirs))
+		out += fmt.Sprintf(" %s of the enemy lie sick as well and will miss it.", FormatComma(theirs))
 		if ours == 0 {
-			out = fmt.Sprintf(" %s of the enemy are sick and will miss the first round.", FormatComma(theirs))
+			out = fmt.Sprintf(" %s of the enemy lie sick and unfit for the opening round.", FormatComma(theirs))
 		}
 	}
 	return out

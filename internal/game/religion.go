@@ -58,7 +58,7 @@ var Religions = map[string]ReligionSpec{
 		DonationRate:    0.85,
 		ConversionPower: 0.40,
 		Zeal:            0.15,
-		Description:     "Polytheistic maritime pantheon honoring sea, craft, and patron city gods. Tolerant of foreign shrines, modest in political influence, and largely harmonious with philosophers.",
+		Description:     "A maritime polytheism honoring the gods of sea, craft, and the city agora. Tolerant of foreign shrines and modest in its claims upon the state, it coexists amicably with natural philosophers.",
 	},
 	"saronian_augury": {
 		ID:              "saronian_augury",
@@ -76,7 +76,7 @@ var Religions = map[string]ReligionSpec{
 		DonationRate:    1.00,
 		ConversionPower: 0.55,
 		Zeal:            0.40,
-		Description:     "Civic branch of the Saronian Pantheon centered on auspices, state vows, and sacred oaths. Tolerates foreign deities (often absorbing them), yet priests invoke omens to sanction expansion.",
+		Description:     "A civic rite of the Saronian pantheon rooted in bird-augury, public vows, and sacred oaths. Though ready to welcome foreign gods into its calendar, its augurs readily read the auspices in favor of conquest.",
 	},
 	"saronian_martial": {
 		ID:              "saronian_martial",
@@ -94,7 +94,7 @@ var Religions = map[string]ReligionSpec{
 		DonationRate:    0.75,
 		ConversionPower: 0.45,
 		Zeal:            0.55,
-		Description:     "Austere warrior branch of the Saronian faith venerating ancestral hero-kings and battle omens. Deeply believes sacrifice and omen-reading sway victory; distrusts foreign speculation.",
+		Description:     "An austere warrior cult of the Saronian tradition venerating hero-ancestors and battlefield omens. Its priests hold that blood-sacrifice and favorable entrails decide the fate of armies, and view foreign learning with suspicion.",
 	},
 	"solymic_solar": {
 		ID:              "solymic_solar",
@@ -112,7 +112,7 @@ var Religions = map[string]ReligionSpec{
 		DonationRate:    1.25,
 		ConversionPower: 0.85,
 		Zeal:            0.50,
-		Description:     "Ancient monotheistic worship of the One Undying Sun. Priests and scholars are one and the same—astronomers, physicians, and scribes—boosting inquiry while remaining fiercely intolerant of rival cults.",
+		Description:     "Ancient worship of the One Undying Sun. In Solyma the priesthood and the learned orders are one—astronomers, physicians, and temple scribes alike—fostering inquiry at home while brooking no rival cult.",
 	},
 	"flame_ardasha": {
 		ID:              "flame_ardasha",
@@ -130,7 +130,7 @@ var Religions = map[string]ReligionSpec{
 		DonationRate:    1.30,
 		ConversionPower: 1.05,
 		Zeal:            0.90,
-		Description:     "Militant monotheistic fire-priesthood preaching cosmic order against darkness. Intolerant of other faiths, eager to urge wars of conversion and temple-endowment, and hostile to secular physicians who undercut temple healing rites.",
+		Description:     "A militant fire-priesthood proclaiming eternal war between sacred order and darkness. Exclusive and zealous, its magi urge wars of conquest to endow new fire-altars and oppose lay physicians whose clinics rival temple healing.",
 	},
 	"melqart_covenant": {
 		ID:              "melqart_covenant",
@@ -148,7 +148,7 @@ var Religions = map[string]ReligionSpec{
 		DonationRate:    1.45,
 		ConversionPower: 0.75,
 		Zeal:            0.75,
-		Description:     "Exclusive, wealthy maritime temple hierarchy funded by merchant tithes and votive healing offerings. Believes stern vows sway tempests and plagues, urges lucrative expansion, and resists secular medicine that threatens temple coffers.",
+		Description:     "A wealthy maritime temple hierarchy enriched by merchant tithes and votive offerings. Teaching that stern vows govern tempest and pestilence alike, its sanctuaries urge profitable conquests and resist lay medicine that diminishes temple revenues.",
 	},
 	"sylvan_hearth": {
 		ID:              "sylvan_hearth",
@@ -166,7 +166,7 @@ var Religions = map[string]ReligionSpec{
 		DonationRate:    0.55,
 		ConversionPower: 0.30,
 		Zeal:            0.10,
-		Description:     "Decentralized northern reverence for ancestral hearths, cedar groves, and river spirits. Very tolerant of neighbors' faiths, light in political weight, and unopposed to practical learning.",
+		Description:     "Northern reverence for ancestral hearths, cedar groves, and the spirits of the twin rivers. Hospitable to neighboring rites and light in its demands upon clan elders, it places no bar before practical learning.",
 	},
 }
 
@@ -614,7 +614,7 @@ func RunAnnualReligion(nation *Nation, world *WorldState, rng *RNG, weatherName 
 		nation.Greer.Capital = Clamp(nation.Greer.Capital+0.5, 12.0, 160.0)
 		if nation.ID == world.PlayerID {
 			notes = append(notes, fmt.Sprintf(
-				"Self-funded temples: %s used %.0f in popular offerings to expand local sanctuaries (Temple Network %.0f).",
+				"Temple works: %s devoted %.0f in popular offerings to enlarge local sanctuaries (Temple Network %.0f).",
 				thePriesthood(r.PriesthoodName), spent, r.TempleNetwork,
 			))
 		}
@@ -635,7 +635,7 @@ func RunAnnualReligion(nation *Nation, world *WorldState, rng *RNG, weatherName 
 				nation.GrainStores += reliefGrain
 				if nation.ID == world.PlayerID {
 					notes = append(notes, fmt.Sprintf(
-						"Temple charity: wealthy %s distributed alms and %.0fk emergency grain from its coffers (+1.5 Stability).",
+						"Temple alms: %s distributed coin and %.0fk emergency grain from its treasuries (+1.5 Stability).",
 						thePriesthood(r.PriesthoodName), reliefGrain,
 					))
 				}
@@ -742,7 +742,7 @@ func RunAnnualReligion(nation *Nation, world *WorldState, rng *RNG, weatherName 
 		if worst != "" && rng.Float64() < math.Min(0.40, 0.12+(r.FaithShares[worst]-strifeOutbreakShare)*2.0) {
 			nation.Stability = Clamp(nation.Stability-2.0, 0.0, 100.0)
 			notes = append(notes, fmt.Sprintf(
-				"RELIGIOUS STRIFE! Followers of %s and of %s fought in the streets of %s. %.0f in every hundred of the people now hold to that foreign faith.",
+				"RELIGIOUS STRIFE! Adherents of %s and of %s clashed in the streets of %s; %.0f in every hundred of the people now hold to that foreign rite.",
 				FaithWords(worst), FaithWords(rel.ID), nation.Capital, r.FaithShares[worst]*100,
 			))
 		}
@@ -780,7 +780,7 @@ func RunAnnualReligion(nation *Nation, world *WorldState, rng *RNG, weatherName 
 		if tgt := world.Nations[req.TargetNationID]; tgt == nil || !tgt.Alive {
 			r.PendingRequest = nil // the realm is gone, and the demand with it
 			if nation.ID == world.PlayerID {
-				notes = append(notes, "The realm our priests wished us to conquer has fallen, and their demand is closed.")
+				notes = append(notes, "With the fall of the realm our priests urged us to conquer, their sacred demand lapses.")
 			}
 			return notes
 		}
@@ -946,13 +946,13 @@ func SetReligiousPolicyAction(nation *Nation, policy string) (bool, string) {
 	nation.Religion.Policy = policy
 	switch policy {
 	case "patronize":
-		return true, fmt.Sprintf("Adopted State Patronage of %s (%.0f coin/yr royal stipend boosts Priesthood Satisfaction & Influence).",
+		return true, fmt.Sprintf("Enacted State Patronage of %s (%.0f coin/yr royal stipend strengthens Priesthood Satisfaction and Influence).",
 			thePriesthood(nation.Religion.PriesthoodName), nation.Religion.PatronizeAnnualCost())
 	case "restrain":
-		return true, fmt.Sprintf("Moved to Restrain %s (curbs priestly power & scholar interference, but angers the priesthood).",
+		return true, fmt.Sprintf("Moved to Restrain %s, curbing priestly sway and interference with scholars at the cost of temple displeasure.",
 			thePriesthood(nation.Religion.PriesthoodName))
 	default:
-		return true, fmt.Sprintf("Adopted Balanced Stewardship toward %s (respectful distance without heavy stipends).",
+		return true, fmt.Sprintf("Adopted Balanced Stewardship toward %s, keeping respectful custom without heavy royal stipends.",
 			thePriesthood(nation.Religion.PriesthoodName))
 	}
 }
@@ -1025,7 +1025,7 @@ func HoldSacredRitesAction(nation *Nation, world *WorldState) (bool, string) {
 		world.TurnActionsUsed = append(world.TurnActionsUsed, "sacred_rites")
 	}
 	rel := Religions[nation.Religion.StateReligionID]
-	return true, fmt.Sprintf("Performed solemn Sacred Rites of %s (-%.0f %s, -%.0fk grain): armies gain battle fervor and devout citizens are steadied against ill seasons & plagues.",
+	return true, fmt.Sprintf("Celebrated solemn Sacred Rites of %s (-%.0f %s, -%.0fk grain), heartening the ranks in battle and steadying the faithful against hard seasons and pestilence.",
 		rel.ShortName, costCoin, nation.CurrencyName, costGrain)
 }
 

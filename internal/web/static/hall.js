@@ -96,14 +96,14 @@
     const req = p.pending_request;
     return page({
       dialog: "Overview of the realm",
-      head: `<h1>${esc(p.name)}</h1><p class="who">How the realm stands. Nothing here can be changed; orders are given in the council.</p>`,
+      head: `<h1>${esc(p.name)}</h1><p class="who">A reckoning of the realm as it stands this spring. Matters of policy are decided in the council.</p>`,
       body: `
         <div class="pillars">
           ${pillar("Treasury and grain", purse, [
-            `${int(p.treasury)} ${p.currency_name} in the treasury${Math.abs(p.last_coin_net) >= 1 ? `, ${signed(p.last_coin_net)} last year` : ""}.`,
-            `The granaries are ${words.granary(p.grain_stores, p.granary_capacity)}: ${kilo(p.grain_stores)} of ${kilo(p.granary_capacity)}, ${p.grain_est_net >= 0 ? "gaining" : "losing"} about ${kilo(Math.abs(p.grain_est_net))} a year.`,
-            `The coin is ${words.purity(p.coin_purity)}.`,
-            trade.length ? `We trade with ${list(trade)}.` : "We have no trade pacts.",
+            `${int(p.treasury)} ${p.currency_name} in the treasury${Math.abs(p.last_coin_net) >= 1 ? ` (${signed(p.last_coin_net)} last year)` : ""}.`,
+            `The granaries stand ${words.granary(p.grain_stores, p.granary_capacity)} (${kilo(p.grain_stores)} of ${kilo(p.granary_capacity)}), ${p.grain_est_net >= 0 ? "gaining" : "drawing down"} roughly ${kilo(Math.abs(p.grain_est_net))} a year.`,
+            `The coinage is ${words.purity(p.coin_purity)}.`,
+            trade.length ? `Trade pacts with ${list(trade)}.` : "No foreign trade pacts are in force.",
           ])}
           ${pillar("People and works", people, [
             `${kilo(p.total_pop)} people: ${kilo(p.smallholders)} farmers, ${kilo(p.urban_free)} townsfolk and ${kilo(p.slaves)} slaves.`,
@@ -112,7 +112,7 @@
             `Soil ${land(p.soil_fertility)}, forests ${land(p.forests)}, mines ${land(p.mine_reserves)}.`,
           ])}
           ${pillar("Army and fleet", army, [
-            `${int(p.standing_troops)} soldiers, ${words.drill(p.army_training)}. ${p.standing_troops > p.sustainable_troops ? `That is more than the realm can sustain (about ${int(p.sustainable_troops)}).` : `The realm can sustain about ${int(p.sustainable_troops)}.`}`,
+            `${int(p.standing_troops)} soldiers under arms, ${words.drill(p.army_training)}. ${p.standing_troops > p.sustainable_troops ? `This exceeds the ~${int(p.sustainable_troops)} the realm can readily sustain.` : `The realm can readily sustain roughly ${int(p.sustainable_troops)}.`}`,
             `${p.fleet} warships. The fortifications are ${words.forts(p.fortifications)}.`,
             `Gen. ${p.general.name} commands in the field.`,
             `We hold ${p.provinces} ${p.provinces === 1 ? "province" : "provinces"}: ${list(p.province_names || [])}.`,
@@ -139,7 +139,7 @@
       head: `<h1>The chronicle of ${esc(ui.player.short_name)}</h1>`,
       body: lines.length
         ? `<ul class="chronicle-list">${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>`
-        : `<p class="soft">Nothing has been written yet. The first entry comes when the first year ends.</p>`,
+        : `<p class="soft">Nothing is yet inscribed; the chronicle receives its first entry when Year 1 closes.</p>`,
       foot: `<button type="button" class="btn" data-act="overlay" data-a="overview">Back to the overview</button><span class="spacer"></span>
         ${closeBtn}`,
     });

@@ -387,7 +387,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		case p.CapitalStance == "retrench":
 			g.Waste -= change * 0.5
 			nation.Prestige = Clamp(nation.Prestige-0.9, 0.0, 100.0)
-			notes = append(notes, "As ordered, some of the public works were let go, and there is less to keep up.")
+			notes = append(notes, "As ordered, some of the public works were let go, easing the burden of upkeep.")
 		default:
 			g.Waste = math.Max(0.0, g.Waste-change) // ruins mended
 		}
@@ -408,7 +408,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 			nation.Stability = Clamp(nation.Stability-3.5, 0.0, 100.0)
 			nation.Fortifications = Clamp(nation.Fortifications-2.0, 10.0, 100.0)
 			notes = append(notes, fmt.Sprintf(
-				"MAINTENANCE CRISIS: Output (%.1f) fell below maintenance (%.1f). %.1f capital decayed into ruin/waste (roads, canals, estates neglected).",
+				"MAINTENANCE CRISIS: Output (%.1f) fell short of maintenance (%.1f); %.1f of roads, canals, and public works decayed into ruin.",
 				prod, maint, decay,
 			))
 		} else {
@@ -435,7 +435,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 				infraOwner = nation.ShortName + "'s infrastructure"
 			}
 			notes = append(notes, fmt.Sprintf(
-				"SEVERE DECLINE (Stage %d): Depleted resources cannot sustain %s (Output %.1f < Maint %.1f). %.1f infrastructure fell into ruin!",
+				"SEVERE DECLINE (Stage %d): Depleted lands can no longer sustain %s (Output %.1f < Maint %.1f); %.1f of infrastructure fell into ruin!",
 				g.CollapseStage, infraOwner, prod, maint, stepLoss,
 			))
 		}
@@ -498,7 +498,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		debaseBonus = math.Max(0.0, domesticGrossCoin) * 0.36
 		nation.CoinPurity = Clamp(nation.CoinPurity-0.09, 0.40, 1.00)
 		nation.Stability = Clamp(nation.Stability-3.5, 0.0, 100.0)
-		notes = append(notes, fmt.Sprintf("Heavy debasement flooded markets with base coin (+%.0f, purity %.0f%%), angering merchants.", debaseBonus, nation.CoinPurity*100))
+		notes = append(notes, fmt.Sprintf("Heavy coin debasement flooded the markets with base metal (+%.0f, purity %.0f%%), provoking anger among merchants.", debaseBonus, nation.CoinPurity*100))
 	default:
 		if nation.CoinPurity < 0.98 {
 			recoinCost := 18.0
@@ -528,7 +528,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		heldMil, heldCiv := nation.HeldPrisonerCounts()
 		if heldMil > 0 || heldCiv > 0.01 {
 			notes = append(notes, fmt.Sprintf(
-				"Prisoner camp upkeep: holding %s soldiers & %.1fk civilians cost %.0f %s and %.1fk grain.",
+				"Prisoner camp upkeep: guarding and feeding %s soldiers and %.1fk civilians cost %.0f %s and %.1fk grain.",
 				FormatComma(heldMil), heldCiv, prisonerCoin, nation.CurrencyName, prisonerGrain,
 			))
 		}
@@ -551,7 +551,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 				coinNet -= cost
 				grainNet += canBuy
 				notes = append(notes, fmt.Sprintf(
-					"Merchants imported %.0fk grain by sea/road for %.0f %s to stave off hunger.",
+					"Merchants imported %.0fk grain by sea and caravan for %.0f %s to stave off hunger.",
 					canBuy, cost, nation.CurrencyName,
 				))
 			}
@@ -593,7 +593,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		nation.Stability = Clamp(nation.Stability-(6.0+mortality*65.0), 0.0, 100.0)
 		nation.SlaveUnrest = Clamp(nation.SlaveUnrest+7.5, 0.0, 100.0)
 		notes = append(notes, fmt.Sprintf(
-			"FAMINE! Granaries emptied; roughly %.1f%% of the populace perished or fled, sparking unrest. (Tip: check Food & Grain Breakdown in Domestic Policy / Ledger — buy grain, sign Trade Pacts, invest in farmlands, or cut army rations.)",
+			"FAMINE! With the granaries empty, roughly %.1f%% of the people perished or fled, kindling bitter unrest. (Consult the Food & Grain ledger: import grain, seek Trade Pacts, improve farmlands, or reduce military rations.)",
 			mortality*100,
 		))
 	}
@@ -609,12 +609,12 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 			nation.StandingTroops = max(0, nation.StandingTroops-deserted)
 			nation.RemoveTroopsProportionally(deserted)
 			notes = append(notes, fmt.Sprintf(
-				"TREASURY EMPTY! Unpaid mercenaries deserted (%s lost) and plundered border towns!",
+				"TREASURY EMPTY! Unpaid mercenaries deserted the standards (%s lost) and pillaged the border towns!",
 				FormatComma(deserted),
 			))
 		} else {
 			notes = append(notes, fmt.Sprintf(
-				"TREASURY DEFICIT (%.0f %s unpaid): Officials went unpaid and readiness slipped.",
+				"TREASURY DEFICIT (%.0f %s unpaid): Magistrates and garrisons went unpaid, sapping civic order and readiness.",
 				short, nation.CurrencyName,
 			))
 		}
@@ -726,7 +726,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		freedForeignK, stabHit := world.ManumitEligibleForeignSlaves(nation.ID, 0.30)
 		if freedForeignK > 0.05 {
 			notes = append(notes, fmt.Sprintf(
-				"Manumission freed %.1fk long-held foreign slaves into your citizenry (initial assimilation friction -%.1f Stability).",
+				"Manumission admitted %.1fk long-held foreign bondmen into the citizenry (assimilation friction -%.1f Stability).",
 				freedForeignK, stabHit,
 			))
 		}
@@ -745,7 +745,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 
 	if restiveHeadcountK >= 1.5 {
 		notes = append(notes, fmt.Sprintf(
-			"Foreign slave restiveness: %.1fk recently enslaved war captives are inflaming servile unrest (Slave Unrest now %.0f/100).",
+			"Foreign slave restiveness: %.1fk newly enslaved captives of war are stirring servile unrest (Slave Unrest now %.0f/100).",
 			restiveHeadcountK, nation.SlaveUnrest,
 		))
 	}
@@ -798,7 +798,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 				if rng.Float64() < 0.38 {
 					nation.Stability = Clamp(nation.Stability-2.8, 0.0, 100.0)
 					nation.SlaveUnrest = Clamp(nation.SlaveUnrest+3.2, 0.0, 100.0)
-					notes = append(notes, "Slave-economy friction: Estate magnates and displaced laborers protested your patronage of labor-saving workshops.")
+					notes = append(notes, "Slave-economy friction: Great landowners and displaced laborers protested your patronage of labor-saving workshops.")
 				}
 			}
 			if newProg >= 100.0 {
@@ -813,11 +813,11 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 				}
 				discovery := techNames[t.Focus][min(curLvl, 4)]
 				focusTitle := strings.ToUpper(t.Focus[:1]) + t.Focus[1:]
-				notes = append(notes, fmt.Sprintf("BREAKTHROUGH! Scholars & craftsmen perfected %s (%s Lv.%d).", discovery, focusTitle, curLvl+1))
+				notes = append(notes, fmt.Sprintf("BREAKTHROUGH! Scholars and master craftsmen perfected %s (%s Lv.%d).", discovery, focusTitle, curLvl+1))
 				if (t.Focus == "agronomy" || t.Focus == "mechanics") && nation.SlaveRatio() > 0.32 {
 					nation.SlaveUnrest = Clamp(nation.SlaveUnrest+5.0, 0.0, 100.0)
 					nation.Stability = Clamp(nation.Stability-2.5, 0.0, 100.0)
-					notes = append(notes, "  -> Yet in a heavily enslaved economy, the new methods took hold slowly and stirred unrest among bound laborers and anxious landlords.")
+					notes = append(notes, "  -> Where slave labor is cheap and abundant, however, the new methods spread slowly and stirred disquiet on the great estates.")
 				}
 			} else {
 				*progPtr = RoundTo(newProg, 1)
@@ -839,7 +839,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 			if nation.ID != world.PlayerID {
 				forcesOwner = nation.ShortName + "'s forces"
 			}
-			notes = append(notes, fmt.Sprintf("MILITARY REFORM COMPLETE! %s now fight under the %s doctrine.", forcesOwner, newDoc.Name))
+			notes = append(notes, fmt.Sprintf("MILITARY REFORM COMPLETE! %s now take the field under the %s tradition.", forcesOwner, newDoc.Name))
 		}
 	}
 

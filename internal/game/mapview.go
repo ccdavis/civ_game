@@ -74,7 +74,7 @@ func RenderASCIIMap(world *WorldState) string {
 		))
 	}
 
-	lines = append(lines, "", "  WHO HOLDS EACH PROVINCE:")
+	lines = append(lines, "", "  PROVINCE HOLDINGS:")
 	for nid, n := range world.AllNations() {
 		if held := world.ProvincesControlledBy(nid); len(held) > 0 {
 			lines = append(lines, fmt.Sprintf("  %s: %s", n.ShortName, strings.Join(held, ", ")))

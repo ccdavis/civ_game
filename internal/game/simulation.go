@@ -51,10 +51,10 @@ func RecruitTroops(nation *Nation, amount int) (bool, string) {
 	doc := Doctrines[nation.DoctrineID]
 	maxPool := nation.MaxLevyPool(doc)
 	if amount <= 0 {
-		return false, "Amount must be positive."
+		return false, "The number of recruits must be greater than zero."
 	}
 	if amount > maxPool-nation.StandingTroops {
-		return false, fmt.Sprintf("Cannot exceed manpower/mercenary ceiling of %s soldiers.", FormatComma(maxPool))
+		return false, fmt.Sprintf("Cannot exceed our levy and mercenary ceiling of %s soldiers.", FormatComma(maxPool))
 	}
 	term := nation.ServiceTerm
 	if term != "short_term" && term != "career" {
@@ -84,7 +84,7 @@ func RecruitTroops(nation *Nation, amount int) (bool, string) {
 	if term == "career" {
 		termLbl = "25-year career"
 	}
-	return true, fmt.Sprintf("Raised %s %s troops from your civilian populace (-%.1fk civilians) for %.0f %s and %.1fk grain.",
+	return true, fmt.Sprintf("Levied %s %s soldiers from the free citizenry (-%.1fk civilians) at a cost of %.0f %s and %.1fk grain.",
 		FormatComma(amount), termLbl, float64(amount)/1000.0, costCoin, nation.CurrencyName, costGrain)
 }
 
@@ -97,13 +97,13 @@ func DisbandTroops(nation *Nation, world *WorldState, amount int) (bool, string)
 	}
 	deployed += world.TroopsOnRoadHome(nation.ID)
 	if amount <= 0 || nation.StandingTroops-amount < deployed {
-		return false, fmt.Sprintf("Must keep at least %s troops (accounting for deployed campaigns).", FormatComma(deployed))
+		return false, fmt.Sprintf("Must retain at least %s soldiers to cover forces now on campaign.", FormatComma(deployed))
 	}
 	nation.ReconcileTroopCohorts()
 	nation.RemoveTroopsForDisband(amount)
 	nation.StandingTroops -= amount
 	nation.ReturnSoldiersToCivilians(amount)
-	return true, fmt.Sprintf("Disbanded %s soldiers back to civilian life (+%.1fk farmers/craftsmen), easing annual upkeep.",
+	return true, fmt.Sprintf("Disbanded %s soldiers to their homes (+%.1fk farmers and townsfolk), easing yearly upkeep.",
 		FormatComma(amount), float64(amount)/1000.0)
 }
 
@@ -122,9 +122,9 @@ func SetServiceTerm(nation *Nation, world *WorldState, term string) (bool, strin
 		world.TurnActionsUsed = append(world.TurnActionsUsed, "service_term")
 	}
 	if term == "career" {
-		return true, "Switched military enlistment to 25-year Career Service (higher upfront cost, full-time upkeep, builds skilled veterans)."
+		return true, "Enacted 25-year Career Service: recruits cost more to equip and maintain year-round, yet harden into seasoned veterans."
 	}
-	return true, "Switched military enlistment to 4-year Short-Term Service (cheaper initial levies that escalate with volume and muster out after 4 years)."
+	return true, "Enacted 4-year Short-Term Service: citizen levies muster cheaply in modest numbers and return to their farms after four years."
 }
 
 // RaiseMilitia mobilizes an emergency 1-year home-defense militia from free civilians when defending
@@ -174,12 +174,12 @@ func StandDownMilitia(nation *Nation) (int, string) {
 	nation.MilitiaRaisedThisYear = false
 	if returned > 0 {
 		return returned, fmt.Sprintf(
-			"Home militia stood down at year's end: %s surviving militiamen returned to their farms and workshops.",
+			"Home militia stood down at year's end: %s surviving citizens returned to their farms and workshops.",
 			FormatComma(returned),
 		)
 	}
 	if wasRaised {
-		return 0, "The home militia called out this year suffered total loss and was dissolved."
+		return 0, "The emergency militia called out this year perished to the last man in defense of the homeland."
 	}
 	return 0, ""
 }
@@ -248,14 +248,14 @@ func FreeEligiblePrisonersAction(world *WorldState, nationID string) (bool, stri
 	if eligMil == 0 && eligCiv <= 0.01 {
 		heldMil, heldCiv := nation.HeldPrisonerCounts()
 		if heldMil > 0 || heldCiv > 0.01 {
-			return false, fmt.Sprintf("None of your held prisoners have been held for the required %d years yet—captives cannot be immediately converted into citizens.", MinPrisonerFreeYears)
+			return false, fmt.Sprintf("None of your held prisoners have completed the required %d years of detention; captives cannot be immediately admitted to the citizenry.", MinPrisonerFreeYears)
 		}
 		return false, "You hold no prisoners to free."
 	}
 	mil, civK, stabHit := world.FreeEligiblePrisoners(nationID)
 	freedK := RoundTo(float64(mil)/1000.0+civK, 2)
 	return true, fmt.Sprintf(
-		"Freed and resettled %.2fk long-held prisoners into your civilian populace (+%.2fk farmers/urban; initial assimilation unhappiness -%.1f Stability, now %.0f).",
+		"Freed and resettled %.2fk long-held prisoners among the citizenry (+%.2fk farmers and townsfolk; assimilation friction -%.1f Stability, now %.0f).",
 		freedK, freedK, stabHit, nation.Stability,
 	)
 }
@@ -271,13 +271,13 @@ func ManumitForeignSlavesAction(world *WorldState, nationID string) (bool, strin
 	totalF, _, eligF := nation.ForeignSlaveCounts()
 	if eligF <= 0.01 {
 		if totalF > 0.01 {
-			return false, fmt.Sprintf("None of your %.1fk foreign slaves have served the required %d years in bondage yet—captives cannot be immediately converted into citizens.", totalF, MinSlaveManumitYears)
+			return false, fmt.Sprintf("None of your %.1fk foreign slaves have served the required %d years in bondage; captives cannot be immediately admitted to the citizenry.", totalF, MinSlaveManumitYears)
 		}
 		return false, "You have no foreign slaves eligible for manumission."
 	}
 	freedK, stabHit := world.ManumitEligibleForeignSlaves(nationID, 1.0)
 	return true, fmt.Sprintf(
-		"Manumitted %.2fk long-held foreign slaves into free citizens (Slaves now %.1fk; initial assimilation unhappiness -%.1f Stability, now %.0f).",
+		"Manumitted %.2fk long-held foreign slaves into free citizens (Slaves now %.1fk; assimilation friction -%.1f Stability, now %.0f).",
 		freedK, nation.Slaves, stabHit, nation.Stability,
 	)
 }
@@ -349,7 +349,7 @@ func InvestInAgriculture(nation *Nation, world *WorldState) (bool, string) {
 		if settled >= 0.5 {
 			nation.UrbanFree -= settled
 			nation.Smallholders += settled
-			resettledMsg = fmt.Sprintf(", and settled %.1fk urban families onto new smallholding plots", settled)
+			resettledMsg = fmt.Sprintf(", resettling %.1fk urban families upon new smallholdings", settled)
 		}
 	}
 
@@ -357,14 +357,14 @@ func InvestInAgriculture(nation *Nation, world *WorldState) (bool, string) {
 		world.TurnActionsUsed = append(world.TurnActionsUsed, "ag_invest")
 	}
 	return true, fmt.Sprintf(
-		"Built terraces & irrigation ditches (-%.0f %s, -%.1f forests): soil fertility rose to %.0f/120%s.",
+		"Cut irrigation channels and terraced hillside plots (-%.0f %s, -%.1f forests): soil fertility rose to %.0f/120%s.",
 		costCoin, nation.CurrencyName, timberCost, nation.Greer.SoilFertility, resettledMsg,
 	)
 }
 
 func HoldCivicFestival(nation *Nation, world *WorldState) (bool, string) {
 	if world != nil && slices.Contains(world.TurnActionsUsed, "festival") {
-		return false, "You have already held public festivals & debt relief this year."
+		return false, "You have already held public festivals and debt relief this year."
 	}
 	costCoin := 55.0
 	costGrain := 12.0
@@ -383,7 +383,7 @@ func HoldCivicFestival(nation *Nation, world *WorldState) (bool, string) {
 		world.TurnActionsUsed = append(world.TurnActionsUsed, "festival")
 	}
 	return true, fmt.Sprintf(
-		"Sponsored civic games & grain distributions (-%.0f %s, -%.0fk grain): Stability rose to %.0f, Slave Unrest eased to %.0f.",
+		"Held public games and grain distributions (-%.0f %s, -%.0fk grain): Stability rose to %.0f and Slave Unrest eased to %.0f.",
 		costCoin, nation.CurrencyName, costGrain, nation.Stability, nation.SlaveUnrest,
 	)
 }
@@ -406,7 +406,7 @@ func BuildWarships(nation *Nation, count int) (bool, string) {
 	nation.Treasury -= costCoin
 	nation.Greer.Forests = math.Max(12.0, nation.Greer.Forests-timberCost)
 	nation.Fleet += count
-	return true, fmt.Sprintf("Launched %d %s (-%.0f %s, -%.1f forests).", count, Pluralize(count, "trireme/warship", "triremes/warships"), costCoin, nation.CurrencyName, timberCost)
+	return true, fmt.Sprintf("Laid down and launched %d %s (-%.0f %s, -%.1f forests).", count, Pluralize(count, "warship", "warships"), costCoin, nation.CurrencyName, timberCost)
 }
 
 func StrengthenFortifications(nation *Nation, world *WorldState) (bool, string) {
@@ -426,7 +426,7 @@ func StrengthenFortifications(nation *Nation, world *WorldState) (bool, string) 
 	if world != nil {
 		world.TurnActionsUsed = append(world.TurnActionsUsed, "fortify")
 	}
-	return true, fmt.Sprintf("Fortifications reinforced to %.0f/100 (adds slight ongoing maintenance).", nation.Fortifications)
+	return true, fmt.Sprintf("Reinforced city walls and frontier forts to %.0f/100 (adding modest ongoing upkeep).", nation.Fortifications)
 }
 
 func DrillArmy(nation *Nation, world *WorldState) (bool, string) {
@@ -448,9 +448,9 @@ func DrillArmy(nation *Nation, world *WorldState) (bool, string) {
 		world.TurnActionsUsed = append(world.TurnActionsUsed, "drill")
 	}
 	if deployed > 0 {
-		return true, fmt.Sprintf("Drilled home garrisons (%s deployed on campaign, +%.1f gain)! Army training rose to %.0f/100.", FormatComma(deployed), gain, nation.ArmyTraining)
+		return true, fmt.Sprintf("Put the home garrisons through field maneuvers (%s deployed on campaign, +%.1f gain); army training rose to %.0f/100.", FormatComma(deployed), gain, nation.ArmyTraining)
 	}
-	return true, fmt.Sprintf("Conducted seasonal maneuvers! Army training rose to %.0f/100.", nation.ArmyTraining)
+	return true, fmt.Sprintf("Held seasonal field maneuvers; army training rose to %.0f/100.", nation.ArmyTraining)
 }
 
 // reformUpfront is the share of a military reform's price paid when it begins.
@@ -477,7 +477,7 @@ func StartMilitaryReform(nation *Nation, targetDoctrineID string) (bool, string)
 	nation.ReformYearsLeft = doc.ReformYears
 	nation.Stability = Clamp(nation.Stability-4.0, 0.0, 100.0)
 	return true, fmt.Sprintf(
-		"Initiated sweeping military reform toward %s (%d years, %.0f total coin). Old officers grumble (-4 stability).",
+		"Began a sweeping reorganization of the army toward %s (%d years, %.0f total coin); veteran officers grumble at the new drill (-4 Stability).",
 		doc.Name, doc.ReformYears, doc.ReformCostCoin,
 	)
 }
@@ -658,37 +658,37 @@ var PrisonerExchangeModes = map[string]PrisonerExchangeModeMeta{
 	"equal_military": {
 		ID:   "equal_military",
 		Name: "Equal-Number Military Exchange",
-		Desc: "Swap an equal number of captured soldiers 1-for-1 (fair even during war).",
+		Desc: "Exchange captured soldiers man for man, a custom honored even while war continues.",
 	},
 	"equal_civilian": {
 		ID:   "equal_civilian",
 		Name: "Equal-Number Civilian Exchange",
-		Desc: "Swap an equal number of raided civilian captives 1-for-1.",
+		Desc: "Exchange an equal number of captive townsfolk and villagers from each side.",
 	},
 	"all_military": {
 		ID:   "all_military",
 		Name: "All-for-All Military Exchange",
-		Desc: "Both sides return every captured soldier they hold.",
+		Desc: "Both realms release every captured soldier they hold.",
 	},
 	"all_civilian": {
 		ID:   "all_civilian",
 		Name: "All-for-All Civilian Exchange",
-		Desc: "Both sides return every raided civilian captive they hold.",
+		Desc: "Both realms release every captive civilian taken in border raids.",
 	},
 	"all_both": {
 		ID:   "all_both",
 		Name: "All-for-All Exchange (Soldiers, Civilians & Priests)",
-		Desc: "Both sides release all captured soldiers, raided civilians, AND captured priests together.",
+		Desc: "Both realms restore all captured soldiers, raided civilians, and temple priests together.",
 	},
 	"ransom_to_them": {
 		ID:   "ransom_to_them",
 		Name: "Ransom Captives for Coin",
-		Desc: "Sell back enemy soldiers, civilians, and high-value captured priests you hold for coin.",
+		Desc: "Release their captive soldiers, civilians, and priests upon payment of ransom.",
 	},
 	"ransom_priests_from_them": {
 		ID:   "ransom_priests_from_them",
 		Name: "Pay Ransom to Recover Your Captured Priests",
-		Desc: "Pay premium coin to bring your temple priests home and calm your unhappy priesthood.",
+		Desc: "Redeem your captive temple priests with silver and appease the priesthood at home.",
 	},
 }
 
@@ -1154,11 +1154,11 @@ func DiplomacyAction(world *WorldState, targetID, action string, rng *RNG) (bool
 		gain, newRel := SendGift(world, player, target) // the same rule every realm's gifts follow
 		if world.AtWar(player.ID, targetID) {
 			return true, fmt.Sprintf(
-				"Wartime appeasement gifts delivered to %s (relations +%d, now %+d). While war rages, gifts only slowly thaw hostility—peace also depends on army balance, enemy exhaustion, or a War Indemnity.",
+				"Wartime appeasement gifts delivered to %s (relations +%d, now %+d). Gifts alone only slowly soften open war; peace rests upon strength of arms, enemy exhaustion, or a War Indemnity.",
 				target.Capital, gain, newRel,
 			)
 		}
-		return true, fmt.Sprintf("Envoys delivered lavish gifts to %s (relations +%d, now %+d).", target.Capital, gain, newRel)
+		return true, fmt.Sprintf("Envoys bore rich gifts to %s (relations +%d, now %+d).", target.Capital, gain, newRel)
 
 	case "trade":
 		if world.AtWar(player.ID, targetID) {
@@ -1175,9 +1175,9 @@ func DiplomacyAction(world *WorldState, targetID, action string, rng *RNG) (bool
 		if rel >= threshold || firstAsking(world, "trade:"+targetID) && rng.Float64() < float64(rel-threshold+25)/50.0 {
 			world.TradePacts = append(world.TradePacts, MakePair(player.ID, targetID))
 			world.AdjustRelation(player.ID, targetID, 10)
-			return true, fmt.Sprintf("%s agreed to a Trade Pact! Merchants now ply routes between your realms (bringing coin & grain).", target.Name)
+			return true, fmt.Sprintf("%s agreed to a Trade Pact! Merchant hulls and caravans now ply the routes between your realms, bringing coin and grain.", target.Name)
 		}
-		return false, fmt.Sprintf("%s declined our trade overture (relations: %+d; try sending gifts first).", target.ShortName, rel)
+		return false, fmt.Sprintf("%s declined our commercial overture (relations: %+d; consider sending gifts first).", target.ShortName, rel)
 
 	case "alliance":
 		if world.AtWar(player.ID, targetID) {
@@ -1189,9 +1189,9 @@ func DiplomacyAction(world *WorldState, targetID, action string, rng *RNG) (bool
 		if rel >= 35 {
 			world.Alliances = append(world.Alliances, MakePair(player.ID, targetID))
 			world.AdjustRelation(player.ID, targetID, 12)
-			return true, fmt.Sprintf("DEFENSIVE ALLIANCE FORGED with %s! They will deter rivals and join your defense if attacked.", target.Name)
+			return true, fmt.Sprintf("DEFENSIVE ALLIANCE FORGED with %s! Sworn mutual defense will give pause to common rivals and bring their spears to your aid if attacked.", target.Name)
 		}
-		return false, fmt.Sprintf("%s does not trust us enough for an alliance (need relations >= 35, current %+d).", target.ShortName, rel)
+		return false, fmt.Sprintf("%s does not yet trust us enough for a sworn alliance (need relations >= 35, current %+d).", target.ShortName, rel)
 
 	case "declare_war":
 		if world.AtWar(player.ID, targetID) {
@@ -1553,7 +1553,7 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 			} else {
 				player.RulerLocation = "returning"
 				summary.PlayerNotes = append(summary.PlayerNotes, fmt.Sprintf(
-					"Having ridden out to the distant front in %s, you will still be on the return road when next year's council convenes!",
+					"Having ridden to the distant front in %s, you remain upon the homeward road as next spring's council convenes.",
 					world.Nations[playerCamp.DefenderID].ShortName,
 				))
 			}
@@ -1565,7 +1565,7 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 	if wasReturningAtStart && player.RulerLocation == "returning" {
 		player.RulerLocation = "capital"
 		summary.PlayerNotes = append(summary.PlayerNotes, fmt.Sprintf(
-			"You completed the journey home and re-entered %s in time for next spring's council.",
+			"You completed the journey home and re-entered %s in time for the spring council.",
 			player.Capital,
 		))
 	}
@@ -1600,7 +1600,7 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 
 		if nation.TotalPopulation() < 12.0 || nation.Provinces <= 0 {
 			world.DissolveNation(nid)
-			msg := fmt.Sprintf("%s has fractured into scattered villages and vanished as a great power!", nation.Name)
+			msg := fmt.Sprintf("%s has fractured into unruled villages and passed from the roll of great powers!", nation.Name)
 			world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, msg))
 			if nid == world.PlayerID {
 				world.GameOver = true

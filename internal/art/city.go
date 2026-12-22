@@ -846,9 +846,9 @@ func (v City) Words() string {
 	}
 	switch {
 	case v.Festival:
-		out.WriteString(" The streets are hung with garlands, and people are dancing.")
+		out.WriteString(" Across the streets hang garlands, where townsfolk dance in festival.")
 	case v.Order < 30:
-		out.WriteString(" Smoke hangs over the roofs, and an angry crowd is in the street.")
+		out.WriteString(" Dark smoke curls above the roofs while an angry crowd surges through the street.")
 	}
 	return out.String()
 }

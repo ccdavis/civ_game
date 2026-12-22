@@ -40,7 +40,7 @@ func RecordAttackOutcome(world *WorldState, attackerID, defenderID string, attac
 		atk.FailedAttacks[defenderID]++
 		if atk.FailedAttacks[defenderID] == ChastenedAfter && atk.Alive && dfn.Alive && attackerID != world.PlayerID {
 			return fmt.Sprintf(
-				"%s has now failed three times running against %s. Its commanders will send no more armies until their soldiers are better drilled and more numerous.",
+				"%s has now failed three times running against %s; chastened by defeat, its commanders will mount no fresh expedition until their soldiers are better drilled and stronger in number.",
 				atk.ShortName, dfn.ShortName,
 			)
 		}

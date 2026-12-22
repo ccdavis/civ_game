@@ -122,7 +122,7 @@ func fifthColumn(world *WorldState, attacker, defender *Nation, defRegulars *int
 	switch act {
 	case 1: // a gate opened
 		wallFactor = 1.0 - rng.Uniform(0.6, 1.2)
-		note = fmt.Sprintf("FIFTH COLUMN! %s opened a gate to %s's army, and the walls counted for little.", who, attacker.ShortName)
+		note = fmt.Sprintf("FIFTH COLUMN! %s threw open a postern gate to %s's host, rendering the outer walls all but useless.", who, attacker.ShortName)
 	case 2: // the barracks fired
 		lost := 0
 		if defRegulars != nil && *defRegulars > 0 {
@@ -133,12 +133,12 @@ func fifthColumn(world *WorldState, attacker, defender *Nation, defRegulars *int
 		}
 		defender.ArmyTraining = Clamp(defender.ArmyTraining-2.0, 20.0, 100.0)
 		wallFactor = 0.7
-		note = fmt.Sprintf("FIFTH COLUMN! %s set fire to the barracks before the battle; %s soldiers were lost in the flames and the confusion.", who, FormatComma(lost))
+		note = fmt.Sprintf("FIFTH COLUMN! %s set fire to the barracks on the eve of battle, costing %s soldiers in the flames and tumult.", who, FormatComma(lost))
 	default: // the walls breached from within
 		dmg := rng.Uniform(8.0, 15.0)
 		defender.Fortifications = Clamp(defender.Fortifications-dmg, 10.0, 100.0)
 		wallFactor = 0.7
-		note = fmt.Sprintf("FIFTH COLUMN! %s undermined a stretch of wall from within, and it fell as %s's army came up.", who, attacker.ShortName)
+		note = fmt.Sprintf("FIFTH COLUMN! %s sapped a curtain wall from within so that it collapsed as %s's host advanced.", who, attacker.ShortName)
 	}
 
 	// Reprisals: the state turns on that faith, whatever the battle's outcome.
@@ -150,7 +150,7 @@ func fifthColumn(world *WorldState, attacker, defender *Nation, defRegulars *int
 	r.NormalizeShares()
 	defender.Stability = Clamp(defender.Stability-rng.Uniform(2.0, 4.0), 0.0, 100.0)
 	defender.AssimilationUnrest = Clamp(defender.AssimilationUnrest+1.5, 0.0, 25.0)
-	note += fmt.Sprintf(" In the reprisals that followed, many of that faith were driven out or made to recant, and the streets of %s ran with riot.", defender.Capital)
+	note += fmt.Sprintf(" Fierce reprisals followed in %s, where many of that faith were driven into exile or forced to recant amid bloody tumult.", defender.Capital)
 	return wallFactor, note
 }
 

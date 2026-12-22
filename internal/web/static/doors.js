@@ -70,14 +70,14 @@
       return doorPage(ui, {
         title: "Taxes and coinage", who, status,
         body: options("Taxes", key, pol.tax_level, [
-          ["low", "Low", "Calms the people and spares small farmers. Less coin."],
-          ["moderate", "Moderate", "A fair balance of revenue and calm."],
-          ["heavy", "Heavy", "More coin, but indebted farmers sell their land to the great estates."],
-          ["punitive", "Punitive", "Emergency coin, at the price of unrest and exhausted soil."],
+          ["low", "Low", "Steadies the commons and spares smallholders from debt, at the cost of revenue."],
+          ["moderate", "Moderate", "A steady balance between revenue and civic quiet."],
+          ["heavy", "Heavy", "Swells the treasury, though indebted farmers sell their plots to the great estates."],
+          ["punitive", "Punitive", "Wrings emergency silver from the provinces at the price of unrest and worn soil."],
         ], "policy", "tax_level") + options("Coinage", key, pol.coin_policy, [
-          ["sound_coin", "Sound coin", "Merchants and mercenaries trust it. Purity slowly recovers."],
-          ["mild_debase", "Mild debasement", "A little more coin this year. The coin loses some purity."],
-          ["heavy_debase", "Heavy debasement", "Much more coin this year. Trade suffers and hired soldiers grumble."],
+          ["sound_coin", "Sound coin", "Trusted by merchants and hired troops alike; purity slowly recovers."],
+          ["mild_debase", "Mild debasement", "Stretches this year's silver slightly while trimming coin purity."],
+          ["heavy_debase", "Heavy debasement", "Floods the mint with base alloy; trade suffers and mercenaries chafe."],
         ], "policy", "coin_policy"),
       });
     }
@@ -86,12 +86,12 @@
       return doorPage(ui, {
         title: "Land and farms", who, status,
         body: options("Land", key, pol.land_policy, [
-          ["favor_smallholders", "Favour small farmers", "Protects free farmers, the citizen levy and the topsoil."],
-          ["balanced", "Balanced", "Small farms and great estates side by side."],
-          ["favor_estates", "Favour great estates", "More grain and tax soon. The soil wears out and the estates swallow small farms."],
-          ["fallow_restoration", "Rest the fields", "Less grain this year. The soil recovers strongly."],
+          ["favor_smallholders", "Favour smallholders", "Protects freeholding villages, the citizen levy, and the topsoil."],
+          ["balanced", "Balanced", "Smallholdings and senatorial estates side by side."],
+          ["favor_estates", "Favour great estates", "Raises near-term grain and tax, while wearing out the soil and swallowing small farms."],
+          ["fallow_restoration", "Rest the fields", "Lighter harvest this year in exchange for strong recovery of the soil."],
         ], "policy", "land_policy") + `<h2 class="group-title">This year</h2><div role="list" class="choices">
-          ${choice({ key: key(), label: "Improve the farmland", note: used(p, "ag_invest") ? "Done this year." : "50 coin and some timber. Richer soil and more farm plots.", act: "domestic", a: "ag_invest", disabled: used(p, "ag_invest"), cls: "opt" })}
+          ${choice({ key: key(), label: "Improve the farmland", note: used(p, "ag_invest") ? "Done this year." : "50 coin and timber. Cuts irrigation channels and enriches tired soil.", act: "domestic", a: "ag_invest", disabled: used(p, "ag_invest"), cls: "opt" })}
         </div>`,
       });
     }
@@ -106,9 +106,9 @@
       return doorPage(ui, {
         title: "Roads and public works", who, status: esc(w.state),
         body: `<p class="sentence">${esc(w.weighs)}</p>${help}` + options("What to do with them", key, pol.capital_stance, [
-          ["expand", "Build more", `Everything built must be kept up. ${w.stances.expand}`],
-          ["maintain", "Keep what we have", `Mend what exists and build nothing new. ${w.stances.maintain}`],
-          ["retrench", "Let some go", `Give up a few each year and cut upkeep. ${w.stances.retrench}`],
+          ["expand", "Build more", `Every new work adds to future upkeep. ${w.stances.expand}`],
+          ["maintain", "Keep what we have", `Keep existing works in repair and build nothing new. ${w.stances.maintain}`],
+          ["retrench", "Let some go", `Relinquish lesser works each year to lighten upkeep. ${w.stances.retrench}`],
         ], "policy", "capital_stance") + `<h2 class="group-title">This year</h2><div role="list" class="choices">
           ${choice({ key: key(), label: "Pay for repairs", note: paid ? "Paid for this year." : `${int(w.repair_coin)} coin. ${w.repair_note}`, act: "domestic", a: "repairs", disabled: paid, cls: "opt" })}
         </div>`,
@@ -121,21 +121,21 @@
       const canManumit = p.elig_slaves_free_k >= 0.05;
       const held = holdsPrisoners
         ? `<p class="sentence">The camps hold ${int(p.held_mil_prisoners)} captured soldiers and ${kilo(p.held_civ_prisoners_k)} civilians.${p.foreign_slaves_k >= 0.05 ? ` ${kilo(p.foreign_slaves_k)} foreign captives are enslaved.` : ""}</p>`
-        : (p.foreign_slaves_k >= 0.05 ? `<p class="sentence">${kilo(p.foreign_slaves_k)} foreign captives are enslaved. There are no prisoners in the camps.</p>` : "");
+        : (p.foreign_slaves_k >= 0.05 ? `<p class="sentence">${kilo(p.foreign_slaves_k)} foreign captives are enslaved. No prisoners are currently held in camps.</p>` : "");
       const acts = [
-        holdsPrisoners && choice({ key: key(), label: "Enslave the prisoners in the camps", note: "Ends the cost of the camps. Stirs the slaves.", act: "domestic", a: "enslave_prisoners", cls: "opt" }),
-        canFree && choice({ key: key(), label: "Free prisoners as citizens", note: "Those held two years or more. They take time to settle in.", act: "domestic", a: "free_prisoners", cls: "opt" }),
+        holdsPrisoners && choice({ key: key(), label: "Enslave the prisoners in the camps", note: "Ends camp upkeep while stirring servile unrest.", act: "domestic", a: "enslave_prisoners", cls: "opt" }),
+        canFree && choice({ key: key(), label: "Free prisoners as citizens", note: "Those held two years or more; integration brings brief unrest.", act: "domestic", a: "free_prisoners", cls: "opt" }),
         canManumit && choice({ key: key(), label: "Free foreign slaves as citizens", note: "Those held three years or more.", act: "domestic", a: "manumit_slaves", cls: "opt" }),
       ].filter(Boolean);
       return doorPage(ui, {
         title: "Slavery and captives", who, status,
         body: options("The law on slavery", key, pol.slavery_policy, [
-          ["expand_slavery", "Expand it", "More labour for the estates. More unrest, and invention slows."],
-          ["status_quo", "Leave it as it is", "Keep the old laws."],
-          ["restrict_manumit", "Restrict it and free slaves", "Slaves can become citizens. Less unrest, and scholars work faster."],
+          ["expand_slavery", "Expand bondage", "More hands for the great estates, at the cost of servile unrest and slower invention."],
+          ["status_quo", "Uphold customary law", "Leave the old statutes unchanged."],
+          ["restrict_manumit", "Restrict and manumit", "Admits bondmen into the citizenry, easing unrest and aiding scholarship."],
         ], "policy", "slavery_policy") + options("Captives taken in war", key, pol.captive_policy, [
-          ["enslave", "Enslave them", "Costs nothing to keep. Newly enslaved captives are restive for years."],
-          ["hold_prisoners", "Hold them in camps", "Costs coin and grain. They can be ransomed, exchanged or freed."],
+          ["enslave", "Put them in bondage", "Spares camp upkeep, though newly enslaved captives remain restive for years."],
+          ["hold_prisoners", "Hold them in camps", "Costs coin and grain each year, keeping captives ready for ransom, exchange, or eventual release."],
         ], "policy", "captive_policy") + held + (acts.length ? `<div role="list" class="choices">${acts.join("")}</div>` : ""),
       });
     }
@@ -148,7 +148,7 @@
           ${choice({ key: key(), label: "Buy 20k grain", note: price(20), act: "buyGrain", a: 20, cls: "opt" })}
           ${choice({ key: key(), label: "Buy 40k grain", note: price(40), act: "buyGrain", a: 40, cls: "opt" })}
           ${choice({ key: key(), label: "Buy 80k grain", note: price(80), act: "buyGrain", a: 80, cls: "opt" })}
-          ${choice({ key: key(), label: "Hold a festival", note: used(p, "festival") ? "Held this year." : "55 coin and 12k grain. Calms the people and the slaves.", act: "domestic", a: "festival", disabled: used(p, "festival"), cls: "opt" })}
+          ${choice({ key: key(), label: "Hold a festival", note: used(p, "festival") ? "Held this year." : "55 coin and 12k grain. Restores civic spirit and eases servile unrest.", act: "domestic", a: "festival", disabled: used(p, "festival"), cls: "opt" })}
         </div>`,
       });
     }
@@ -184,9 +184,9 @@
     const costs = state.catalogs?.patronage_costs || { none: 0, modest: 16, generous: 38 };
     const names = { agronomy: "agronomy", mechanics: "mechanics and craft", civic: "civics and finance", philosophy: "philosophy and medicine" };
     const patron = p.policy.tech_patronage;
-    let status = t.focus === "none" ? "No study is being directed by the throne."
-      : `The scholars are studying ${names[t.focus]}${patron === "none" ? " without any funding, so progress is very slow" : ` with ${patron} funding`}.`;
-    if (p.slave_tech_drag_pct > 0) status += ` Our reliance on slave labour slows invention by ${Math.round(p.slave_tech_drag_pct)} in every hundred.`;
+    let status = t.focus === "none" ? "No royal inquiry is presently directed from the throne."
+      : `The academies study ${names[t.focus]}${patron === "none" ? " without royal stipend, advancing only slowly" : ` under ${patron} patronage`}.`;
+    if (p.slave_tech_drag_pct > 0) status += ` Heavy reliance on slave labour retards practical invention by ${Math.round(p.slave_tech_drag_pct)} in every hundred.`;
     if (p.rel_tech_note) status += ` ${esc(plainDesc(p.rel_tech_note))}`;
 
     const field = (id, label, lv, prog, what) => choice({
@@ -198,11 +198,11 @@
       body: `
         <h2 class="group-title">What they study</h2>
         <div role="list" class="choices">
-          ${field("agronomy", "Agronomy", t.agronomy, t.agronomy_progress, "Better harvests and healthier soil.")}
-          ${field("mechanics", "Mechanics and craft", t.mechanics, t.mechanics_progress, "More craft output, cheaper upkeep, better siegecraft.")}
-          ${field("civic", "Civics and finance", t.civic, t.civic_progress, "More coin in circulation and less waste in government.")}
-          ${field("philosophy", "Philosophy and medicine", t.philosophy, t.philosophy_progress, "Milder plagues, healthier armies and quicker learning.")}
-          ${choice({ key: key(), label: "Nothing", note: "The scholars follow their own interests.", act: "tech", a: "focus", b: "none", selected: t.focus === "none", toggle: true, cls: "opt" })}
+          ${field("agronomy", "Agronomy", t.agronomy, t.agronomy_progress, "Richer harvests and healthier soil.")}
+          ${field("mechanics", "Mechanics and craft", t.mechanics, t.mechanics_progress, "Greater craft output, lighter upkeep, and stronger siegecraft.")}
+          ${field("civic", "Civics and finance", t.civic, t.civic_progress, "Brisker commerce and less waste in administration.")}
+          ${field("philosophy", "Philosophy and medicine", t.philosophy, t.philosophy_progress, "Milder plagues, healthier camps, and swifter learning.")}
+          ${choice({ key: key(), label: "Nothing", note: "The academies pursue their own inquiries without royal direction.", act: "tech", a: "focus", b: "none", selected: t.focus === "none", toggle: true, cls: "opt" })}
         </div>
         ${options("What the throne pays them", key, patron, [
           ["none", "Nothing", "Costs nothing. Progress is very slow."],
@@ -218,10 +218,10 @@
   // The marshal
   // ======================================================================
   const objectives = [
-    ["raid", "Raid the borderlands", "Plunder coin, grain and captives, then come home."],
-    ["conquer_border", "Seize a border province", "Take territory and hold it."],
-    ["besiege_capital", "Besiege the capital", "Humble them and demand tribute. The hardest fight."],
-    ["naval_raid", "Raid the coast by sea", "Strike their harbours from the water. Needs warships."],
+    ["raid", "Raid the borderlands", "Carry off coin, grain, and captives, then march home."],
+    ["conquer_border", "Seize a border province", "Annex frontier land to the realm."],
+    ["besiege_capital", "Besiege the capital", "Invest their seat of rule and compel annual tribute."],
+    ["naval_raid", "Raid the coast by sea", "Strike their harbours from the sea; requires warships."],
   ];
 
   const aimWords = (obj) => ({
@@ -352,7 +352,7 @@
       return doorPage(ui, {
         title: "Call out the militia", who, status,
         body: `
-          <p class="sentence">An enemy is marching ${p.militia_threat_obj === "besiege_capital" ? "on the capital" : "to seize one of our provinces"}. Up to ${int(max)} citizens can be called to arms for this year only. They fight bravely but poorly, and every one lost is a farmer or townsman.</p>
+          <p class="sentence">An enemy marches ${p.militia_threat_obj === "besiege_capital" ? "upon the capital" : "to seize one of our provinces"}. Up to ${int(max)} citizens may be called to arms for this season: stout-hearted in defense of their hearths, though raw in drill, and every man lost is taken from plough or workshop.</p>
           <div role="list" class="choices">
             ${choice({ key: key(), label: `Call out all ${int(max)}`, act: "militia", a: max, disabled: p.militia_raised || max < 200 })}
             ${choice({ key: key(), label: `Call out ${int(half)}`, act: "militia", a: half, disabled: p.militia_raised || half < 200 })}
@@ -362,7 +362,7 @@
 
     if (state.sub === "campaign") {
       if (p.home_troops < 1000) {
-        return doorPage(ui, { title: "Send an army", who, status, body: `<p class="sentence">An army needs at least 1,000 soldiers, and only ${int(p.home_troops)} are at home. Raise more first.</p>` });
+        return doorPage(ui, { title: "Send an army", who, status, body: `<p class="sentence">An expedition requires at least 1,000 soldiers, yet only ${int(p.home_troops)} remain at home. Muster additional troops first.</p>` });
       }
       return doorPage(ui, {
         title: "Send an army: against whom?", who,
@@ -389,7 +389,7 @@
           const tooFew = goesBySea(routeFor(target, id, c.transit), id) && canSend(p, true) < 1000;
           return choice({
             key: key(), label, act: "campObjective", a: id, cls: "opt",
-            note: tooFew ? `This goes by sea. The smallest army, 1,000 soldiers, needs ${shipsFor(p, 1000)} ships, and ${p.home_fleet ? `only ${p.home_fleet} ${p.home_fleet === 1 ? "is" : "are"}` : "none are"} at home.` : note,
+            note: tooFew ? `An overseas expedition of at least 1,000 soldiers requires ${shipsFor(p, 1000)} ships; ${p.home_fleet ? `only ${p.home_fleet} ${p.home_fleet === 1 ? "lies" : "lie"}` : "none lie"} at home.` : note,
             disabled: tooFew || (id === "naval_raid" && !(p.is_coastal && target.is_coastal)),
           });
         }).join("")}</div>`,
@@ -405,7 +405,7 @@
       const steps = (list, current, act) => list.map(([label, v]) => ({ label: `${label} (${int(v)})`, a: v, act, on: v === current }));
       return doorPage(ui, {
         title: `Against ${target.short_name}: with what?`, who,
-        status: `${esc(aim)}. ${int(p.home_troops)} soldiers${bySea ? ` and ${p.home_fleet} warships` : ""} are at home.${bySea ? ` Each ship carries ${p.soldiers_per_ship} soldiers.` : ""} Whoever you send leaves as soon as the council ends and cannot defend the homeland this year, even if the campaign is over quickly.${way.distance >= 2 ? ` ${esc(target.short_name)} is a year's march away, so there will be no battle until next year.` : ""}`,
+        status: `${esc(aim)}. ${int(p.home_troops)} soldiers${bySea ? ` and ${p.home_fleet} warships` : ""} are at home.${bySea ? ` Each ship carries ${p.soldiers_per_ship} soldiers.` : ""} Whoever marches departs as soon as the council rises and cannot defend the homeland this season, however brief the campaign.${way.distance >= 2 ? ` ${esc(target.short_name)} lies a full year's march away; battle will not be joined before next year.` : ""}`,
         body: `
           ${segment("Soldiers", steps(troopSteps(p.home_troops, canSend(p, bySea)), c.troops, "campTroops"))}
           ${bySea ? segment("Warships", steps(fleetSteps(p.home_fleet, shipsFor(p, c.troops)), c.fleet, "campFleet")) : ""}
@@ -575,7 +575,7 @@
 
     if (state.sub === "audience" && t) {
       if (!t.alive) {
-        return doorPage(ui, { picture: "none", title: t.name, body: `<p class="sentence">This realm has collapsed. There is no one left to receive an envoy.</p>` });
+        return doorPage(ui, { picture: "none", title: t.name, body: `<p class="sentence">This realm has fallen; no court remains to receive our envoys.</p>` });
       }
       const faith = { "Same Faith": "our own faith", "Sister Branch": "a sister of our faith", "Rival Faith": "a rival faith" }[t.faith_relation] || "";
       const repute = [
@@ -588,8 +588,8 @@
       else if (t.temple_sway < 40) status += " Their priests hold little sway over the state.";
       if (t.our_faith_there >= 5) status += ` ${Math.round(t.our_faith_there)} in every hundred of their people follow our faith.`;
       if (t.their_faith_here >= 5) status += ` ${Math.round(t.their_faith_here)} in every hundred of ours follow theirs.`;
-      if (t.failed_attacks_on_us >= 3 && t.at_war) status += ` Their last ${t.failed_attacks_on_us} attacks on us failed, and they are holding their army back to drill and rebuild.`;
-      if (t.collapse_stage > 0) status += ` Their realm is in trouble: ${esc(t.collapse_label.toLowerCase())}.`;
+      if (t.failed_attacks_on_us >= 3 && t.at_war) status += ` Their last ${t.failed_attacks_on_us} attacks on us failed; chastened, they hold their army back to drill and rebuild.`;
+      if (t.collapse_stage > 0) status += ` Their realm shows signs of strain: ${esc(t.collapse_label.toLowerCase())}.`;
       const wars = (t.wars_with || []).filter((w) => w !== p.short_name);
       if (wars.length) status += ` They are at war with ${esc(list(wars))}.`;
       if ((t.allies_with || []).length) status += ` They are allied with ${esc(list(t.allies_with.map((a) => a.replace(/ \(.*\)$/, ""))))}.`;
@@ -597,7 +597,7 @@
       let rows;
       if (t.at_war) {
         const pe = t.peace_eval || { Score: -1, WhiteScore: 0, RequiredIndemnity: 60, Reasons: [] };
-        status += pe.Score >= 0 ? " We are at war, and they would accept peace now." : " We are at war, and they are not yet ready for peace.";
+        status += pe.Score >= 0 ? " Though we remain at war, they are now ready to make peace." : " We remain at war; they show no readiness to yield.";
         const pay = Math.round(Math.max(60, pe.RequiredIndemnity));
         rows = [
           choice({ key: key(), label: "Send gifts", note: t.gift_used ? "Sent this year." : "40 coin. Softens them a little.", act: "diplomacy", a: "gift", disabled: t.gift_used, cls: "opt" }),
@@ -716,9 +716,9 @@
       return doorPage(ui, {
         title: "The throne and the temple", who: p.priesthood_name, status,
         body: options("How the throne treats the priests", key, p.religious_policy, [
-          ["patronize", "Support the temples", `${int(p.patronize_cost)} coin a year. The priests grow happier and stronger.`],
-          ["balanced", "Keep a respectful distance", "Costs nothing."],
-          ["restrain", "Restrain the priests", "Curbs their power over the people. They will resent it."],
+          ["patronize", "Support the temples", `${int(p.patronize_cost)} coin a year. Wins priestly favour and deepens temple sway.`],
+          ["balanced", "Keep a respectful distance", "Costs nothing; upholds custom without royal stipends."],
+          ["restrain", "Restrain the priests", "Curbs priestly sway over the people, at the cost of temple resentment."],
         ], "religion", "policy"),
       });
     }

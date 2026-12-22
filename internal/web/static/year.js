@@ -75,7 +75,7 @@
         <h3>${esc(title)}</h3>
         <div class="row"><span>Soldiers</span><div class="measure ${cls}" aria-hidden="true"><i style="width:${Math.min(100, (side.Troops / maxTroops) * 100).toFixed(1)}%"></i></div><span>${int(side.Troops)}</span></div>
         <div class="row"><span>Morale</span><div class="measure ${cls}" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, side.Morale)).toFixed(1)}%"></i></div><span>${Math.round(side.Morale)}</span></div>
-        <p class="soft">${makeup}${K.cap(words.drill(side.Training))}. ${esc(doc ? doc.name : "")}${side.Fortifications > 0 ? `. Behind ${words.forts(side.Fortifications)} walls` : ""}.${side.Sick > 0 ? ` Another ${int(side.Sick)} lie sick and miss this round.` : ""}${away > 0 ? ` Another ${int(away)} of our soldiers are away on campaign or on the road home, and cannot reach this fight.` : ""}</p>
+        <p class="soft">${makeup}${K.cap(words.drill(side.Training))}. ${esc(doc ? doc.name : "")}${side.Fortifications > 0 ? `. Behind ${words.forts(side.Fortifications)} walls` : ""}.${side.Sick > 0 ? ` Another ${int(side.Sick)} lie sick and miss this round.` : ""}${away > 0 ? ` Another ${int(away)} of our soldiers are away on campaign or on the homeward march, unable to reach this field.` : ""}</p>
       </div>`;
   }
 
@@ -98,7 +98,7 @@
           ${host(me, "Our host", "own", maxTroops, pr.away_troops || 0)}
           ${host(foe, foe.Name, "foe", maxTroops)}
         </div>
-        ${pr.is_militia_force ? `<p class="soft">Most of our host is militia. They cannot hold disciplined formations.</p>` : ""}
+        ${pr.is_militia_force ? `<p class="soft">Irregular citizen militia form the bulk of our host; close-order maneuvers are beyond them.</p>` : ""}
         <div class="said good"><span class="by">${esc(pr.advice_header)}</span> ${esc(pr.advice_text)}</div>
         <h2 class="sr-only">Choose a tactic</h2>
         <div role="list" class="choices tactics">
@@ -191,7 +191,7 @@
             ${resultLine(ui)}
             <p class="sentence">${esc(ep.verdict)}</p>
             <table class="compare">
-              <thead><tr><td></td><th scope="col">At your accession</th><th scope="col">Today</th></tr></thead>
+              <thead><tr><td></td><th scope="col">At your accession</th><th scope="col">At the close</th></tr></thead>
               <tbody>${(ep.rows || []).map((r) => `<tr><th scope="row">${esc(r.label)}</th><td>${esc(r.then)}</td><td>${esc(r.now)}</td></tr>`).join("")}</tbody>
             </table>
             ${(ep.moments || []).length ? `<h2 class="group-title">What the chronicle remembers</h2><ul class="chronicle-list fit">${ep.moments.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>` : ""}`,

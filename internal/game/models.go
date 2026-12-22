@@ -402,7 +402,7 @@ func (n *Nation) EstimateMilitiaCapability(objective string) MilitiaCapability {
 	}
 
 	summary := fmt.Sprintf(
-		"Up to %s militia (%.0f%% of %.1fk local free pop | Train %.0f, Combat Eff %.0f%%)",
+		"Up to %s militia (%.0f%% of %.1fk local free folk | Training %.0f, Effectiveness %.0f%%)",
 		FormatComma(maxTroops), maxFrac*100, scopePopK, train, eff*100,
 	)
 	return MilitiaCapability{
@@ -743,14 +743,14 @@ func (n *Nation) QuoteRecruitCost(amount int, term string) (float64, float64) {
 // DrawCiviliansForTroops removes amount/1000.0 civilians from Smallholders and UrbanFree to enlist as soldiers.
 func (n *Nation) DrawCiviliansForTroops(amount int) (bool, string) {
 	if amount <= 0 {
-		return false, "Amount must be positive."
+		return false, "The number of recruits must be greater than zero."
 	}
 	amtK := float64(amount) / 1000.0
 	const minFreePopK = 10.0
 	availK := n.FreePopulation() - minFreePopK
 	if availK < amtK {
 		maxRecruit := max(0, int(math.Floor(availK*1000.0)))
-		return false, fmt.Sprintf("Insufficient free civilian population to draw %s recruits (at most %s available while preserving basic civil society).", FormatComma(amount), FormatComma(maxRecruit))
+		return false, fmt.Sprintf("Too few free citizens remain to levy %s recruits; at most %s can be called up without stripping the fields and towns.", FormatComma(amount), FormatComma(maxRecruit))
 	}
 	free := n.FreePopulation()
 	smallShare := 0.65

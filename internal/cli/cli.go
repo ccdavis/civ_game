@@ -156,7 +156,7 @@ func (c *CLI) Run(loadPath string, seed *int64) {
 
 	c.hr("=", 78)
 	c.println(c.Style.Gold("  KALYRIA: CHRONICLES OF THE LONG DESCENT"))
-	c.println(c.Style.Dim("  An Ancient Civilization Strategy Simulation of Growth & Decline"))
+	c.println(c.Style.Dim("  A Chronicle of Classical States, Their Grandeur, and Their Long Descent"))
 	c.hr("=", 78)
 	printTitleMenu := func() {
 		c.println("\n  [1] Begin New Chronicle")
@@ -755,36 +755,36 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 			return
 		case "1":
 			pol.TaxLevel = c.pickOption("Tax Level", []optionChoice{
-				{"low", "Low Taxes — boosts stability and keeps smallholders out of debt; less coin."},
-				{"moderate", "Moderate Taxes — balanced revenue and civic calm."},
-				{"heavy", "Heavy Taxes — more coin, but indebted smallholders sell land to estates."},
-				{"punitive", "Punitive Taxes — emergency coin; severe unrest, soil pressure, estate consolidation."},
+				{"low", "Low Taxes — steadies the commons and spares smallholders from debt, though revenue is modest."},
+				{"moderate", "Moderate Taxes — a steady balance between revenue and civic quiet."},
+				{"heavy", "Heavy Taxes — swells the treasury, though indebted smallholders sell their plots to the great estates."},
+				{"punitive", "Punitive Taxes — wrings coin from the land at the cost of bitter unrest, worn soil, and encroaching estates."},
 			}, pol.TaxLevel)
 		case "2":
 			pol.LandPolicy = c.pickOption("Land & Agriculture Policy", []optionChoice{
-				{"favor_smallholders", "Favor Smallholders — protects free farmers, citizen levies, and soil."},
-				{"balanced", "Balanced — let small farms and aristocratic estates coexist."},
-				{"favor_estates", "Favor Large Estates — higher short-term grain & tax, faster soil erosion; estates swallow small farms."},
-				{"fallow_restoration", "Fallow & Soil Restoration — -12% grain this year, strongly restores soil fertility & eases forest drain!"},
+				{"favor_smallholders", "Favor Smallholders — shields freeholding farmers, the citizen levy, and the topsoil."},
+				{"balanced", "Balanced — allows freeholding villages and senatorial estates to stand side by side."},
+				{"favor_estates", "Favor Large Estates — yields more grain and tax in the short run, while wearing down the soil and swallowing small farms."},
+				{"fallow_restoration", "Fallow & Soil Restoration — reduces this year's harvest by 12%, while restoring tired soil and sparing the woodlands."},
 			}, pol.LandPolicy)
 		case "3":
 			c.printWorks(works)
 			pol.CapitalStance = c.pickOption("Civic Infrastructure Stance", []optionChoice{
-				{"expand", "Build More — everything built must be kept up. " + works.Stances["expand"]},
-				{"maintain", "Keep What We Have — mend what exists and build nothing new. " + works.Stances["maintain"]},
-				{"retrench", "Let Some Go — give up a few each year and cut upkeep. " + works.Stances["retrench"]},
+				{"expand", "Build More — every new work adds to future upkeep. " + works.Stances["expand"]},
+				{"maintain", "Keep What We Have — keep existing works in repair and build nothing new. " + works.Stances["maintain"]},
+				{"retrench", "Let Some Go — relinquish lesser works each year to lighten upkeep. " + works.Stances["retrench"]},
 			}, pol.CapitalStance)
 		case "4":
 			pol.SlaveryPolicy = c.pickOption("Slavery Policy", []optionChoice{
-				{"expand_slavery", "Expand Slavery — boosts estate labor, raises slave unrest & drags down invention."},
-				{"status_quo", "Status Quo — maintain traditional laws."},
-				{"restrict_manumit", "Restrict & Manumit — frees captives into farmers/craftsmen; lowers unrest, aids tech, annoys magnates."},
+				{"expand_slavery", "Expand Slavery — furnishes cheap labor for the estates, while breeding servile unrest and slowing invention."},
+				{"status_quo", "Status Quo — uphold the customary laws of bondage."},
+				{"restrict_manumit", "Restrict & Manumit — admits bondmen into the free commons, easing unrest and aiding scholarship while displeasing grandees."},
 			}, pol.SlaveryPolicy)
 		case "5":
 			pol.CoinPolicy = c.pickOption("Coinage Standard", []optionChoice{
-				{"sound_coin", "Sound Coinage — preserves trade & mercenary trust; gradually restores coin purity."},
-				{"mild_debase", "Mild Debasement — +18% emergency coin, lowers purity by 4%."},
-				{"heavy_debase", "Heavy Debasement — +36% emergency coin, lowers purity by 9%, hurts trade & mercenaries!"},
+				{"sound_coin", "Sound Coinage — upholds the trust of merchants and hired troops while slowly restoring purity."},
+				{"mild_debase", "Mild Debasement — mints 18% extra coin for pressing needs, lowering purity by 4%."},
+				{"heavy_debase", "Heavy Debasement — floods the treasury (+36% coin, -9% purity), shaking commerce and mercenary loyalty."},
 			}, pol.CoinPolicy)
 		case "6":
 			pricePerK := game.GrainPrice(p, w)
@@ -833,7 +833,7 @@ func (c *CLI) menuCaptives(w *game.WorldState, p *game.Nation) {
 			game.FormatComma(heldMil), heldCiv, pCoin, p.CurrencyName, pGrain, game.MinPrisonerFreeYears, game.FormatComma(eligMil), eligCiv)
 		c.printf("  Foreign Slaves: %.1fk total (Restive: %.1fk) | Eligible to manumit (>=%dy, needs restrict_manumit): %.1fk\n",
 			forSlavesK, restiveK, game.MinSlaveManumitYears, eligSlavesK)
-		c.println(c.Style.Dim("  Note: Captured enemies cannot be immediately turned into citizens—hold 2+ yrs as prisoners or 3+ yrs as slaves; freeing adds assimilation unrest."))
+		c.println(c.Style.Dim("  Note: War captives cannot be enrolled as citizens at once: hold them 2+ years in camp or 3+ years in bondage first, and expect brief unrest upon manumission."))
 		c.println("  [1] Change Captive Policy (enslave on capture vs hold in prisoner camps)")
 		c.println("  [2] Enslave Held Prisoners (ends camp upkeep; swells Slaves & adds 4-yr foreign restiveness)")
 		c.println("  [3] Free Eligible Prisoners into Citizens (held >= 2 yrs; adds assimilation unrest)")
@@ -845,8 +845,8 @@ func (c *CLI) menuCaptives(w *game.WorldState, p *game.Nation) {
 			return
 		case "1":
 			pol.CaptivePolicy = c.pickOption("Captive Disposition Policy", []optionChoice{
-				{"enslave", "Enslave Captives — no camp upkeep, swells Slaves immediately, causes 4 yrs of foreign slave restiveness & slave-economy risk."},
-				{"hold_prisoners", "Hold as Prisoners — costs coin & grain upkeep each year, avoids slave unrest, keeps captives ready for exchange/ransom or release after 2 yrs."},
+				{"enslave", "Enslave Captives — spares camp upkeep and swells estate labor, at the cost of four years of servile restiveness."},
+				{"hold_prisoners", "Hold as Prisoners — requires annual coin and grain for camps, avoiding slave unrest and keeping captives for ransom, exchange, or release after two years."},
 			}, pol.CaptivePolicy)
 		case "2":
 			c.printResult(game.EnslavePrisonersAction(w, p.ID))
@@ -902,11 +902,11 @@ func (c *CLI) menuTech(p *game.Nation) {
 			return
 		case "1":
 			t.Focus = c.pickOption("Research Focus", []optionChoice{
-				{"agronomy", "Agronomy — plows, crop rotation, irrigation (boosts grain & soil recovery)."},
-				{"mechanics", "Mechanics & Craft — watermills, cranes, siegecraft, metallurgy (boosts craft & lowers maint)."},
-				{"civic", "Civic & Finance — surveying, granaries, coinage, roads (boosts monetization & cuts maint)."},
-				{"philosophy", "Natural Philosophy & Medicine — clinics, sanitation, navigation (softens plagues & camp sickness, aids research)."},
-				{"none", "None — pause state scholarship."},
+				{"agronomy", "Agronomy — iron shares, fallow rotation, and irrigation (improves harvests and soil recovery)."},
+				{"mechanics", "Mechanics & Craft — watermills, cranes, torsion engines, and metallurgy (raises craft output and eases upkeep)."},
+				{"civic", "Civic & Finance — land surveys, public granaries, coinage, and post-roads (quickens commerce and trims upkeep)."},
+				{"philosophy", "Natural Philosophy & Medicine — clinics, aqueduct sanitation, and celestial navigation (blunts pestilence and camp fever)."},
+				{"none", "None — suspend royal patronage of the academies."},
 			}, t.Focus)
 		case "2":
 			pol.TechPatronage = c.pickOption("Patronage Level", []optionChoice{
@@ -1016,9 +1016,9 @@ func (c *CLI) menuReligion(w *game.WorldState, p *game.Nation) {
 			return
 		case "1":
 			chosen := c.pickOption("Religious Policy", []optionChoice{
-				{"patronize", fmt.Sprintf("Patronize Temples (%.0f coin/yr stipend) — boosts Priesthood Satisfaction, Influence & conversion.", r.PatronizeAnnualCost())},
-				{"balanced", "Balanced Stewardship (0 coin/yr) — respectful distance without heavy stipends."},
-				{"restrain", "Restrain Priesthood (0 coin/yr) — curbs priestly influence & medicine opposition, but angers priests."},
+				{"patronize", fmt.Sprintf("Patronize Temples (%.0f coin/yr stipend) — strengthens Priesthood Satisfaction, Influence, and conversion.", r.PatronizeAnnualCost())},
+				{"balanced", "Balanced Stewardship (0 coin/yr) — respectful custom without heavy royal stipends."},
+				{"restrain", "Restrain Priesthood (0 coin/yr) — curbs priestly sway and opposition to physicians, at the cost of temple anger."},
 			}, r.Policy)
 			if chosen != r.Policy {
 				c.printResult(game.SetReligiousPolicyAction(p, chosen))
@@ -1208,8 +1208,8 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 			c.recallCampaignFlow(w, p)
 		case "9":
 			chosen := c.pickOption("Military Service Term", []optionChoice{
-				{"short_term", "Short-Term Service (4 years) — cheaper initial levies whose price rises as you mobilize more; muster out after 4 yrs."},
-				{"career", "Career Service (25 years) — pricier upfront & full-time upkeep, but surviving soldiers become highly skilled veterans."},
+				{"short_term", "Short-Term Service (4 years) — cheaper levies whose cost rises with heavy mobilization; discharged after four years."},
+				{"career", "Career Service (25 years) — costlier to raise and maintain under arms, yet surviving soldiers harden into seasoned veterans."},
 			}, p.ServiceTerm)
 			if chosen != p.ServiceTerm {
 				c.printResult(game.SetServiceTerm(p, w, chosen))
@@ -1296,9 +1296,9 @@ func (c *CLI) launchCampaignFlow(w *game.WorldState, p, target *game.Nation) {
 
 	askObjective := func() string {
 		return c.pickOption("Campaign Objective", []optionChoice{
-			{"raid", "Border Raid — plunder coin, grain & captives quickly."},
-			{"conquer_border", "Conquer Border Province — annex territory (usually two years of fighting)."},
-			{"besiege_capital", "Besiege Capital — humble rival & force annual tribute (long, bloody)."},
+			{"raid", "Border Raid — carry off coin, grain, and captives in a single season."},
+			{"conquer_border", "Conquer Border Province — wrest frontier territory from the enemy (often two seasons of war)."},
+			{"besiege_capital", "Besiege Capital — invest the enemy capital and compel annual tribute (long and costly)."},
 			{"naval_raid", "Coastal / Naval Raid — strike harbors and shipping."},
 		}, "conquer_border")
 	}
@@ -1583,7 +1583,7 @@ func (c *CLI) menuDiplomacy(w *game.WorldState, p *game.Nation) {
 			target.Friendliness, target.Warlikeness, target.Guile, strings.Join(intelParts, " | "))
 		c.printf("  Provinces: %s\n  Route: %s\n", strings.Join(w.ProvincesControlledBy(target.ID), ", "), routeWords(w, p, target))
 		if failed := target.FailedAttacksOn(p.ID); atWarNow && failed >= game.ChastenedAfter {
-			c.println(c.Style.Green(fmt.Sprintf("  Their last %d attacks on us failed, and they are holding their army back to drill and rebuild.", failed)))
+			c.println(c.Style.Green(fmt.Sprintf("  Their last %d attacks on us failed; chastened, they hold their army back to drill and rebuild.", failed)))
 		}
 		if info, ok := w.Tributes[target.ID]; ok && info.Overlord == p.ID {
 			c.println(c.Style.Gold(fmt.Sprintf("  They pay us %.0f a year in tribute.", info.Amount)))
@@ -1959,7 +1959,7 @@ func (c *CLI) printAway() {
 	}
 	p := c.World.Nations[c.World.PlayerID]
 	if away := p.StandingTroops - c.World.GarrisonAtHome(p.ID); away > 0 {
-		c.printf("  Another %s of your soldiers are away on campaign or on the road home, and cannot reach this fight.\n", game.FormatComma(away))
+		c.printf("  Another %s of your soldiers are away on campaign or on the homeward march, unable to reach this field.\n", game.FormatComma(away))
 	}
 }
 
@@ -1971,7 +1971,7 @@ func (c *CLI) PromptRaiseMilitia(ev game.BattleEvent, camp *game.Campaign, cap g
 		atk.Name, game.FormatComma(ev.AttackerTroops), game.FormatObjective(camp.Objective), game.FormatComma(ev.DefenderTroops))
 	c.printAway()
 	if p := c.World.Nations[c.World.PlayerID]; p.Provinces <= 1 {
-		c.println(c.Style.Red(fmt.Sprintf("  %s is all we have left. If they win here, the realm falls.", p.Capital)))
+		c.println(c.Style.Red(fmt.Sprintf("  %s alone remains to us; should the enemy prevail here, the realm falls.", p.Capital)))
 	}
 	if sick := ev.SickWords(); sick != "" {
 		c.println(" " + sick)
@@ -2360,7 +2360,7 @@ func (c *CLI) showChronicle(w *game.WorldState) {
 	c.hr("-", 78)
 	entries := chronicle.CleanEntries(w.Chronicle)
 	if len(entries) == 0 {
-		c.println(c.Style.Dim("  Nothing has been written yet. The first entry comes when the first year ends."))
+		c.println(c.Style.Dim("  Nothing is yet inscribed; the chronicle receives its first entry when Year 1 closes."))
 	}
 	for _, entry := range entries {
 		c.println("  " + entry)
@@ -2444,7 +2444,7 @@ func (c *CLI) printEndgameChronicle(w *game.WorldState) {
 	c.println("  " + c.Style.Bold(ep.Title))
 	c.hr("-", 78)
 	c.println("  " + ep.Verdict)
-	c.println("\n  At your accession, and today:")
+	c.println("\n  At your accession and at the close:")
 	for _, r := range ep.Rows {
 		c.printf("   * %s: %s then, %s now\n", r.Label, r.Then, r.Now)
 	}

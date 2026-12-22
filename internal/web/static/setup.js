@@ -26,8 +26,8 @@
     return page({
       head: `<h1 class="title-mark">KALYRIA</h1><p class="title-sub">Chronicles of the long descent</p>`,
       body: `
-        <p class="premise">Seven realms share one continent. Every one of them builds more than its land can keep.</p>
-        <p class="premise">Rule yours for fifty years. History will judge what you leave behind.</p>
+        <p class="premise">Seven classical powers contend around the Gulf of Saron, each raising roads, fleets, temples, and cities whose yearly upkeep presses ever harder upon soil, forest, and mine.</p>
+        <p class="premise">Guide your state through fifty years of growth, war, and retrenchment; the chronicle will record how it stood when your rule was done.</p>
         ${ui.feedback && !ui.feedback.ok ? `<div class="result err">${esc(ui.feedback.message)}</div>` : ""}
         <div role="list" class="choices" style="margin-top:auto">
           ${choice({ key: key(), label: "Begin a new chronicle", act: "setupView", a: "realm" })}
@@ -55,7 +55,7 @@
           <h2 class="sr-only">About ${esc(n.name)}</h2>
           <p>${esc(n.society_desc)}</p>
           <p class="soft">${esc(n.capital)}. ${esc(n.region_desc)}.</p>
-          <p>${n.total_pop}k people, ${n.slave_pct}% of them enslaved. The soil is ${words.soil(n.soil)} and its public works are ${words.works(n.capital_level)}. Its people are ${temper(n)}.</p>
+          <p>${n.total_pop}k souls, ${n.slave_pct}% in bondage. Its soil is ${words.soil(n.soil)}, its public works ${words.works(n.capital_level)}, and its people ${temper(n)} by character.</p>
           <p>Its army fights in the ${esc(d.name)} tradition${changed ? ", by your choice" : ""}.</p>
         </div>`,
       foot: `
@@ -71,7 +71,7 @@
     const d = pickedDoctrine();
     const key = keys();
     return page({
-      head: `<h1>Military tradition</h1><p class="status">How ${esc(n.short_name)} fights. Changing it later takes years and a great deal of coin.</p>`,
+      head: `<h1>Military tradition</h1><p class="status">The manner of war practiced by ${esc(n.short_name)}. Reforming the army once your reign has begun demands years of drill and heavy treasure.</p>`,
       body: `
         <div role="list" class="choices">
           ${doctrines().map((x) => choice({
@@ -96,7 +96,7 @@
       head: `<h1>Load a saved chronicle</h1>`,
       body: saves.length
         ? `<div role="list" class="choices">${saves.map((f) => choice({ key: key(), label: f.replace(/\.json$/, ""), act: "loadSave", a: f })).join("")}</div>`
-        : `<p class="soft">Nothing has been saved yet. Begin a new chronicle, then save it from the menu.</p>`,
+        : `<p class="soft">No saved chronicles were found. Begin a new chronicle, then record your progress from the menu.</p>`,
       foot: `<button type="button" class="btn" data-act="setupView" data-a="title">Back</button>`,
     });
   }

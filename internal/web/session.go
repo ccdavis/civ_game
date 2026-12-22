@@ -307,7 +307,7 @@ func (s *GameSession) StartNewGame(nationID, doctrineID string, seed *int64) UIS
 		s.setFeedbackLocked(false, err.Error())
 		return s.buildStateLocked(true)
 	}
-	msg := fmt.Sprintf("You have come to power in %s. The council is waiting.", w.Nations[nationID].Capital)
+	msg := fmt.Sprintf("You have taken up the rule in %s; the council awaits your word.", w.Nations[nationID].Capital)
 	s.attachWorld(w, msg)
 	return s.buildStateLocked(true)
 }
@@ -358,7 +358,7 @@ func (s *GameSession) SaveGame(filename string) UIState {
 		return s.buildStateLocked(false)
 	}
 	if s.Phase == "prompt" {
-		s.setFeedbackLocked(false, "The year is only half played out. Finish it before saving.")
+		s.setFeedbackLocked(false, "The campaigning season is still under way; see the year to its close before saving.")
 		return s.buildStateLocked(false)
 	}
 	clean := filepath.Base(strings.TrimSpace(filename))
@@ -571,9 +571,9 @@ func (s *GameSession) MilitaryAction(action string, amount int, strVal string) U
 				p.RulerLocation = "capital"
 			}
 			s.MapVersion++
-			ok, msg = true, "The army has been recalled and will be home by next spring."
+			ok, msg = true, "The army has been recalled and will return by next spring."
 			if onTheRoad {
-				msg = "The army has been recalled. It is a year's march from home and will be on the road all this year."
+				msg = "The army has been recalled; lying a full year's march from home, it will remain upon the road throughout this year."
 			}
 		}
 	default:
@@ -780,7 +780,7 @@ func (s *GameSession) endYearLocked() UIState {
 	awayTroops := func() int { return max(0, p.StandingTroops-w.GarrisonAtHome(p.ID)) }
 	awayNote := func() string {
 		if away := awayTroops(); away > 0 {
-			return fmt.Sprintf(" Another %s of our soldiers are away on campaign or on the road home, and cannot reach this fight.", game.FormatComma(away))
+			return fmt.Sprintf(" Another %s of our soldiers are away on campaign or on the homeward march, unable to reach this field.", game.FormatComma(away))
 		}
 		return ""
 	}
@@ -799,19 +799,19 @@ func (s *GameSession) endYearLocked() UIState {
 			case w.HasTradePact(p.ID, targetID):
 				tie = ", our trade partner"
 			}
-			consequence := "If we refuse, they have no other road. They may turn back, or force their way through and make war on us."
+			consequence := "Barred from this road, they have no other way round: they must either turn back or force a passage by arms."
 			if canGoAround {
-				consequence = "If we refuse, they have another road and will likely take it."
+				consequence = "If refused, they have another road open and will likely march around our borders."
 			}
 			desc := fmt.Sprintf(
-				"%s asks leave to march %s soldiers across our land to attack %s%s. Letting them pass will please %s and anger %s. Refusing will cool %s toward us. %s",
+				"%s asks leave to march %s soldiers across our territory against %s%s. Granting passage warms %s toward us while offending %s; refusing cools %s. %s",
 				atk.Name, game.FormatComma(troops), tgt.Name, tie,
 				atk.ShortName, tgt.ShortName, atk.ShortName, consequence,
 			)
 			rep := askPrompt(&PromptPayload{
 				picture:      art.OfMarch(w, attackerID),
 				Kind:         "transit",
-				Title:        "A request for passage",
+				Title:        "A petition for military passage",
 				Description:  desc,
 				AttackerName: atk.ShortName,
 				TargetName:   tgt.ShortName,
@@ -856,7 +856,7 @@ func (s *GameSession) endYearLocked() UIState {
 			dfn := w.Nations[ev.DefenderID]
 			if ev.IsMeetingEngagement {
 				battleAlerts = append(battleAlerts, fmt.Sprintf(
-					"Two armies have run into each other on the march %s: %s with %s soldiers and %s with %s.",
+					"Two advancing hosts have met upon the march %s: %s with %s soldiers and %s with %s.",
 					chronicle.TerrainPhrase(ev.Terrain), atk.ShortName, game.FormatComma(ev.AttackerTroops), dfn.ShortName, game.FormatComma(ev.DefenderTroops),
 				))
 			} else if ev.IsSurpriseAttack {
@@ -883,12 +883,12 @@ func (s *GameSession) endYearLocked() UIState {
 		MilitiaPrompt: func(ev game.BattleEvent, camp *game.Campaign, cap game.MilitiaCapability) int {
 			atk := w.Nations[ev.AttackerID]
 			desc := fmt.Sprintf(
-				"%s is marching %s soldiers %s. We have %s regular soldiers at home.%s Up to %s citizens can be called to arms for this year only. They fight bravely but poorly, and every one lost is a farmer or townsman.",
+				"%s marches %s soldiers %s. We have %s regular soldiers at home.%s Up to %s citizens may be called to arms for this season: stout-hearted in defense of their hearths, though raw in drill, and every man who falls is lost to plough or workshop.",
 				atk.Name, game.FormatComma(ev.AttackerTroops), chronicle.ObjectivePhrase(camp.Objective), game.FormatComma(ev.DefenderTroops), awayNote(), game.FormatComma(cap.MaxTroops),
 			)
 			desc += ev.SickWords()
 			if p.Provinces <= 1 {
-				desc += fmt.Sprintf(" %s is all we have left. If they win here, the realm falls.", p.Capital)
+				desc += fmt.Sprintf(" %s alone remains to us; should the enemy prevail here, the realm falls.", p.Capital)
 			}
 			rep := askPrompt(&PromptPayload{
 				picture:         art.OfThreat(w, ev),
@@ -908,13 +908,13 @@ func (s *GameSession) endYearLocked() UIState {
 			return min(rep.IntVal, cap.MaxTroops)
 		},
 		VisitPrompt: func(ev game.BattleEvent, camp *game.Campaign) bool {
-			title := "A battle is about to be joined"
+			title := "Battle is about to be joined"
 			if ev.IsSurpriseAttack {
-				title = "A surprise attack"
+				title = "A sudden invasion"
 			}
 			warn := ""
 			if camp.DistanceYears >= 2 && ev.PlayerSide == "attacker" {
-				warn = fmt.Sprintf("This front is a year's march away. If you go, %s will govern %s next spring while you travel home.",
+				warn = fmt.Sprintf("This front lies a full year's march from home; should you ride out, %s will govern %s next spring while you travel back.",
 					p.Deputy.Titled(), p.Capital)
 			}
 			var meeting string
@@ -926,7 +926,7 @@ func (s *GameSession) endYearLocked() UIState {
 				}
 				meeting = fmt.Sprintf("Our army of %s has met %s of %s %s.", game.FormatComma(ev.AttackerTroops), foeForce, foe.ShortName, chronicle.TerrainPhrase(ev.Terrain))
 				if camp.SickThisYear > 0 {
-					meeting += fmt.Sprintf(" Sickness in the camp had already killed %s.", game.FormatComma(camp.SickThisYear))
+					meeting += fmt.Sprintf(" Camp sickness had already carried off %s.", game.FormatComma(camp.SickThisYear))
 				}
 			} else {
 				foe := w.Nations[ev.AttackerID]
@@ -937,7 +937,7 @@ func (s *GameSession) endYearLocked() UIState {
 				meeting = fmt.Sprintf("%s has brought %s soldiers against our %s at home, %s.%s", foe.ShortName, game.FormatComma(ev.AttackerTroops), ours, chronicle.TerrainPhrase(ev.Terrain), awayNote())
 			}
 			meeting += ev.SickWords()
-			desc := fmt.Sprintf("%s You are in %s. If you ride out now, Gen. %s fights the first round and you take command from the second.",
+			desc := fmt.Sprintf("%s You are in %s. Should you ride out to the field, Gen. %s will direct the opening clash and yield command to you from the second round onward.",
 				meeting, p.Capital, p.General.Name)
 			rep := askPrompt(&PromptPayload{
 				picture:        art.OfThreat(w, ev),
@@ -1001,7 +1001,7 @@ func (s *GameSession) endYearLocked() UIState {
 				picture:     art.OfCamp(w, camp),
 				Kind:        "post_visit",
 				Title:       "The battle is over",
-				Description: fmt.Sprintf("The fighting against %s is done for this year. You may stay with the army into next season, leaving %s to govern %s, or ride home.", dfn.ShortName, p.Deputy.Titled(), p.Capital),
+				Description: fmt.Sprintf("The season's fighting against %s is over. You may winter in camp with the army, leaving %s to govern %s, or take the road home.", dfn.ShortName, p.Deputy.Titled(), p.Capital),
 			})
 			if rep.Aborted {
 				return false

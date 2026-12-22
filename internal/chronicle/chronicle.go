@@ -178,14 +178,14 @@ func plainDecline(raw, who string) (string, bool) {
 	switch {
 	case strings.Contains(raw, "SEVERE DECLINE"):
 		if who == "" {
-			return "We can no longer keep up what we have built. Roads, canals and offices are falling into ruin.", true
+			return "The realm can no longer maintain all that it has built; roads, canals, and public halls are falling into ruin.", true
 		}
-		return who + " is in decline. It can no longer keep up what it has built, and its works are falling into ruin.", true
+		return who + " has entered a steep decline; unable to maintain all it has built, it watches its public works fall into ruin.", true
 	case strings.Contains(raw, "MAINTENANCE CRISIS"):
 		if who == "" {
-			return "Upkeep cost more than the realm produced this year. Some of our roads and canals went unrepaired and fell into ruin.", true
+			return "Upkeep exceeded the realm's output this year, leaving roads and canals to crumble unrepaired.", true
 		}
-		return who + " could not pay for its own upkeep this year, and some of its works fell into ruin.", true
+		return who + " could not meet its yearly upkeep, leaving part of its public works to crumble into ruin.", true
 	}
 	return "", false
 }
@@ -265,7 +265,7 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 		if home == 0 {
 			guard = "We have no soldiers at home."
 		}
-		add("bad", "marshal", "%s marches %s men %s. %s",
+		add("bad", "marshal", "%s marches upon us with %s men %s. %s",
 			atk.ShortName, game.FormatComma(cp.TroopsCommitted), ObjectivePhrase(cp.Objective), guard)
 	}
 
@@ -275,7 +275,7 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 		if len(incoming) > 0 || len(w.EnemiesOf(p.ID)) > 0 {
 			tone = "bad"
 		}
-		add(tone, "marshal", "We hold nothing but %s. If it is taken, the realm falls and your rule ends.", p.Capital)
+		add(tone, "marshal", "We hold nothing but %s; should the city fall, the realm perishes with it.", p.Capital)
 	}
 
 	// 2. Wars.
@@ -288,9 +288,9 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 	if len(enemies) > 0 {
 		switch {
 		case p.StandingTroops == 0:
-			add("bad", "marshal", "We are at war with %s and have no army at all.", joinNames(enemies))
+			add("bad", "marshal", "We are at war with %s, yet have no army in the field.", joinNames(enemies))
 		case home < 1500 && len(incoming) == 0 && len(mine) == 0:
-			add("bad", "marshal", "We are at war with %s and have only %s soldiers.", joinNames(enemies), game.FormatComma(home))
+			add("bad", "marshal", "We are at war with %s, yet muster only %s soldiers at home.", joinNames(enemies), game.FormatComma(home))
 		case len(incoming) == 0:
 			add("warn", "envoys", "We remain at war with %s.", joinNames(enemies))
 		}
@@ -300,19 +300,19 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 	gb := game.EstimateGrainBalance(p, w, 1.0, -1.0)
 	switch {
 	case p.GrainStores < 1 && gb.Net < 0:
-		add("bad", "steward", "The granaries are empty and the harvest will not feed the people. Famine is upon us unless grain is bought.")
+		add("bad", "steward", "The public granaries stand empty and the coming harvest cannot feed the people; famine is certain unless grain is bought.")
 	case gb.Net < 0 && p.GrainStores+gb.Net < 0:
-		add("bad", "steward", "The harvest will fall short and the granaries cannot cover it. Buy grain or there will be hunger.")
+		add("bad", "steward", "The coming harvest will fall short of our needs, and the granaries hold too little to cover the dearth; buy grain before winter or hunger will follow.")
 	case gb.Net < 0:
-		add("warn", "steward", "We eat more grain than we grow. The granaries will cover it this year.")
+		add("warn", "steward", "Our people consume more grain than our fields yield, though the granaries hold enough to see us through this year.")
 	}
 
 	// 4. Coin.
 	switch {
 	case p.Treasury <= 0:
-		add("bad", "steward", "The treasury is empty.")
+		add("bad", "steward", "The treasury stands empty.")
 	case p.LastCoinNet < 0 && p.Treasury+p.LastCoinNet*2 < 0:
-		add("warn", "steward", "We spend more coin than we take in. The treasury will be empty within two years.")
+		add("warn", "steward", "Outlay exceeds revenue; at this pace the treasury will be exhausted within two years.")
 	}
 
 	// 5. The long descent: upkeep against output, and what would ease it.
@@ -327,28 +327,28 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 	stage := p.Greer.CollapseStage
 	switch {
 	case works.Tone == "bad" && stage >= 2:
-		aboutWorks("bad", "The realm is in decline. Upkeep takes more than we produce, and our roads and buildings are falling into ruin.")
+		aboutWorks("bad", "The realm is in decline: upkeep outstrips all that we produce, leaving our roads, aqueducts, and public halls to decay.")
 	case works.Tone == "bad":
-		aboutWorks("bad", "The upkeep of our roads and buildings now takes more than the realm produces. Left alone, this is how decline begins.")
+		aboutWorks("bad", "Maintaining our roads and public buildings now consumes more than the realm produces; left unaddressed, such overextension marks the onset of decline.")
 	case works.Tone == "warn" && (stage >= 1 || p.Greer.Capital <= p.Greer.LastCapital-0.5):
-		aboutWorks("warn", "We can only just keep up our roads and buildings. One bad harvest would leave repairs undone.")
+		aboutWorks("warn", "Our revenues barely suffice to keep our roads and public works in repair; a single lean harvest would leave them to decay.")
 	case stage >= 2:
-		aboutWorks("good", "The realm is recovering. The upkeep of our roads and buildings is covered again.")
+		aboutWorks("good", "The realm is recovering its footing; our yearly output once more covers the upkeep of our public works.")
 	case works.Tone == "good" && p.Policy.CapitalStance == "retrench":
-		aboutWorks("good", "We have let enough of our public works go. What remains can be kept up.")
+		aboutWorks("good", "Retrenchment has done its work: having relinquished our costliest obligations, we can readily maintain what remains.")
 	}
 
 	// 6. Order.
 	switch {
 	case p.Stability < 25:
-		add("bad", "steward", "The people are close to revolt.")
+		add("bad", "steward", "The commons stand on the brink of revolt.")
 	case p.Stability < 40:
-		add("warn", "steward", "The people are restless.")
+		add("warn", "steward", "Discontent stirs among the commons.")
 	}
 	if p.SlaveUnrest >= 60 {
-		add("bad", "steward", "The slaves are close to rising.")
+		add("bad", "steward", "Servile insurrection threatens across the estates.")
 	} else if p.SlaveUnrest >= 45 {
-		add("warn", "steward", "There is dangerous unrest among the slaves.")
+		add("warn", "steward", "Dangerous unrest simmers among the bound laborers.")
 	}
 
 	// 7. Faith.
@@ -359,18 +359,18 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 				holders = append(holders, w.Nations[nid].ShortName)
 			}
 		}
-		add("bad", "envoys", "%d of our priests are held captive by %s. The priesthood grows angrier every year they are not ransomed.",
+		add("bad", "envoys", "%d of our priests languish in captivity in %s; every year they go unransomed deepens the anger of the temple.",
 			total, joinNames(holders))
 	}
 	if req := p.Religion.PendingRequest; req != nil {
 		if req.Accepted {
 			add("", "temple", "We are sworn to a sacred mandate: %s (%d %s left).", req.Title, req.YearsLeft, plural(req.YearsLeft, "year", "years"))
 		} else {
-			add("warn", "temple", "The priests ask a favour of you: %s. They await an answer.", req.Title)
+			add("warn", "temple", "The priesthood petitions the throne: %s. The temple awaits your answer.", req.Title)
 		}
 	}
 	if p.Religion.PriesthoodSatisfaction < 30 {
-		add("warn", "temple", "The priesthood is angry with the throne.")
+		add("warn", "temple", "The priesthood is deeply estranged from the throne.")
 	}
 
 	// 7b. A rival's zealous faith among our own people.
@@ -381,7 +381,7 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 		}
 		if chance := game.FifthColumnChance(other, p); chance >= 0.15 {
 			faith := game.Religions[other.Religion.StateReligionID]
-			add("warn", "temple", "%.0f in every hundred of our people follow %s, the faith of %s. If %s comes to take our land, some of them may act for it.",
+			add("warn", "temple", "%.0f in every hundred of our people follow %s, the faith of %s. Should %s invade our borders, zealots within the walls may aid the enemy.",
 				p.Religion.FaithShares[faith.ID]*100, game.FaithWords(faith.ID), other.ShortName, other.ShortName)
 		}
 	}
@@ -390,7 +390,7 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 	for _, cp := range mine {
 		dfn := w.Nations[cp.DefenderID]
 		if cp.MarchYearsLeft > 0 {
-			add("", "marshal", "Our army of %s under %s is on the march toward %s and will not arrive this year.",
+			add("", "marshal", "Our host of %s under %s marches toward %s; the road is long, and it will not reach the frontier before year's end.",
 				game.FormatComma(cp.TroopsCommitted), cp.GeneralName, dfn.ShortName)
 			continue
 		}
@@ -399,16 +399,16 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 	}
 	for _, r := range w.ReturningArmies {
 		if r.NationID == p.ID {
-			add("", "marshal", "%s of our soldiers are marching home from %s and will not arrive until next spring.",
+			add("", "marshal", "%s of our soldiers are on the homeward march from %s, due back in the spring.",
 				game.FormatComma(r.Troops), w.Nations[r.From].ShortName)
 		}
 	}
 	if p.ReformTargetID != nil && p.ReformYearsLeft > 0 {
-		add("", "marshal", "The army is being reformed (%d %s left).", p.ReformYearsLeft, plural(p.ReformYearsLeft, "year", "years"))
+		add("", "marshal", "Reorganization of the army proceeds (%d %s remaining).", p.ReformYearsLeft, plural(p.ReformYearsLeft, "year", "years"))
 	}
 
 	if len(out) == 0 {
-		add("good", "", "All is calm. The granaries are stocked and the provinces are quiet.")
+		add("good", "", "Peace holds across the provinces, and the public granaries are well stocked.")
 	}
 	return out
 }
@@ -512,22 +512,22 @@ func battleStory(w *game.WorldState, pid string, br game.BattleResult) BattleSto
 	switch {
 	case br.WinnerSide == "draw":
 		st.Outcome, st.Title = "draw", "Stalemate with "+foe
-		turn = "neither side would give way"
+		turn = "neither line would yield the ground"
 	case won && playerAttacks:
 		st.Outcome, st.Title = "won", "Victory over "+foe
 		turn = "we carried the field"
 	case won:
 		st.Outcome, st.Title = "won", foe+" is thrown back"
-		turn = "the invaders were thrown back"
+		turn = "the invaders were driven back"
 	case playerAttacks:
 		st.Outcome, st.Title = "lost", "Defeat against "+foe
-		turn = "our army was beaten"
+		turn = "our host was driven from the field"
 	default:
 		st.Outcome, st.Title = "lost", foe+" breaks our defence"
-		turn = "our defenders were broken"
+		turn = "our defensive line was broken"
 	}
 	if br.OverwhelmingVictory {
-		turn += " and the loser's line collapsed in rout"
+		turn += ", the vanquished ranks dissolving into rout"
 	}
 
 	opening := "Our army met " + foe
@@ -535,20 +535,20 @@ func battleStory(w *game.WorldState, pid string, br game.BattleResult) BattleSto
 		opening = "Our defenders met " + foe
 	}
 	if br.IsMeetingEngagement {
-		opening = "Our army ran into " + foe + " on the march"
+		opening = "Our vanguard collided with " + foe + " upon the march"
 	}
 	rounds := fmt.Sprintf("%d %s", br.RoundsFought, plural(br.RoundsFought, "round", "rounds"))
-	st.Text = fmt.Sprintf("%s %s. After %s of fighting %s. We lost %s; they lost %s.",
+	st.Text = fmt.Sprintf("%s %s. After %s of fighting, %s. Our losses numbered %s; theirs, %s.",
 		opening, TerrainPhrase(br.Terrain), rounds, turn, lossPhrase(myLost, myCap), lossPhrase(foeLost, foeCap))
 	mySick := br.DefenderSick
 	if playerAttacks {
 		mySick = br.AttackerSick
 	}
 	if mySick > 0 {
-		st.Text += fmt.Sprintf(" %s of our men were too sick to fight at first.", game.FormatComma(mySick))
+		st.Text += fmt.Sprintf(" Camp sickness kept %s of our men out of the opening clash.", game.FormatComma(mySick))
 	}
 	if br.PlayerVisitedLate {
-		st.Text += " You reached the field after the first clash."
+		st.Text += " You rode onto the field only after the first engagement."
 	}
 
 	if br.ModifiersSummary != "" {
@@ -1002,25 +1002,25 @@ func BuildEpitaph(w *game.WorldState, p *game.Nation) *Epitaph {
 		fmt.Fprintf(&sb, "%s endured. ", p.Name)
 		switch {
 		case nowProv > startProv:
-			fmt.Fprintf(&sb, "It grew from %d provinces to %d. ", startProv, nowProv)
+			fmt.Fprintf(&sb, "Its dominion grew from %d provinces to %d. ", startProv, nowProv)
 		case nowProv < startProv:
-			fmt.Fprintf(&sb, "It shrank from %d provinces to %d. ", startProv, nowProv)
+			fmt.Fprintf(&sb, "Its territory shrank from %d provinces to %d. ", startProv, nowProv)
 		default:
-			fmt.Fprintf(&sb, "It holds the same %d provinces you inherited. ", nowProv)
+			fmt.Fprintf(&sb, "It held fast to the %d provinces you inherited. ", nowProv)
 		}
 		switch {
 		case nowPop > startPop*1.08:
 			sb.WriteString("Its people are more numerous than at your accession. ")
 		case nowPop < startPop*0.92:
-			sb.WriteString("Its people are fewer than at your accession. ")
+			sb.WriteString("Its people are fewer than when you took up the rule. ")
 		}
 		switch p.Greer.CollapseStage {
 		case 0:
-			sb.WriteString("Its roads and granaries are sound, and what was built can still be kept.")
+			sb.WriteString("Its roads, aqueducts, and granaries remain sound, well within the means of the land to sustain.")
 		case 1:
-			sb.WriteString("It has built as much as it can afford to keep, and no more.")
+			sb.WriteString("Its public works now stand at the outer limit of what the land can sustain.")
 		default:
-			sb.WriteString("It carries more than it can maintain, and the ruin has already begun.")
+			sb.WriteString("Yet its works now exceed what the land can maintain, leaving the first marks of ruin across the provinces.")
 		}
 	}
 	ep.Verdict = sb.String()

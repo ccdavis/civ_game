@@ -77,12 +77,12 @@ func quoteRepairs(nation *Nation, world *WorldState) (points, coin, timber float
 func fundRepairs(nation *Nation, world *WorldState) (bool, string) {
 	points, coin, timber := quoteRepairs(nation, world)
 	if nation.Treasury < coin {
-		return false, fmt.Sprintf("Need %.0f %s to pay for repairs (have %.0f).", coin, nation.CurrencyName, nation.Treasury)
+		return false, fmt.Sprintf("Hiring repair gangs requires %.0f %s (treasury holds %.0f).", coin, nation.CurrencyName, nation.Treasury)
 	}
 	nation.Treasury -= coin
 	nation.Greer.Forests -= timber
 	nation.RepairFund += points
-	return true, fmt.Sprintf("Masons and carpenters are hired for the year (-%.0f %s).", coin, nation.CurrencyName)
+	return true, fmt.Sprintf("Masons and timber-wrights have been hired for the year (-%.0f %s).", coin, nation.CurrencyName)
 }
 
 // PayForRepairs has the treasury bear part of the year's upkeep. It buys a year, not a cure.
@@ -96,9 +96,9 @@ func PayForRepairs(nation *Nation, world *WorldState) (bool, string) {
 	}
 	world.TurnActionsUsed = append(world.TurnActionsUsed, "repairs")
 	if margin(nation, world) < 0 {
-		return true, msg + " It will slow the decay, but not stop it."
+		return true, msg + " Their labor will slow the decay, though it cannot halt it altogether."
 	}
-	return true, msg + " Unless the year goes badly, upkeep will be covered."
+	return true, msg + " Barring misfortune, the year's upkeep is now provided for."
 }
 
 // margin is what a realm has to spare after upkeep, as a share of that upkeep, in an ordinary year.
@@ -167,30 +167,30 @@ func ReportOnWorks(world *WorldState, nation *Nation) WorksReport {
 	if was := n.Greer.LastCapital; was > 0 {
 		switch change := n.Greer.Capital - was; {
 		case change <= -4:
-			r.State += ", and much was lost last year"
+			r.State += ", having suffered heavy decay last year"
 		case change <= -0.5:
-			r.State += ", and some were lost last year"
+			r.State += ", having lost ground last year"
 		case change >= 0.5:
-			r.State += ", and they grew last year"
+			r.State += ", having grown over the past year"
 		default:
-			r.State += ", and they held steady last year"
+			r.State += ", standing much as they did a year ago"
 		}
 	}
 	switch {
 	case m < 0:
 		r.Tone = "bad"
-		r.State += ". Their upkeep takes more than the realm produces, and what is not repaired falls into ruin."
+		r.State += ". Their upkeep now consumes more than the realm produces, leaving neglected works to crumble into ruin."
 	case m < safeMargin:
 		r.Tone = "warn"
-		r.State += ". We can only just keep them up. One bad harvest would leave repairs undone."
+		r.State += ". Revenues barely suffice to maintain them; a single lean harvest would leave repairs undone."
 	case m < 0.40:
-		r.State += ". Their upkeep is covered, with a fair margin to spare."
+		r.State += ". Their upkeep is met with a comfortable margin to spare."
 	default:
-		r.State += ". Their upkeep is easily covered."
+		r.State += ". Their upkeep is easily borne by the realm."
 	}
 
 	if nation.RepairFund > 0 {
-		r.State += " Repairs are paid for, this year only."
+		r.State += " Emergency repairs have been funded for this year only."
 	}
 
 	// What weighs on them.
@@ -207,16 +207,16 @@ func ReportOnWorks(world *WorldState, nation *Nation) WorksReport {
 		}
 		return "very little"
 	}
-	r.Weighs = fmt.Sprintf("Most of the upkeep goes to the roads and buildings themselves. The army, ships and walls take %s of it.", part(bd.MaintMilitary))
+	r.Weighs = fmt.Sprintf("The greater part of our upkeep goes to roads, canals, and public halls; the army, fleet, and walls claim %s of the whole.", part(bd.MaintMilitary))
 	if bd.MaintComplexity >= bd.Maintenance*0.06 {
-		r.Weighs += " There are now so many that managing them is a burden in itself."
+		r.Weighs += " So wide has the fabric of the state grown that its administration has become a burden in itself."
 	}
 	if bd.DepletionOverheadPct >= 4 {
 		scarce := "ore"
 		if n.Greer.Forests < 55 {
 			scarce = "timber"
 		}
-		r.Weighs += fmt.Sprintf(" Scarce %s makes every repair dearer.", scarce)
+		r.Weighs += fmt.Sprintf(" Scarcity of %s makes every repair dearer.", scarce)
 	}
 
 	if m < safeMargin { // with plenty to spare there is nothing to advise
@@ -228,13 +228,13 @@ func ReportOnWorks(world *WorldState, nation *Nation) WorksReport {
 	r.RepairCoin = coin
 	switch {
 	case m >= safeMargin:
-		r.RepairNote = "Not needed: upkeep is covered."
+		r.RepairNote = "Unnecessary while ordinary output covers upkeep."
 	case bd.Surplus >= 0:
-		r.RepairNote = "Guards against a bad harvest, this year only."
+		r.RepairNote = "Provides a safeguard against a poor harvest for this year only."
 	case bd.Surplus+points >= 0:
-		r.RepairNote = "Would cover this year's shortfall, but not next year's."
+		r.RepairNote = "Covers this year's deficit from the treasury, though next year's burden remains."
 	default:
-		r.RepairNote = "Would cover part of this year's shortfall."
+		r.RepairNote = "Offsets part of this year's deficit, slowing the decay."
 	}
 	return r
 }
@@ -254,7 +254,7 @@ func worksHelp(world *WorldState, n *Nation, now GreerBreakdown) []WorksHelp {
 	}
 
 	if n.Policy.CapitalStance != "retrench" {
-		add("Letting some works go. It eases upkeep more every year it is kept up.", false, func(c *Nation) {
+		add("Letting some works go. Abandoning lesser roads and buildings steadily lightens our yearly burden.", false, func(c *Nation) {
 			for range 2 {
 				c.Greer.Capital += worksChange(c.Greer, "retrench", 0, 1)
 			}
@@ -268,7 +268,7 @@ func worksHelp(world *WorldState, n *Nation, now GreerBreakdown) []WorksHelp {
 	}
 	for _, id := range OrderedNeighbors(n.ID) {
 		if o := world.Nations[id]; o != nil && o.Alive && !world.AtWar(n.ID, id) && !world.HasTradePact(n.ID, id) {
-			addGain("Another trade pact.", outMult)
+			addGain("Concluding another trade pact with a neighboring power.", outMult)
 			break
 		}
 	}
@@ -280,22 +280,22 @@ func worksHelp(world *WorldState, n *Nation, now GreerBreakdown) []WorksHelp {
 		for i, e := range enemies {
 			names[i] = world.Nations[e].ShortName
 		}
-		addGain(fmt.Sprintf("Peace with %s. War disrupts the fields and workshops.", strings.Join(names, " or ")), gain)
+		addGain(fmt.Sprintf("Making peace with %s. War disrupts field and workshop alike.", strings.Join(names, " or ")), gain)
 	}
 	if n.Stability < 60 {
-		add("Calmer people. A festival or lower taxes would have them working again.", false, func(c *Nation) { c.Stability += 8 })
+		add("Restoring civic quiet. Lower taxes or a public festival would steady labor across town and countryside.", false, func(c *Nation) { c.Stability += 8 })
 	}
 	if n.Greer.SoilFertility < 75 {
-		add("Better soil. Improve the farmland or rest the fields.", true, func(c *Nation) { c.Greer.SoilFertility += 8 })
+		add("Restoring tired soil. Irrigation works or fallow rotation will replenish the fields.", true, func(c *Nation) { c.Greer.SoilFertility += 8 })
 	}
 	if n.Greer.Forests < 55 {
-		add("More forest, for timber. Building nothing new and resting the fields let it grow back.", true, func(c *Nation) { c.Greer.Forests += 8 })
+		add("Replenishing the woodlands for timber. Pausing new construction and resting the land let the forests recover.", true, func(c *Nation) { c.Greer.Forests += 8 })
 	}
 	if n.Tech.Civic < 5 && n.Tech.Focus != "civic" {
-		add("Learning in civics and finance, which makes everything cheaper to run.", true, func(c *Nation) { c.Tech.Civic++ })
+		add("Advancing civic and fiscal scholarship, which renders public administration thriftier.", true, func(c *Nation) { c.Tech.Civic++ })
 	}
 	if n.StandingTroops >= 2000 {
-		add("A smaller army, by a thousand soldiers.", false, func(c *Nation) { c.StandingTroops -= 1000 })
+		add("Keeping a smaller army by disbanding a thousand soldiers.", false, func(c *Nation) { c.StandingTroops -= 1000 })
 	}
 
 	all = slices.DeleteFunc(all, func(h WorksHelp) bool { return h.Size == "" })
@@ -329,35 +329,35 @@ func (r *WorksReport) stanceHints(world *WorldState, n *Nation, now, surplus flo
 
 	switch ahead := last(projectMargins(n, world, "expand", years)); {
 	case surplus <= 3.0:
-		r.Stances["expand"] = "There is nothing to spare to build with."
+		r.Stances["expand"] = "The realm has no surplus with which to build."
 	case ahead < thinMargin:
-		r.Stances["expand"] = "We could not carry it for long."
+		r.Stances["expand"] = "New works would soon outrun our means to maintain them."
 	case ahead < 0.30:
-		r.Stances["expand"] = "We could carry a little more, but only a little."
+		r.Stances["expand"] = "The realm can bear modest new construction, though little more."
 	default:
-		r.Stances["expand"] = "We can well afford it for some years."
+		r.Stances["expand"] = "Our surplus can sustain new construction for years to come."
 	}
 
 	switch ahead := last(projectMargins(n, world, "maintain", years)); {
 	case now < 0:
-		r.Stances["maintain"] = "They will go on crumbling."
+		r.Stances["maintain"] = "Existing works will continue to fall into decay."
 	case ahead < 0:
-		r.Stances["maintain"] = "Upkeep will outrun us within a few years."
+		r.Stances["maintain"] = "Upkeep will outstrip our output within a few years."
 	case ahead < safeMargin:
-		r.Stances["maintain"] = "We can just manage it, in ordinary years."
+		r.Stances["maintain"] = "Adequate in fair years, though vulnerable to a poor harvest."
 	default:
-		r.Stances["maintain"] = "We can keep this up."
+		r.Stances["maintain"] = "Well within the realm's means to sustain."
 	}
 
-	hint := "It would help, but not soon make us safe."
+	hint := "Retrenchment would lighten the burden, though not enough on its own to restore safety soon."
 	for i, m := range projectMargins(n, world, "retrench", years) {
 		if m >= safeMargin {
-			hint = fmt.Sprintf("Upkeep would be safely covered in about %d %s.", i+1, Pluralize(i+1, "year", "years"))
+			hint = fmt.Sprintf("Upkeep would return to a safe margin in roughly %d %s.", i+1, Pluralize(i+1, "year", "years"))
 			break
 		}
 	}
 	if now >= safeMargin {
-		hint = "There is no need of it now."
+		hint = "Unnecessary while upkeep is well covered."
 	}
 	r.Stances["retrench"] = hint
 }
