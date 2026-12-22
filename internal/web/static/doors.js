@@ -197,7 +197,7 @@
           ${field("agronomy", "Agronomy", t.agronomy, t.agronomy_progress, "Better harvests and healthier soil.")}
           ${field("mechanics", "Mechanics and craft", t.mechanics, t.mechanics_progress, "More craft output, cheaper upkeep, better siegecraft.")}
           ${field("civic", "Civics and finance", t.civic, t.civic_progress, "More coin in circulation and less waste in government.")}
-          ${field("philosophy", "Philosophy and medicine", t.philosophy, t.philosophy_progress, "Milder plagues and quicker learning.")}
+          ${field("philosophy", "Philosophy and medicine", t.philosophy, t.philosophy_progress, "Milder plagues, healthier armies and quicker learning.")}
           ${choice({ key: key(), label: "Nothing", note: "The scholars follow their own interests.", act: "tech", a: "focus", b: "none", selected: t.focus === "none", toggle: true, cls: "opt" })}
         </div>
         ${options("What the throne pays them", key, patron, [
@@ -423,7 +423,7 @@
       return doorPage(ui, {
         title: "Armies in the field", who, status,
         body: `
-          ${mine.map((cp) => `<div class="said"><p>${int(cp.troops_committed)} soldiers under ${cp.ruler_present ? "your own command" : `Gen. ${esc(cp.general_name)}`} ${cp.march_years_left > 0 ? `are on the road to ${esc(cp.defender_name)} and will not arrive until next year. They go` : `are in the field against ${esc(cp.defender_name)}`} ${aimWords(cp.objective)}.${cp.progress > 0 ? ` The campaign is ${Math.round(cp.progress)}% won.` : ""}</p>
+          ${mine.map((cp) => `<div class="said"><p>${int(cp.troops_committed)} soldiers under ${cp.ruler_present ? "your own command" : `Gen. ${esc(cp.general_name)}`} ${cp.march_years_left > 0 ? `are on the road to ${esc(cp.defender_name)} and will not arrive until next year. They go` : `are in the field against ${esc(cp.defender_name)}`} ${aimWords(cp.objective)}.${cp.progress > 0 ? ` The campaign is ${Math.round(cp.progress)}% won.` : ""}${cp.dead_of_sickness > 0 ? ` Sickness has killed ${int(cp.dead_of_sickness)} since they set out.` : ""}</p>
             <div class="btn-row" style="margin-top:6px">${sure(`recall:${cp.id}`, "Recall this army", "recall", cp.id)}</div></div>`).join("")}
           ${coming.map((cp) => `<div class="said bad">${esc(cp.attacker_name)} is marching ${int(cp.troops_committed)} soldiers against us ${aimWords(cp.objective)}.${cp.progress > 0 ? ` Their campaign is ${Math.round(cp.progress)}% won.` : ""}</div>`).join("")}
           ${(p.returning_armies || []).map((r) => `<div class="said">${int(r.troops)} soldiers${r.fleet ? ` and ${r.fleet} warships` : ""} are on their way home from ${esc(r.from)}. They will not arrive until next spring and cannot fight this year.</div>`).join("")}

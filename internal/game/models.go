@@ -163,7 +163,12 @@ type Campaign struct {
 	MarchYearsLeft int `json:"march_years_left,omitempty"`
 	YearsAway      int `json:"years_away,omitempty"`
 	sentHome       bool
-	SurpriseAttack bool     `json:"surprise_attack"`
+	SurpriseAttack bool `json:"surprise_attack"`
+	// DeadOfSickness counts all the campaign has lost to disease; SickThisYear only an epidemic in
+	// this year's camp (see sickness.go).
+	DeadOfSickness int      `json:"dead_of_sickness,omitempty"`
+	SickThisYear   int      `json:"sick_this_year,omitempty"`
+	unfit          int      // sick but recovering: they miss the first round of this year's battle
 	TransitPath    []string `json:"transit_path,omitempty"`
 }
 
@@ -920,6 +925,9 @@ type BattleEvent struct {
 	// co-religionists of the attacker acting from inside; FifthColumn tells what they did.
 	WallsBetrayed float64
 	FifthColumn   string
+	// AttackerSick and DefenderSick are soldiers, counted among the troops above, too sick to fight the
+	// first round (see sickness.go).
+	AttackerSick, DefenderSick int
 }
 
 // Tribute represents an annual war tribute paid by a tributary to an overlord.
@@ -984,6 +992,8 @@ type WorldState struct {
 
 	// tributePaid is what each tributary has paid in tributeYear (see settleTribute); never saved.
 	tributePaid map[string]float64
+	// unfitAtHome is the share of each invaded realm's garrison sick this season; never saved.
+	unfitAtHome map[string]float64
 	tributeYear int
 }
 

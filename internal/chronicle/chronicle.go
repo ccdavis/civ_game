@@ -540,6 +540,13 @@ func battleStory(w *game.WorldState, pid string, br game.BattleResult) BattleSto
 	rounds := fmt.Sprintf("%d %s", br.RoundsFought, plural(br.RoundsFought, "round", "rounds"))
 	st.Text = fmt.Sprintf("%s %s. After %s of fighting %s. We lost %s; they lost %s.",
 		opening, TerrainPhrase(br.Terrain), rounds, turn, lossPhrase(myLost, myCap), lossPhrase(foeLost, foeCap))
+	mySick := br.DefenderSick
+	if playerAttacks {
+		mySick = br.AttackerSick
+	}
+	if mySick > 0 {
+		st.Text += fmt.Sprintf(" %s of our men were too sick to fight at first.", game.FormatComma(mySick))
+	}
 	if br.PlayerVisitedLate {
 		st.Text += " You reached the field after the first clash."
 	}
@@ -668,6 +675,8 @@ func rankPlayerNote(raw string, p *game.Nation) (int, string) {
 		return 2, "good"
 	case containsAny(raw, "RAID SUCCEEDED", "TEMPLE RAIDED"):
 		return sided(2)
+	case strings.Contains(raw, "SICKNESS IN THE CAMP"):
+		return 2, "bad"
 	case containsAny(raw, "WAR DECLARED", "SURPRISE ATTACK", "CAPTIVE PRIESTS", "RELIGIOUS DISCORD", "ALLIANCE BROKEN", "ALLIANCE SHATTERED", "EXPOSED", "BLOW-BACK", "RETALIATION"):
 		return 2, "bad"
 	case containsAny(raw, "PEACE", "ALLIANCE HONORED", "ALLIANCE FORGED", "LIBERATED", "RANSOMED", "FULFILLED", "RELIGIOUS REVIVAL"):
@@ -698,7 +707,7 @@ func rankWorldNote(raw string) int {
 		return 2
 	case containsAny(raw, "DECLINE", "CRISIS", "FAMINE", "plague", "Plague", "PLAGUE", "EARTHQUAKE", "UPRISING", "FLOOD"):
 		return 3
-	case containsAny(raw, "FIFTH COLUMN", "RELIGIOUS STRIFE"):
+	case containsAny(raw, "FIFTH COLUMN", "RELIGIOUS STRIFE", "SICKNESS IN THE CAMP"):
 		return 3
 	case containsAny(raw, "ALLIANCE FORGED", "failed three times running", "SABOTAGE:", "MISSION:"):
 		return 5

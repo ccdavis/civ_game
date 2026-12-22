@@ -163,15 +163,16 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 			medMitigation *= 0.88
 		}
 		loss := rng.Uniform(0.05, 0.12) * medMitigation
+		civiliansBefore := nation.UrbanFree + nation.Smallholders + nation.Slaves
 		lostUrban := nation.UrbanFree * (loss * 1.25)
 		lostSmall := nation.Smallholders * (loss * 0.75)
 		lostSlaves := nation.Slaves * (loss * 1.15)
 		nation.UrbanFree -= lostUrban
 		nation.Smallholders -= lostSmall
 		nation.Slaves -= lostSlaves
-		troopsLost := min(nation.StandingTroops, int(float64(nation.StandingTroops)*(loss*0.7)))
-		nation.StandingTroops = max(0, nation.StandingTroops-troopsLost)
-		nation.RemoveTroopsProportionally(troopsLost)
+		// The army is struck as hard as the people it is drawn from.
+		share := (lostUrban + lostSmall + lostSlaves) / math.Max(1.0, civiliansBefore)
+		troopsLost := world.plagueInTheRanks(nation, share)
 		nation.ScaleCaptives("", 1.0-loss)
 		world.SyncCaptiveMaps()
 		nation.LastDeathsK = RoundTo(nation.LastDeathsK+lostUrban+lostSmall+lostSlaves+float64(troopsLost)/1000.0, 2)
@@ -193,8 +194,8 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 		nation.Stability = Clamp(nation.Stability-stabLoss, 0.0, 100.0)
 		nation.PlagueCooldown = 3
 		notes = append(notes, fmt.Sprintf(
-			"PLAGUE in %s! Pestilence swept crowded quarters, claiming ~%.1f%% of the populace and shaking civic morale.%s",
-			nation.Capital, loss*100, relPlagueNote,
+			"PLAGUE in %s! Pestilence swept crowded quarters, claiming ~%.1f%% of the populace and %s soldiers, and shaking civic morale.%s",
+			nation.Capital, share*100, FormatComma(troopsLost), relPlagueNote,
 		))
 		return notes
 	}

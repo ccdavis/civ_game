@@ -56,6 +56,7 @@ type CampaignDTO struct {
 	Terrain         string  `json:"terrain"`
 	RulerPresent    bool    `json:"ruler_present"`
 	GeneralName     string  `json:"general_name"`
+	DeadOfSickness  int     `json:"dead_of_sickness"`
 	MarchYearsLeft  int     `json:"march_years_left"` // above zero: still on the road, no battle yet
 }
 

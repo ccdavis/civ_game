@@ -161,6 +161,13 @@ func CampaignCounsel(world *WorldState, targetID, objective, transitID string, t
 	if GoesBySea(route, objective) && (objective == "conquer_border" || objective == "besiege_capital") {
 		lines = append(lines, "The fighting takes as long as it would on land, most likely two years. The army and its ships stay there until it is done, and are home by the spring after.")
 	}
+	if objective == "besiege_capital" {
+		if campCare(p) <= 0.7 {
+			lines = append(lines, "Sieges breed sickness, but our physicians and orderly camps will keep down the worst of it.")
+		} else {
+			lines = append(lines, "Sieges breed sickness. We will lose some men to it, and could lose a great many, the more so the longer it lasts.")
+		}
+	}
 	if rulerLeads {
 		lines = append(lines, fmt.Sprintf("While you are away %s will govern as they see fit.", p.Deputy.Titled()))
 	}

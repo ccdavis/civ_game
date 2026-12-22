@@ -245,7 +245,7 @@ func TestHomeDefenceSaysWhoIsAway(t *testing.T) {
 		case "militia":
 			sawMilitia = true
 			if !strings.Contains(pr.Description, "We have 2,500 regular soldiers at home.") ||
-				!strings.Contains(pr.Description, "Another 4,000 of our soldiers are away") {
+				!strings.Contains(pr.Description, "Another "+game.FormatComma(w.Nations["orestia"].StandingTroops-2500)+" of our soldiers are away") {
 				t.Fatalf("the militia call should give both numbers, got: %q", pr.Description)
 			}
 			st = s.RespondPrompt(false, pr.MilitiaMax, "")
@@ -254,8 +254,8 @@ func TestHomeDefenceSaysWhoIsAway(t *testing.T) {
 		case "tactic":
 			if pr.Me.MilitiaTroops > 0 {
 				sawBattle = true
-				if pr.AwayTroops != 4000 {
-					t.Fatalf("home-defence battle should report 4,000 away, got %d", pr.AwayTroops)
+				if pr.AwayTroops != w.Nations["orestia"].StandingTroops-w.GarrisonAtHome("orestia") || pr.AwayTroops < 3000 {
+					t.Fatalf("home-defence battle should report the 4,000 sent, less the sick, as away, got %d", pr.AwayTroops)
 				}
 				if pr.Me.RegularTroops > 2500 {
 					t.Fatalf("only the 2,500 at home may fight here, got %d regulars", pr.Me.RegularTroops)

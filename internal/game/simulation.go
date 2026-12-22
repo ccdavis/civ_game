@@ -1387,6 +1387,9 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 	// Order of the year: armies sent at the spring council have already left. Every battle of the
 	// season is then fought with whoever is where they were when the season began. An army whose
 	// campaign ends this year spends the rest of it marching home and defends nothing until next year.
+	sick, sickNews := world.campaignSickness()
+	summary.PlayerNotes = append(summary.PlayerNotes, sick...)
+	summary.WorldNews = append(summary.WorldNews, sickNews...)
 	world.BeginCampaignSeason()
 	battlePairs := BuildBattleEventsWithInterceptions(world, rng)
 	rulerBusyThisSeason := player.RulerLocation != "capital"
@@ -1490,6 +1493,11 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 		}
 		result := ResolveBattle(world, ev, rng, playerVisits, tc, pbb)
 		summary.BattleResults = append(summary.BattleResults, result)
+		if counterCamp != nil { // a meeting on the road: the garrisons at home had no part in it
+			camp.unfit, counterCamp.unfit = 0, 0
+		} else {
+			world.battleFought(camp)
+		}
 
 		// What each side learns from the result (see lessons.go). When two marching armies met,
 		// both were attacking, so the loser of the meeting counts it as a failed attack.

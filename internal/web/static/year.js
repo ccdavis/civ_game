@@ -74,7 +74,7 @@
         <h3>${esc(title)}</h3>
         <div class="row"><span>Soldiers</span><div class="measure ${cls}" aria-hidden="true"><i style="width:${Math.min(100, (side.Troops / maxTroops) * 100).toFixed(1)}%"></i></div><span>${int(side.Troops)}</span></div>
         <div class="row"><span>Morale</span><div class="measure ${cls}" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, side.Morale)).toFixed(1)}%"></i></div><span>${Math.round(side.Morale)}</span></div>
-        <p class="soft">${makeup}${K.cap(words.drill(side.Training))}. ${esc(doc ? doc.name : "")}${side.Fortifications > 0 ? `. Behind ${words.forts(side.Fortifications)} walls` : ""}.${away > 0 ? ` Another ${int(away)} of our soldiers are away on campaign or on the road home, and cannot reach this fight.` : ""}</p>
+        <p class="soft">${makeup}${K.cap(words.drill(side.Training))}. ${esc(doc ? doc.name : "")}${side.Fortifications > 0 ? `. Behind ${words.forts(side.Fortifications)} walls` : ""}.${side.Sick > 0 ? ` Another ${int(side.Sick)} lie sick and miss this round.` : ""}${away > 0 ? ` Another ${int(away)} of our soldiers are away on campaign or on the road home, and cannot reach this fight.` : ""}</p>
       </div>`;
   }
 

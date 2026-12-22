@@ -896,7 +896,7 @@ func (c *CLI) menuTech(p *game.Nation) {
 				{"agronomy", "Agronomy — plows, crop rotation, irrigation (boosts grain & soil recovery)."},
 				{"mechanics", "Mechanics & Craft — watermills, cranes, siegecraft, metallurgy (boosts craft & lowers maint)."},
 				{"civic", "Civic & Finance — surveying, granaries, coinage, roads (boosts monetization & cuts maint)."},
-				{"philosophy", "Natural Philosophy & Medicine — clinics, sanitation, navigation (softens plagues, aids research)."},
+				{"philosophy", "Natural Philosophy & Medicine — clinics, sanitation, navigation (softens plagues & camp sickness, aids research)."},
 				{"none", "None — pause state scholarship."},
 			}, t.Focus)
 		case "2":
@@ -1119,8 +1119,11 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 					leaderTxt = "Ruler leading"
 				}
 				where := ""
+				if cp.DeadOfSickness > 0 {
+					where = fmt.Sprintf(", %s dead of sickness", game.FormatComma(cp.DeadOfSickness))
+				}
 				if cp.MarchYearsLeft > 0 {
-					where = ", still on the road: arrives next year"
+					where += ", still on the road: arrives next year"
 				}
 				c.printf("    - %s: vs %s (%s, %s troops%s, progress %.0f%%, %s%s)\n",
 					cp.ID, w.Nations[cp.DefenderID].ShortName, game.FormatObjective(cp.Objective),
@@ -1957,6 +1960,9 @@ func (c *CLI) PromptRaiseMilitia(ev game.BattleEvent, camp *game.Campaign, cap g
 	if p := c.World.Nations[c.World.PlayerID]; p.Provinces <= 1 {
 		c.println(c.Style.Red(fmt.Sprintf("  %s is all we have left. If they win here, the realm falls.", p.Capital)))
 	}
+	if sick := ev.SickWords(); sick != "" {
+		c.println(" " + sick)
+	}
 	c.printf("  Militia Capacity: %s\n", cap.Summary)
 	c.println(c.Style.Dim("  - Active for 1 year only (surviving militiamen return home at year's end; must re-raise next year if needed)."))
 	c.println(c.Style.Dim("  - High morale (always exceeds the invader's), but lower training/skill and limited to irregular tactics (Skirmish / Local Ambush)."))
@@ -1989,6 +1995,12 @@ func (c *CLI) PromptVisitBattlefield(ev game.BattleEvent, camp *game.Campaign) b
 	c.printf("  %s\n", ev.Description)
 	if ev.PlayerSide == "defender" && !ev.IsMeetingEngagement {
 		c.printAway()
+	}
+	if sick := ev.SickWords(); sick != "" {
+		c.println(" " + sick)
+	}
+	if camp.SickThisYear > 0 && camp.AttackerID == p.ID {
+		c.printf("  Sickness in the camp had already killed %s of our soldiers.\n", game.FormatComma(camp.SickThisYear))
 	}
 	c.printf("  You are currently in %s. If you ride/sail out to visit the battlefield:\n"+
 		"    - You will MISS decision-making for Round 1 (Gen. %s directs Round 1).\n"+
@@ -2039,6 +2051,11 @@ func (c *CLI) PromptBattleTactic(me, enemy game.BattleSideState, terrain string,
 		me.Name, myTroopTxt, me.Training, me.Morale, myExtra, game.Doctrines[me.DoctrineID].ID,
 		enemy.Name, foeTroopTxt, enemy.Training, enemy.Morale, foeExtra, game.Doctrines[enemy.DoctrineID].ID)
 
+	for _, side := range []game.BattleSideState{me, enemy} {
+		if side.Sick > 0 {
+			c.printf("  Another %s of %s's soldiers lie sick and miss this round.\n", game.FormatComma(side.Sick), side.Name)
+		}
+	}
 	if me.Fortifications > 0 || me.MilitiaTroops > 0 { // walls or militia: a fight for the homeland
 		c.printAway()
 	}
@@ -2162,7 +2179,7 @@ func (c *CLI) printYearSummary(s game.YearSummary, story *chronicle.Story) {
 	}
 	if len(postBattleNotes) > 0 {
 		c.println("\n  " + c.Style.Bold("REALM DEVELOPMENTS:"))
-		redKeys := []string{"CRISIS", "SEVERE DECLINE", "CATABOLIC", "FAMINE", "PLAGUE", "UPRISING", "EMPTY", "RELIGIOUS DISCORD", "CAPTIVE PRIESTS"}
+		redKeys := []string{"CRISIS", "SEVERE DECLINE", "CATABOLIC", "FAMINE", "PLAGUE", "SICKNESS", "UPRISING", "EMPTY", "RELIGIOUS DISCORD", "CAPTIVE PRIESTS"}
 		goldKeys := []string{"PRIESTHOOD APPEAL", "SACRED MANDATE", "Priest-scholar friction"}
 		for _, line := range postBattleNotes {
 			styled := line

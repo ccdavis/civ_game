@@ -814,6 +814,7 @@ func (s *GameSession) endYearLocked() UIState {
 				"%s is marching %s soldiers %s. We have %s regular soldiers at home.%s Up to %s citizens can be called to arms for this year only. They fight bravely but poorly, and every one lost is a farmer or townsman.",
 				atk.Name, game.FormatComma(ev.AttackerTroops), chronicle.ObjectivePhrase(camp.Objective), game.FormatComma(ev.DefenderTroops), awayNote(), game.FormatComma(cap.MaxTroops),
 			)
+			desc += ev.SickWords()
 			if p.Provinces <= 1 {
 				desc += fmt.Sprintf(" %s is all we have left. If they win here, the realm falls.", p.Capital)
 			}
@@ -851,6 +852,9 @@ func (s *GameSession) endYearLocked() UIState {
 					foeForce += " and " + game.FormatComma(ev.DefenderMilitiaTroops) + " militia"
 				}
 				meeting = fmt.Sprintf("Our army of %s has met %s of %s %s.", game.FormatComma(ev.AttackerTroops), foeForce, foe.ShortName, chronicle.TerrainPhrase(ev.Terrain))
+				if camp.SickThisYear > 0 {
+					meeting += fmt.Sprintf(" Sickness in the camp had already killed %s.", game.FormatComma(camp.SickThisYear))
+				}
 			} else {
 				foe := w.Nations[ev.AttackerID]
 				ours := game.FormatComma(ev.DefenderTroops) + " soldiers"
@@ -859,6 +863,7 @@ func (s *GameSession) endYearLocked() UIState {
 				}
 				meeting = fmt.Sprintf("%s has brought %s soldiers against our %s at home, %s.%s", foe.ShortName, game.FormatComma(ev.AttackerTroops), ours, chronicle.TerrainPhrase(ev.Terrain), awayNote())
 			}
+			meeting += ev.SickWords()
 			desc := fmt.Sprintf("%s You are in %s. If you ride out now, Gen. %s fights the first round and you take command from the second.",
 				meeting, p.Capital, p.General.Name)
 			rep := askPrompt(&PromptPayload{
@@ -1049,6 +1054,7 @@ func campaignToDTO(w *game.WorldState, cp *game.Campaign) CampaignDTO {
 		RulerPresent:    cp.RulerPresent,
 		GeneralName:     cp.GeneralName,
 		MarchYearsLeft:  cp.MarchYearsLeft,
+		DeadOfSickness:  cp.DeadOfSickness,
 	}
 }
 

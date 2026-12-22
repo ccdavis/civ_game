@@ -136,6 +136,7 @@ type BattleSideState struct {
 	InitialTroops        int
 	RegularTroops        int
 	MilitiaTroops        int
+	Sick                 int // laid up this round, and not counted in Troops
 	MilitiaTraining      float64
 	MilitiaEffectiveness float64
 	Fleet                int
@@ -211,6 +212,8 @@ type BattleResult struct {
 	IsMeetingEngagement     bool
 	AttackerVeteranBonus    float64
 	DefenderVeteranBonus    float64
+	AttackerSick            int // missed the first round
+	DefenderSick            int
 }
 
 // TacticChooserFn selects a tactic for the player during a tactical battle round.
@@ -1131,6 +1134,23 @@ func ResolveBattle(
 		s.RegularTroops = s.Troops - newMil
 	}
 
+	// The sick stand out of the first round. They are regular soldiers; militia called out this year
+	// come fresh from home.
+	layUp := func(s *BattleSideState, sick int) {
+		syncSideSplit(s)
+		sick = max(0, min(sick, s.RegularTroops, s.Troops-1))
+		s.Sick = sick
+		s.Troops -= sick
+		s.RegularTroops -= sick
+	}
+	recoverSick := func() {
+		for _, s := range []*BattleSideState{&atk, &dfn} {
+			s.Troops += s.Sick
+			s.RegularTroops += s.Sick
+			s.Sick = 0
+		}
+	}
+
 	if dfn.Troops <= 0 {
 		wallAttrition := 0
 		if defN.Fortifications >= 25.0 && atk.Troops > 0 {
@@ -1178,6 +1198,16 @@ func ResolveBattle(
 	} else {
 		brokeEarly := false
 		for rnd := 1; rnd <= maxRounds; rnd++ {
+			if rnd == 1 {
+				layUp(&atk, event.AttackerSick)
+				layUp(&dfn, event.DefenderSick)
+			}
+			sickTag := ""
+			for _, s := range []*BattleSideState{&atk, &dfn} {
+				if s.Sick > 0 {
+					sickTag += fmt.Sprintf(" %s of %s's soldiers lay sick in camp.", FormatComma(s.Sick), s.Name)
+				}
+			}
 			playerCommandsThisRound := false
 			if event.IsPlayerInvolved && tacticChooser != nil {
 				if event.PlayerAlreadyPresent || (visitedLate && rnd >= 2) {
@@ -1241,6 +1271,7 @@ func ResolveBattle(
 					winnerSide = "draw"
 					narr = fmt.Sprintf("Round %d: Both armies broke off contact simultaneously after an indecisive standoff.", rnd)
 				}
+				recoverSick()
 				reports = append(reports, BattleRoundReport{
 					RoundNum:                  rnd,
 					AttackerTactic:            atkTac,
@@ -1414,10 +1445,10 @@ func ResolveBattle(
 			}
 
 			narr := fmt.Sprintf(
-				"Round %d: %s used %s vs %s's %s. %s Losses: %s -%s, %s -%s.%s%s%s",
+				"Round %d: %s used %s vs %s's %s. %s Losses: %s -%s, %s -%s.%s%s%s%s",
 				rnd, atk.Name, atkLabel, dfn.Name, defLabel, edgeText,
 				atk.Name, FormatComma(atkCas), dfn.Name, FormatComma(defCas),
-				capTag, surrTag, lateTag,
+				capTag, surrTag, sickTag, lateTag,
 			)
 			reports = append(reports, BattleRoundReport{
 				RoundNum:                  rnd,
@@ -1432,6 +1463,8 @@ func ResolveBattle(
 				AttackerCaptured:          atkCapRnd,
 				DefenderCaptured:          defCapRnd,
 			})
+
+			recoverSick() // back in the ranks for the next round, or caught up in the rout
 
 			// Check for rout / break
 			if dfn.Troops <= 0 || dfn.Morale < 18.0 || float64(dfn.Troops) < float64(dfn.InitialTroops)*0.25 {
@@ -1605,6 +1638,8 @@ func ResolveBattle(
 		IsMeetingEngagement:     event.IsMeetingEngagement,
 		AttackerVeteranBonus:    atkVetBonus,
 		DefenderVeteranBonus:    defVetBonus,
+		AttackerSick:            event.AttackerSick,
+		DefenderSick:            event.DefenderSick,
 	}
 }
 
@@ -2380,6 +2415,8 @@ func buildSingleCampaignBattlePair(world *WorldState, camp *Campaign) CampaignBa
 		Terrain:               terrain,
 		AttackerTroops:        camp.TroopsCommitted,
 		DefenderTroops:        dfnTroops,
+		AttackerSick:          min(camp.unfit, camp.TroopsCommitted),
+		DefenderSick:          int(float64(dfnTroops) * world.unfitAtHome[dfn.ID]),
 		DefenderMilitiaTroops: dfnMilitia,
 		AttackerFleet:         atkFleet,
 		DefenderFleet:         dfnFleet,
@@ -2457,6 +2494,8 @@ func buildMeetingEngagementPair(world *WorldState, c1, c2 *Campaign, sharedTerra
 		Terrain:              sharedTerrain,
 		AttackerTroops:       c1.TroopsCommitted,
 		DefenderTroops:       c2.TroopsCommitted,
+		AttackerSick:         min(c1.unfit, c1.TroopsCommitted),
+		DefenderSick:         min(c2.unfit, c2.TroopsCommitted),
 		AttackerFleet:        atkFleet,
 		DefenderFleet:        defFleet,
 		IsPlayerInvolved:     isPlayer,
