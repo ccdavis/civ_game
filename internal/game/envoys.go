@@ -288,7 +288,10 @@ func runAIEnvoys(world *WorldState, nation *Nation, neighbors []string, rng *RNG
 		}
 	}
 
-	// 2. Preparing an attack in secret.
+	// 2. Preparing an attack in secret, unless the victim has since become a sworn ally.
+	if d := nation.Design; d != nil && world.IsAllied(nation.ID, d.TargetID) {
+		nation.Design = nil
+	}
 	if d := nation.Design; d != nil && !done() {
 		if target := world.Nations[d.TargetID]; target != nil && target.Alive && !world.AtWar(nation.ID, target.ID) {
 			op, third := pickCovertOp(world, nation, target, rng)

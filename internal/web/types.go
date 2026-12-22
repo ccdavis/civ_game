@@ -1,6 +1,9 @@
 package web
 
-import "kalyria/internal/game"
+import (
+	"kalyria/internal/chronicle"
+	"kalyria/internal/game"
+)
 
 // Feedback holds the result message of the most recent user action.
 type Feedback struct {
@@ -10,19 +13,19 @@ type Feedback struct {
 
 // UIState is the complete snapshot returned by /api/state and action endpoints.
 type UIState struct {
-	Phase         string          `json:"phase"` // title, council, field_camp, prompt, summary, gameover
-	WorldMeta     *WorldMeta      `json:"world_meta,omitempty"`
-	Player        *PlayerSnapshot `json:"player,omitempty"`
-	Nations       []NationReport  `json:"nations,omitempty"`
-	Chronicle     []string        `json:"chronicle,omitempty"`
-	Briefing      []BriefItem     `json:"briefing,omitempty"`
-	Epitaph       *EpitaphDTO     `json:"epitaph,omitempty"`
-	DeputyReport  []string        `json:"deputy_report,omitempty"`
-	PendingPrompt *PromptPayload  `json:"pending_prompt,omitempty"`
-	LastSummary   *SummaryDTO     `json:"last_summary,omitempty"`
-	Feedback      *Feedback       `json:"feedback,omitempty"`
-	SaveFiles     []string        `json:"save_files"`
-	Catalogs      *CatalogsDTO    `json:"catalogs,omitempty"`
+	Phase         string                `json:"phase"` // title, council, field_camp, prompt, summary, gameover
+	WorldMeta     *WorldMeta            `json:"world_meta,omitempty"`
+	Player        *PlayerSnapshot       `json:"player,omitempty"`
+	Nations       []NationReport        `json:"nations,omitempty"`
+	Chronicle     []string              `json:"chronicle,omitempty"`
+	Briefing      []chronicle.BriefItem `json:"briefing,omitempty"`
+	Epitaph       *chronicle.Epitaph    `json:"epitaph,omitempty"`
+	DeputyReport  []string              `json:"deputy_report,omitempty"`
+	PendingPrompt *PromptPayload        `json:"pending_prompt,omitempty"`
+	LastSummary   *SummaryDTO           `json:"last_summary,omitempty"`
+	Feedback      *Feedback             `json:"feedback,omitempty"`
+	SaveFiles     []string              `json:"save_files"`
+	Catalogs      *CatalogsDTO          `json:"catalogs,omitempty"`
 }
 
 // WorldMeta holds top-level world state metadata.
@@ -193,6 +196,7 @@ type PlayerSnapshot struct {
 	HomeTroops          int                    `json:"home_troops"`
 	DeployedFleet       int                    `json:"deployed_fleet"`
 	HomeFleet           int                    `json:"home_fleet"`
+	SoldiersPerShip     int                    `json:"soldiers_per_ship"`
 	ArmyTraining        float64                `json:"army_training"`
 	Fleet               int                    `json:"fleet"`
 	Fortifications      float64                `json:"fortifications"`
@@ -382,12 +386,16 @@ type NationReport struct {
 	TempleSway     float64 `json:"temple_sway"`
 
 	// Route & Military Reach
-	IsDirectNeighbor bool               `json:"is_direct_neighbor"`
-	RouteDesc        string             `json:"route_desc"`
-	RouteKind        string             `json:"route_kind"`
-	RouteTerrain     string             `json:"route_terrain"`
-	RouteDistance    int                `json:"route_distance"`
-	RouteNeedsSea    bool               `json:"route_needs_sea"`
+	IsDirectNeighbor bool   `json:"is_direct_neighbor"`
+	RouteDesc        string `json:"route_desc"`
+	RouteKind        string `json:"route_kind"`
+	RouteTerrain     string `json:"route_terrain"`
+	RouteDistance    int    `json:"route_distance"`
+	RouteNeedsSea    bool   `json:"route_needs_sea"`
+	// A province they hold that our army can walk to, though their homeland is overseas or beyond
+	// another realm. Raids and seizures go there; empty when there is none.
+	FrontierProvince string             `json:"frontier_province,omitempty"`
+	FrontierTerrain  string             `json:"frontier_terrain,omitempty"`
 	MilitiaBorder    int                `json:"militia_border"`  // home militia they can raise to defend a province
 	MilitiaCapital   int                `json:"militia_capital"` // home militia they can raise to defend the capital
 	TransitOptions   []TransitOptionDTO `json:"transit_options,omitempty"`
@@ -471,66 +479,7 @@ type SummaryDTO struct {
 	BattleNotes         []string            `json:"battle_notes"`
 	PlayerNotes         []string            `json:"player_notes"`
 	WorldNews           []string            `json:"world_news"`
-	Story               *StoryDTO           `json:"story,omitempty"`
-}
-
-// BriefItem is one line of the steward's spring briefing: something that needs the ruler,
-// its tone (bad, warn, good or empty) and the council door that deals with it.
-type BriefItem struct {
-	Tone string `json:"tone"`
-	Text string `json:"text"`
-	Door string `json:"door"` // steward, scholars, marshal, envoys, temple or empty
-}
-
-// StoryLine is one plain sentence of the year-end chronicle.
-type StoryLine struct {
-	Tone string `json:"tone"`
-	Text string `json:"text"`
-}
-
-// DeltaDTO is one before/after line of the year-end chronicle.
-type DeltaDTO struct {
-	Label  string `json:"label"`
-	Before string `json:"before"`
-	After  string `json:"after"`
-	Tone   string `json:"tone"`
-}
-
-// BattleStoryDTO is a short account of one of the player's battles, with the blow-by-blow kept aside.
-type BattleStoryDTO struct {
-	Title   string   `json:"title"`
-	Outcome string   `json:"outcome"` // won, lost, draw
-	Text    string   `json:"text"`
-	Details []string `json:"details,omitempty"`
-}
-
-// StoryDTO is the year-end chronicle told as a story rather than a log.
-type StoryDTO struct {
-	Headline  string           `json:"headline"`
-	Climate   string           `json:"climate,omitempty"`
-	Deltas    []DeltaDTO       `json:"deltas,omitempty"`
-	Deputy    []string         `json:"deputy,omitempty"`
-	Battles   []BattleStoryDTO `json:"battles,omitempty"`
-	Realm     []StoryLine      `json:"realm,omitempty"`
-	Minor     []string         `json:"minor,omitempty"`
-	World     []StoryLine      `json:"world,omitempty"`
-	WorldMore []string         `json:"world_more,omitempty"`
-}
-
-// EpitaphRow compares one measure of the realm at accession and at the end.
-type EpitaphRow struct {
-	Label string `json:"label"`
-	Then  string `json:"then"`
-	Now   string `json:"now"`
-}
-
-// EpitaphDTO is the closing page of a chronicle.
-type EpitaphDTO struct {
-	Year    int          `json:"year"`
-	Title   string       `json:"title"`
-	Verdict string       `json:"verdict"`
-	Rows    []EpitaphRow `json:"rows"`
-	Moments []string     `json:"moments,omitempty"`
+	Story               *chronicle.Story    `json:"story,omitempty"`
 }
 
 // SetupNationDTO summarizes a playable realm on the New Chronicle setup screen.

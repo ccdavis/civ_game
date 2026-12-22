@@ -18,8 +18,9 @@ var terrainNames = map[string]string{
 	"coastal": "coast", "siege": "city walls", "sea": "open sea",
 }
 
-// CampaignCounsel weighs a plan to send troops and fleet against targetID with the given objective.
-func CampaignCounsel(world *WorldState, targetID, objective string, troops, fleet int, rulerLeads bool) Counsel {
+// CampaignCounsel weighs a plan to send troops and fleet against targetID with the given objective,
+// crossing transitID if the way leads through another realm.
+func CampaignCounsel(world *WorldState, targetID, objective, transitID string, troops, fleet int, rulerLeads bool) Counsel {
 	p := world.Nations[world.PlayerID]
 	t := world.Nations[targetID]
 	if p == nil || t == nil {
@@ -31,7 +32,7 @@ func CampaignCounsel(world *WorldState, targetID, objective string, troops, flee
 		worst = max(worst, level)
 		lines = append(lines, fmt.Sprintf(format, args...))
 	}
-	route := GetRouteInfo(p.ID, targetID)
+	route := world.CampaignRoute(p.ID, targetID, objective, transitID)
 
 	// Numbers, counting the militia they will call out to defend their own land.
 	militia := 0
@@ -96,9 +97,8 @@ func CampaignCounsel(world *WorldState, targetID, objective string, troops, flee
 
 	// Friends inside the walls.
 	if objective == "conquer_border" || objective == "besiege_capital" {
-		if share, faith := FaithFollowing(t, p); FifthColumnChance(p, t) > 0 {
+		if _, faith := FaithFollowing(t, p); FifthColumnChance(p, t) > 0 {
 			say(0, "About %.0f in every hundred of their people follow %s. Some may help us from inside, though it cannot be counted on.", t.Religion.FaithShares[faith]*100, FaithWords(faith))
-			_ = share
 		}
 	}
 
@@ -159,8 +159,11 @@ func CampaignCounsel(world *WorldState, targetID, objective string, troops, flee
 	if route.Distance >= 2 {
 		lines = append(lines, fmt.Sprintf("%s is a year's march away. The army will spend this year on the road and fight next year at the earliest, and the march home takes a year as well.", t.ShortName))
 	}
+	if GoesBySea(route, objective) && (objective == "conquer_border" || objective == "besiege_capital") {
+		lines = append(lines, "The fighting takes as long as it would on land, most likely two years. The army and its ships stay there until it is done, and are home by the spring after.")
+	}
 	if rulerLeads {
-		lines = append(lines, fmt.Sprintf("While you are away %s %s will govern as he sees fit.", p.Deputy.Title, p.Deputy.Name))
+		lines = append(lines, fmt.Sprintf("While you are away %s will govern as they see fit.", p.Deputy.Titled()))
 	}
 
 	verdict := []string{"is confident", "has doubts", "advises against it"}[worst]
@@ -172,9 +175,12 @@ func CampaignCounsel(world *WorldState, targetID, objective string, troops, flee
 }
 
 // MarchWords says how far away a realm is in the terms the game uses for marching time.
-func MarchWords(distanceYears int) string {
-	if distanceYears >= 2 {
+func MarchWords(route RouteInfo) string {
+	if route.Distance >= 2 {
 		return "a year's march"
+	}
+	if route.NeedsSea {
+		return "a season's sail"
 	}
 	return "a season's march"
 }

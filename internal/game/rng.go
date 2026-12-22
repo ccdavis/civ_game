@@ -2,7 +2,6 @@ package game
 
 import (
 	"cmp"
-	"fmt"
 	"math"
 	"math/rand/v2"
 	"strconv"
@@ -156,9 +155,4 @@ func FormatComma(n int) string {
 // FormatTitle replaces underscores with spaces for display (e.g. "conquer_border" -> "conquer border").
 func FormatObjective(obj string) string {
 	return strings.ReplaceAll(obj, "_", " ")
-}
-
-// FormatSign formats an integer with an explicit + or - sign.
-func FormatSign(v int) string {
-	return fmt.Sprintf("%+d", v)
 }

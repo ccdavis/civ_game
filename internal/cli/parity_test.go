@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -147,4 +148,133 @@ func tail(s string, n int) string {
 		return s
 	}
 	return s[len(s)-n:]
+}
+
+// Every order that can be given in the council must be available in both, and do exactly the same.
+// Each step gives one order through the browser's session and through the terminal's menus.
+func TestEveryCouncilOrderWorksInBothAlike(t *testing.T) {
+	orders := []struct {
+		name string
+		web  func(s *web.GameSession)
+		keys []string // at the council menu, coming back to it
+	}{
+		{"tax", func(s *web.GameSession) { s.SetDomesticPolicy("tax_level", "low") }, []string{"1", "1", "1", "0"}},
+		{"land", func(s *web.GameSession) { s.SetDomesticPolicy("land_policy", "fallow_restoration") }, []string{"1", "2", "4", "0"}},
+		{"works", func(s *web.GameSession) { s.SetDomesticPolicy("capital_stance", "maintain") }, []string{"1", "3", "2", "0"}},
+		{"slavery", func(s *web.GameSession) { s.SetDomesticPolicy("slavery_policy", "restrict_manumit") }, []string{"1", "4", "3", "0"}},
+		{"coin", func(s *web.GameSession) { s.SetDomesticPolicy("coin_policy", "mild_debase") }, []string{"1", "5", "2", "0"}},
+		{"grain", func(s *web.GameSession) { s.BuyGrain(20) }, []string{"1", "6", "20", "0"}},
+		{"farmland", func(s *web.GameSession) { s.DomesticAction("ag_invest") }, []string{"1", "7", "0"}},
+		{"festival", func(s *web.GameSession) { s.DomesticAction("festival") }, []string{"1", "8", "0"}},
+		{"free prisoners", func(s *web.GameSession) { s.DomesticAction("free_prisoners") }, []string{"1", "9", "3", "0", "0"}},
+		{"enslave prisoners", func(s *web.GameSession) { s.DomesticAction("enslave_prisoners") }, []string{"1", "9", "2", "0", "0"}},
+		{"free slaves", func(s *web.GameSession) { s.DomesticAction("manumit_slaves") }, []string{"1", "9", "4", "0", "0"}},
+		{"captives", func(s *web.GameSession) { s.SetDomesticPolicy("captive_policy", "hold_prisoners") }, []string{"1", "9", "1", "2", "0", "0"}},
+		{"study", func(s *web.GameSession) { s.SetTech("civic", "") }, []string{"2", "1", "3", "0"}},
+		{"patronage", func(s *web.GameSession) { s.SetTech("", "generous") }, []string{"2", "2", "3", "0"}},
+		{"recruit", func(s *web.GameSession) { s.MilitaryAction("recruit", 1000, "") }, []string{"3", "1", "1000", "0"}},
+		{"dismiss", func(s *web.GameSession) { s.MilitaryAction("disband", 500, "") }, []string{"3", "2", "500", "0"}},
+		{"ships", func(s *web.GameSession) { s.MilitaryAction("build_ships", 5, "") }, []string{"3", "3", "5", "0"}},
+		{"drill", func(s *web.GameSession) { s.MilitaryAction("drill", 0, "") }, []string{"3", "4", "1", "0"}},
+		{"walls", func(s *web.GameSession) { s.MilitaryAction("fortify", 0, "") }, []string{"3", "4", "2", "0"}},
+		{"service", func(s *web.GameSession) { s.MilitaryAction("service_term", 0, "career") }, []string{"3", "9", "2", "0"}},
+		{"deputy", func(s *web.GameSession) { s.MilitaryAction("appoint_deputy", 1, "") }, []string{"3", "7", "1", "2", "0"}},
+		{"general", func(s *web.GameSession) { s.MilitaryAction("appoint_general", 1, "") }, []string{"3", "7", "2", "2", "0"}},
+		{"reform", func(s *web.GameSession) { s.MilitaryAction("reform", 0, "athenian") }, []string{"3", "6", "1", "0"}},
+		{"militia", func(s *web.GameSession) { s.MilitaryAction("raise_militia", 400, "") }, []string{"3", "10", "400", "0"}},
+		{"gift", func(s *web.GameSession) { s.DiplomacyAction("veldria", "gift") }, []string{"4", "5", "1", "0"}},
+		{"trade", func(s *web.GameSession) { s.DiplomacyAction("veldria", "trade") }, []string{"4", "5", "2", "0"}},
+		{"alliance", func(s *web.GameSession) { s.DiplomacyAction("veldria", "alliance") }, []string{"4", "5", "3", "0"}},
+		{"spies", func(s *web.GameSession) { s.CovertAction("solyma", game.CovertOpOrder[0], "") }, []string{"4", "6", "7", "1", "0"}},
+		{"faith abroad", func(s *web.GameSession) { s.CovertAction("kratos", "spread_faith", "") }, []string{"4", "2", "7", "SPREAD", "0"}},
+		{"exchange", func(s *web.GameSession) { s.PrisonerExchange("ardasha", game.PrisonerExchangeOrder[0]) }, []string{"4", "3", "8", "1", "0"}},
+		{"peace", func(s *web.GameSession) { s.DiplomacyAction("ardasha", "peace") }, []string{"4", "3", "5", "0"}},
+		{"paid peace", func(s *web.GameSession) { s.DiplomacyAction("ardasha", "peace_indemnity") }, []string{"4", "3", "6", "0"}},
+		{"priests' policy", func(s *web.GameSession) { s.ReligionAction("policy", "restrain", false) }, []string{"8", "1", "3", "0"}},
+		{"priests' request", func(s *web.GameSession) { s.ReligionAction("answer_request", "", true) }, []string{"8", "2", "y", "0"}},
+		{"donate", func(s *web.GameSession) { s.ReligionAction("donate", "", false) }, []string{"8", "3", "0"}},
+		{"temple", func(s *web.GameSession) { s.ReligionAction("project", "", false) }, []string{"8", "4", "0"}},
+		{"rites", func(s *web.GameSession) { s.ReligionAction("rites", "", false) }, []string{"8", "5", "0"}},
+		{"missionaries", func(s *web.GameSession) { s.ReligionAction("missionary", "", false) }, []string{"8", "6", "0"}},
+		{"campaign", func(s *web.GameSession) { s.LaunchCampaign("kratos", "raid", 2000, 0, false, "", false) }, []string{"3", "5", "2", "1", "2000", "n", "0"}},
+		{"recall", func(s *web.GameSession) {
+			s.MilitaryAction("recall_campaign", 0, s.World.Campaigns[len(s.World.Campaigns)-1].ID)
+		}, []string{"3", "8", "1", "0"}},
+		{"campaign from audience", func(s *web.GameSession) { s.LaunchCampaign("thalassos", "raid", 1500, 15, true, "", false) }, []string{"4", "1", "m", "1", "1500", "15", "y", "0"}},
+		{"new state faith", func(s *web.GameSession) { s.ReligionAction("adopt", "FAITH", false) }, []string{"8", "7", "1", "0"}},
+		{"war", func(s *web.GameSession) { s.DiplomacyAction("solyma", "declare_war") }, []string{"4", "6", "4", "y", "0"}},
+	}
+
+	tmp := t.TempDir()
+	w, err := game.CreateNewWorld("orestia", "roman", 42, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A rich realm with a war, captives on both sides, an invader at the border, a request from the
+	// priests and a strong minority faith, so that every order has something to act on.
+	p := w.Nations["orestia"]
+	p.Treasury, p.GrainStores, p.StandingTroops = 5000, 60, 6000
+	w.Wars = append(w.Wars, game.MakePair("orestia", "ardasha"))
+	w.Campaigns = append(w.Campaigns, &game.Campaign{ID: "C90", AttackerID: "ardasha", DefenderID: "orestia", Objective: "conquer_border", TroopsCommitted: 4000, DistanceYears: 1, Terrain: "plain", GeneralName: "Artabanes", SupplyLevel: 100})
+	w.CaptureMilitary("ardasha", "orestia", 600)
+	w.CaptureMilitary("orestia", "ardasha", 800)
+	p.Religion.PendingRequest = &game.ReligiousRequest{Kind: "donation", Title: "Offering", CoinCost: 40, YearsLeft: 2}
+	minority := w.Nations["veldria"].Religion.StateReligionID
+	p.Religion.FaithShares = map[string]float64{p.Religion.StateReligionID: 0.6, minority: 0.4}
+	start := filepath.Join(tmp, "start.json")
+	if _, err := game.SaveWorld(w, start); err != nil {
+		t.Fatal(err)
+	}
+
+	session, err := web.NewGameSession(tmp, tmp, start, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw, err := game.LoadWorld(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range orders {
+		before := saveBytes(t, session.World)
+		if o.name == "new state faith" {
+			session.ReligionAction("adopt", minority, false)
+		} else {
+			o.web(session)
+		}
+		browser := saveBytes(t, session.World)
+		if bytes.Equal(before, browser) && !strings.Contains("free prisoners free slaves enslave prisoners exchange peace alliance", o.name) {
+			t.Errorf("%s: the order did nothing in the browser: %+v", o.name, session.Feedback)
+		}
+
+		var out bytes.Buffer
+		keys := append(append([]string{}, o.keys...), "0")
+		c := New(Config{SaveDir: tmp, MapDir: tmp, Out: &out, PromptFn: func(prompt string) (string, bool) {
+			if len(keys) == 0 {
+				t.Fatalf("%s: the terminal wants more keys at %q\n%s", o.name, prompt, tail(out.String(), 1500))
+			}
+			k := keys[0]
+			keys = keys[1:]
+			if k == "SPREAD" {
+				for i, id := range game.CovertOpOrder {
+					if id == "spread_faith" {
+						k = strconv.Itoa(i + 1)
+					}
+				}
+			}
+			return k, true
+		}})
+		c.World = tw
+		if got := c.capitalCouncilMenu(tw, tw.Nations["orestia"]); got != "advance" || len(keys) != 0 {
+			t.Fatalf("%s: the terminal came back with %q and %d keys unused\n%s", o.name, got, len(keys), tail(out.String(), 1500))
+		}
+		if terminal := saveBytes(t, tw); !bytes.Equal(terminal, browser) {
+			tl, bl := strings.Split(string(terminal), "\n"), strings.Split(string(browser), "\n")
+			for i := 0; i < min(len(tl), len(bl)); i++ {
+				if tl[i] != bl[i] {
+					t.Fatalf("%s: the worlds differ at line %d:\n  terminal: %s\n  browser:  %s\n%s", o.name, i+1, strings.TrimSpace(tl[i]), strings.TrimSpace(bl[i]), tail(out.String(), 900))
+				}
+			}
+			t.Fatalf("%s: the worlds differ in length\n%s", o.name, tail(out.String(), 900))
+		}
+	}
 }

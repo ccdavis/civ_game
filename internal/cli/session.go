@@ -35,6 +35,7 @@ func isReactivePrompt(prompt string) bool {
 		"Choose Round",
 		"Ride out to visit",
 		"home militia",
+		"Your answer (y / n)",
 		"military passage",
 		"Force passage",
 		"Stay in the field",
@@ -50,7 +51,13 @@ func isReactivePrompt(prompt string) bool {
 // ServeSession runs Kalyria headlessly behind a Unix domain socket so external agents or tools
 // can play step-by-step via ConnectSession without PTY scraping or timing races.
 func ServeSession(sockPath string, cfg Config, loadPath string, seed *int64) error {
-	_ = os.Remove(sockPath)
+	// Clear a socket left by an earlier session, but never delete anything else of that name.
+	if info, err := os.Lstat(sockPath); err == nil {
+		if info.Mode()&os.ModeSocket == 0 {
+			return fmt.Errorf("%s already exists and is not a socket", sockPath)
+		}
+		_ = os.Remove(sockPath)
+	}
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
 		return fmt.Errorf("listen unix %s: %w", sockPath, err)

@@ -51,17 +51,27 @@ func TestVisitingBattlefieldMissesRoundOneThenCommandsRoundTwo(t *testing.T) {
 	}
 }
 
+// distantWarWorld puts the player in Kratos with Orestia as an ally that will let its armies cross to
+// Ardasha: a march overland through another realm, the only kind that takes a year each way.
+func distantWarWorld(t *testing.T, seed int64) *WorldState {
+	t.Helper()
+	w := mustNewWorld(t, "kratos", "roman", seed, 50)
+	w.Alliances = append(w.Alliances, MakePair("kratos", "orestia"))
+	w.Nations["kratos"].StandingTroops = max(w.Nations["kratos"].StandingTroops, 6000)
+	return w
+}
+
 func TestMarchingWithArmyCommandsRoundOneAndTriggersDeputyNextYear(t *testing.T) {
-	world := mustNewWorld(t, "orestia", "roman", 88, 50)
-	ok, msg := LaunchPlayerCampaign(world, "solyma", "conquer_border", 5000, 0, true, "", false)
+	world := distantWarWorld(t, 88)
+	ok, msg := LaunchPlayerCampaign(world, "ardasha", "conquer_border", 5000, 0, true, "orestia", false)
 	if !ok {
 		t.Fatalf("LaunchPlayerCampaign failed: %s", msg)
 	}
-	if world.Nations["orestia"].RulerLocation == "capital" {
+	if world.Nations["kratos"].RulerLocation == "capital" {
 		t.Fatalf("expected ruler away from capital")
 	}
 
-	// Solyma is a year's march away: no battle until the army has spent a year on the road.
+	// Ardasha is a year's march away: no battle until the army has spent a year on the road.
 	if got := len(BuildBattleEvents(world)); got != 0 {
 		t.Fatalf("an army still on the road should fight no battle, got %d", got)
 	}
@@ -81,15 +91,15 @@ func TestMarchingWithArmyCommandsRoundOneAndTriggersDeputyNextYear(t *testing.T)
 		t.Fatalf("marching with army must command Round 1, got %v", roundsCommanded)
 	}
 
-	world2 := mustNewWorld(t, "orestia", "roman", 99, 50)
-	LaunchPlayerCampaign(world2, "solyma", "besiege_capital", 5000, 0, true, "", false)
+	world2 := distantWarWorld(t, 99)
+	LaunchPlayerCampaign(world2, "ardasha", "besiege_capital", 5000, 0, true, "orestia", false)
 	s1 := SimulateYear(world2, SimulateOptions{DeputyAlreadyRan: true})
-	if s1.Year != 1 || world2.Nations["orestia"].RulerLocation == "capital" {
-		t.Fatalf("expected ruler still away after year 1, loc=%s", world2.Nations["orestia"].RulerLocation)
+	if s1.Year != 1 || world2.Nations["kratos"].RulerLocation == "capital" {
+		t.Fatalf("expected ruler still away after year 1, loc=%s", world2.Nations["kratos"].RulerLocation)
 	}
 
 	s2 := SimulateYear(world2, SimulateOptions{DeputyAlreadyRan: false})
-	if len(s2.DeputyReport) < 2 || !strings.Contains(s2.DeputyReport[0], "DISPATCH FROM ORESTIUM") {
+	if len(s2.DeputyReport) < 2 || !strings.Contains(s2.DeputyReport[0], "DISPATCH FROM LAKEDOR") {
 		t.Fatalf("expected deputy report in year 2, got %v", s2.DeputyReport)
 	}
 }
@@ -363,8 +373,8 @@ func TestHomeDefenseDoesNotDoubleCountDeployedTroopsOrShips(t *testing.T) {
 	world := mustNewWorld(t, "thalassos", "athenian", 82, 50)
 	p := world.Nations["thalassos"]
 	p.StandingTroops = 5000
-	p.Fleet = 50
-	ok, msg := LaunchPlayerCampaign(world, "kratos", "raid", 4000, 35, false, "", false)
+	p.Fleet = 55
+	ok, msg := LaunchPlayerCampaign(world, "kratos", "raid", 4000, 40, false, "", false)
 	if !ok {
 		t.Fatalf("LaunchPlayerCampaign failed: %s", msg)
 	}
@@ -1635,8 +1645,8 @@ func TestReturningArmyDoesNotAlsoDefendHomeTheSameYear(t *testing.T) {
 // A distant realm is a year's march away each way: no battle in the year the army sets out, and a
 // full year on the road home after the campaign ends, during which the army is not at home.
 func TestDistantCampaignTakesAYearThereAndAYearBack(t *testing.T) {
-	w := mustNewWorld(t, "orestia", "", 5, 50)
-	p := w.Nations["orestia"]
+	w := distantWarWorld(t, 5)
+	p := w.Nations["kratos"]
 	p.Treasury, p.GrainStores = 2000, 250
 	// Career soldiers, so that four-year levies going home do not empty the army mid-test.
 	if ok, msg := SetServiceTerm(p, w, "career"); !ok {
@@ -1644,22 +1654,22 @@ func TestDistantCampaignTakesAYearThereAndAYearBack(t *testing.T) {
 	}
 	p.StandingTroops = 0
 	p.TroopCohorts = nil
-	if ok, msg := RecruitTroops(p, 9000); !ok {
+	if ok, msg := RecruitTroops(p, 6500); !ok {
 		t.Fatalf("recruit: %s", msg)
 	}
 	p.Treasury, p.GrainStores = 2000, 250
-	if ok, msg := LaunchPlayerCampaign(w, "solyma", "raid", 4000, 0, false, "", false); !ok {
+	if ok, msg := LaunchPlayerCampaign(w, "ardasha", "raid", 4000, 0, false, "orestia", false); !ok {
 		t.Fatalf("launch: %s", msg)
 	}
 	camp := w.Campaigns[len(w.Campaigns)-1]
 	if !camp.IsDistant() || camp.MarchYearsLeft != 1 {
-		t.Fatalf("Solyma should be a year's march away: distance %d, march left %d", camp.DistanceYears, camp.MarchYearsLeft)
+		t.Fatalf("Ardasha should be a year's march away: distance %d, march left %d", camp.DistanceYears, camp.MarchYearsLeft)
 	}
-	homeAfterLaunch := w.HomeTroops("orestia")
+	homeAfterLaunch := w.HomeTroops("kratos")
 
-	foughtSolyma := func(s YearSummary) bool {
+	foughtArdasha := func(s YearSummary) bool {
 		for _, br := range s.BattleResults {
-			if br.AttackerID == "orestia" && br.DefenderID == "solyma" {
+			if br.AttackerID == "kratos" && br.DefenderID == "ardasha" {
 				return true
 			}
 		}
@@ -1669,10 +1679,10 @@ func TestDistantCampaignTakesAYearThereAndAYearBack(t *testing.T) {
 
 	// Year 1: on the road. No battle.
 	y1 := SimulateYear(w, SimulateOptions{})
-	if foughtSolyma(y1) {
+	if foughtArdasha(y1) {
 		t.Fatal("the army fought in the year it set out")
 	}
-	if !strings.Contains(joined(y1), "spent the year on the march toward Solyma") {
+	if !strings.Contains(joined(y1), "spent the year on the march toward Ardasha") {
 		t.Fatalf("year 1 should report the march, got: %s", joined(y1))
 	}
 	if !slices.Contains(w.Campaigns, camp) || camp.MarchYearsLeft != 0 {
@@ -1681,7 +1691,7 @@ func TestDistantCampaignTakesAYearThereAndAYearBack(t *testing.T) {
 
 	// Year 2: it arrives and fights. When the campaign ends, the army turns for home.
 	y2 := SimulateYear(w, SimulateOptions{})
-	if !foughtSolyma(y2) {
+	if !foughtArdasha(y2) {
 		t.Fatal("the army should fight in its second year")
 	}
 	// The campaign may run on for a year or two; follow it until it ends.
@@ -1691,14 +1701,14 @@ func TestDistantCampaignTakesAYearThereAndAYearBack(t *testing.T) {
 	if slices.Contains(w.Campaigns, camp) {
 		t.Fatal("the campaign never ended")
 	}
-	onRoad := w.TroopsOnRoadHome("orestia")
+	onRoad := w.TroopsOnRoadHome("kratos")
 	if onRoad <= 0 {
 		t.Fatalf("the survivors should be on the road home, notes: %s", joined(y2))
 	}
 	if !strings.Contains(joined(y2), "begun the long march home") {
 		t.Fatalf("the year the campaign ends should report the march home, got: %s", joined(y2))
 	}
-	if home := w.HomeTroops("orestia"); home > p.StandingTroops-onRoad {
+	if home := w.HomeTroops("kratos"); home > p.StandingTroops-onRoad {
 		t.Fatalf("soldiers on the road home must not count as at home: home %d, standing %d, on road %d", home, p.StandingTroops, onRoad)
 	}
 	if ok, _ := LaunchPlayerCampaign(w, "veldria", "raid", p.StandingTroops, 0, false, "", false); ok {
@@ -1708,14 +1718,14 @@ func TestDistantCampaignTakesAYearThereAndAYearBack(t *testing.T) {
 
 	// The following year is spent marching home; the spring after, the army is home.
 	y3 := SimulateYear(w, SimulateOptions{})
-	if w.TroopsOnRoadHome("orestia") != 0 {
+	if w.TroopsOnRoadHome("kratos") != 0 {
 		t.Fatal("after a year on the road the army should be home")
 	}
-	if !strings.Contains(joined(y3), "has come home from Solyma") {
+	if !strings.Contains(joined(y3), "has come home from Ardasha") {
 		t.Fatalf("year 3 should report the homecoming, got: %s", joined(y3))
 	}
-	if w.HomeTroops("orestia") != p.StandingTroops {
-		t.Fatalf("everyone should be at home again: home %d of %d", w.HomeTroops("orestia"), p.StandingTroops)
+	if w.HomeTroops("kratos") != p.StandingTroops {
+		t.Fatalf("everyone should be at home again: home %d of %d", w.HomeTroops("kratos"), p.StandingTroops)
 	}
 }
 

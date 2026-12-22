@@ -146,6 +146,7 @@ type BattleSideState struct {
 	CommanderName        string
 	RulerCommanding      bool
 	Fortifications       float64
+	IsDefender           bool // the defending side, or in a meeting engagement the second army
 }
 
 // IsMilitiaForce reports whether this side is composed predominantly of irregular home-defense militia
@@ -278,6 +279,46 @@ func CallDefensiveAllies(world *WorldState, attackerID, defenderID string) []str
 	return notes
 }
 
+// DeputySpring has the player's deputy govern this year for an absent ruler and returns their letter.
+// It runs once a year however often it is asked for, including after a save is loaded.
+func DeputySpring(world *WorldState) []string {
+	if world.DeputyYear != world.Year {
+		rng := NewRNG(world.RNGSeed + int64(world.Year)*7919)
+		world.DeputyLetter = RunDeputyCapitalTurn(world.Nations[world.PlayerID], world, rng)
+		world.DeputyYear = world.Year
+	}
+	return slices.Clone(world.DeputyLetter)
+}
+
+// ActionRNG gives the dice for one of the player's council actions. They depend on the year and on
+// what has been done in it, so the terminal and the browser throw alike.
+func ActionRNG(world *WorldState, kind string) *RNG {
+	p := world.Nations[world.PlayerID]
+	mult := map[string]int64{"diplomacy": 31, "covert": 43, "religion": 53, "exchange": 59}[kind]
+	used := map[string]int64{"diplomacy": 13, "covert": 19, "religion": 17, "exchange": 23}[kind]
+	purse := p.Treasury
+	if kind == "religion" {
+		purse = p.Religion.TempleWealth
+	}
+	return NewRNG(world.RNGSeed + int64(world.Year)*mult + int64(purse) + int64(len(world.TurnActionsUsed))*used)
+}
+
+// MilitiaThreat returns the gravest invasion under way against a realm that its militia may be
+// called out for ("besiege_capital" or "conquer_border"), or "" if there is none.
+func MilitiaThreat(world *WorldState, nationID string) string {
+	threat := ""
+	for _, c := range world.Campaigns {
+		if c.DefenderID != nationID || !isMilitiaEligibleObjective(c.Objective) {
+			continue
+		}
+		if c.Objective == "besiege_capital" {
+			return c.Objective
+		}
+		threat = c.Objective
+	}
+	return threat
+}
+
 // RunDeputyCapitalTurn runs domestic policy via the realm's Deputy when the ruler is away.
 func RunDeputyCapitalTurn(nation *Nation, world *WorldState, rng *RNG) []string {
 	dep := nation.Deputy
@@ -285,8 +326,8 @@ func RunDeputyCapitalTurn(nation *Nation, world *WorldState, rng *RNG) []string 
 	g := nation.Greer
 	actions := []string{
 		fmt.Sprintf(
-			"DISPATCH FROM %s: While you remained in the field, %s %s (%s, Skill %d/10) governed in your stead:",
-			strings.ToUpper(nation.Capital), dep.Title, dep.Name, dep.Personality, dep.Competence,
+			"DISPATCH FROM %s: While you remained in the field, %s (%s, Skill %d/10) governed in your stead:",
+			strings.ToUpper(nation.Capital), dep.Titled(), dep.Personality, dep.Competence,
 		),
 	}
 
@@ -543,7 +584,7 @@ func scoreGeneralTactics(me, enemy BattleSideState, terrain string, prevReports 
 	if len(prevReports) > 0 && me.CommanderSkill >= 7 {
 		last := prevReports[len(prevReports)-1]
 		enemyPrev := last.DefenderTactic
-		if me.Fortifications > 0.0 && enemy.Fortifications == 0.0 {
+		if me.IsDefender {
 			enemyPrev = last.AttackerTactic
 		}
 		for _, t := range CombatTactics {
@@ -729,7 +770,7 @@ func AdviseBattleTactic(me, enemy BattleSideState, terrain string, roundNum int,
 	enemyPrev := ""
 	if len(prevReports) > 0 {
 		last := prevReports[len(prevReports)-1]
-		if me.Fortifications > 0.0 && enemy.Fortifications == 0.0 {
+		if me.IsDefender {
 			enemyPrev = last.AttackerTactic
 		} else {
 			enemyPrev = last.DefenderTactic
@@ -923,6 +964,7 @@ func ResolveBattle(
 		CommanderName:        defCmdName,
 		RulerCommanding:      defRuler,
 		Fortifications:       defForts,
+		IsDefender:           true,
 	}
 
 	// Coastal / naval prelude (only on coastal/amphibious engagements — fleets cannot fight on inland hills/plains/passes/rivers)
@@ -1598,7 +1640,7 @@ func endCampaignAndReturnRuler(world *WorldState, camp *Campaign, notes *[]strin
 	atk := world.Nations[camp.AttackerID]
 	world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool { return c == camp })
 	if atk != nil && atk.RulerLocation == camp.ID {
-		if camp.DistanceYears <= 1 || camp.ReturningHome {
+		if camp.DistanceYears <= 1 {
 			atk.RulerLocation = "capital"
 			*notes = append(*notes, fmt.Sprintf("The ruler of %s marched back to %s with the returning host.", atk.ShortName, atk.Capital))
 		} else {
@@ -1846,9 +1888,10 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 		campaignEnded = true
 	} else if campaign.Objective == "conquer_border" && campaign.Progress >= 75.0 {
 		if dfn.Provinces > 1 {
+			// The map first: it is settled against the counts, which must still agree with it.
+			conqueredProvName := world.conquerProvince(campaign)
 			dfn.Provinces--
 			atk.Provinces++
-			conqueredProvName := world.TransferBorderProvince(atk.ID, dfn.ID)
 			shiftedFarmers := RoundTo(math.Min(dfn.Smallholders*0.16, math.Max(0.0, dfn.Smallholders-6.0)), 3)
 			dfn.Smallholders -= shiftedFarmers
 			capturedK := RoundTo(shiftedFarmers*0.35, 3)
@@ -1905,15 +1948,7 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 		}
 		world.RemoveWar(atk.ID, dfn.ID)
 		world.SetTruce(atk.ID, dfn.ID, 4)
-		world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool {
-			if c != campaign && MakePair(c.AttackerID, c.DefenderID) == MakePair(atk.ID, dfn.ID) {
-				if owner := world.Nations[c.AttackerID]; owner != nil && owner.RulerLocation == c.ID {
-					owner.RulerLocation = "capital"
-				}
-				return true
-			}
-			return false
-		})
+		world.endCampaignsBetween(atk.ID, dfn.ID, campaign)
 		campaignEnded = true
 	} else {
 		notes = append(notes, fmt.Sprintf(
@@ -1943,7 +1978,10 @@ func ConquerRealm(world *WorldState, atk, dfn *Nation) []string {
 
 	farmers := RoundTo(dfn.Smallholders*0.6, 3)
 	townsfolk := RoundTo(dfn.UrbanFree*0.5, 3)
-	slaves := RoundTo(dfn.Slaves*0.5, 3)
+	// Captives from other lands go home when the realm falls (see DissolveNation); the conqueror
+	// takes its share of the rest.
+	foreign, _, _ := dfn.ForeignSlaveCounts()
+	slaves := RoundTo(math.Max(0.0, dfn.Slaves-foreign)*0.5, 3)
 	atk.Smallholders += farmers
 	atk.UrbanFree += townsfolk
 	atk.Slaves += slaves
@@ -2167,6 +2205,11 @@ func CampaignInterceptionChance(world *WorldState, c1, c2 *Campaign) (float64, s
 		return 0.0, ""
 	}
 	if !world.AtWar(c1.AttackerID, c2.AttackerID) {
+		return 0.0, ""
+	}
+
+	// An army walking to a province next door shares no road with one bound for its homeland.
+	if c1.Frontier != c2.Frontier {
 		return 0.0, ""
 	}
 
@@ -2439,9 +2482,7 @@ func BuildBattleEvents(world *WorldState) []CampaignBattlePair {
 		dfn := world.Nations[camp.DefenderID]
 		if !atk.Alive || !dfn.Alive || !world.AtWar(atk.ID, dfn.ID) {
 			world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool { return c == camp })
-			if atk.RulerLocation == camp.ID {
-				atk.RulerLocation = "capital"
-			}
+			world.rulerComesHome(camp)
 			continue
 		}
 		if camp.MarchYearsLeft > 0 {
@@ -2465,9 +2506,7 @@ func BuildBattleEventsWithInterceptions(world *WorldState, rng *RNG) []CampaignB
 		dfn := world.Nations[camp.DefenderID]
 		if !atk.Alive || !dfn.Alive || !world.AtWar(atk.ID, dfn.ID) {
 			world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool { return c == camp })
-			if atk.RulerLocation == camp.ID {
-				atk.RulerLocation = "capital"
-			}
+			world.rulerComesHome(camp)
 			continue
 		}
 		if camp.MarchYearsLeft > 0 {
@@ -2634,11 +2673,18 @@ func LaunchPlayerCampaign(
 	var grantedMids []*Nation
 	var route RouteInfo
 
-	if IsDirectNeighbor(player.ID, targetID) {
-		route = GetRouteInfo(player.ID, targetID)
-		if route.Route == "sea" && fleet < 8 {
-			return false, fmt.Sprintf("An overseas campaign against %s requires at least 8 warships to transport troops!", target.ShortName)
+	frontier, frontierName, byFrontier := world.FrontierRoute(player.ID, targetID)
+	byFrontier = byFrontier && AimsAtFrontier(objective)
+	if objective == "naval_raid" {
+		if !player.IsCoastal || !target.IsCoastal {
+			return false, fmt.Sprintf("A raid from the sea needs a coast at both ends, and %s cannot make one on %s.", player.ShortName, target.ShortName)
 		}
+		route = coastRaidRoute
+	} else if byFrontier {
+		route = frontier
+		transitNote = fmt.Sprintf(" The army goes by land to %s, which they hold.", frontierName)
+	} else if IsDirectNeighbor(player.ID, targetID) {
+		route = GetRouteInfo(player.ID, targetID)
 	} else {
 		allRoutes := FindTransitRoutes(player.ID, targetID, true)
 		if len(allRoutes) == 0 {
@@ -2659,7 +2705,7 @@ func LaunchPlayerCampaign(
 		} else {
 			var feasible []RouteInfo
 			for _, r := range allRoutes {
-				if !r.NeedsSea || fleet >= 8 {
+				if !r.NeedsSea || fleet >= ShipsNeeded(troops) {
 					feasible = append(feasible, r)
 				}
 			}
@@ -2682,17 +2728,6 @@ func LaunchPlayerCampaign(
 			if selectedRoute == nil {
 				selectedRoute = &feasible[0]
 			}
-		}
-
-		if selectedRoute.NeedsSea && fleet < 8 {
-			names := make([]string, len(selectedRoute.TransitIDs))
-			for i, m := range selectedRoute.TransitIDs {
-				names[i] = world.Nations[m].ShortName
-			}
-			return false, fmt.Sprintf(
-				"Reaching %s via %s includes a sea crossing and requires at least 8 warships!",
-				target.ShortName, strings.Join(names, ", "),
-			)
 		}
 
 		blockedMid := ""
@@ -2720,9 +2755,6 @@ func LaunchPlayerCampaign(
 			actualTargetID = blockedMid
 			target = blocker
 			route = GetRouteInfo(player.ID, blockedMid)
-			if route.Route == "sea" && fleet < 8 {
-				return false, fmt.Sprintf("Forcing passage against %s across the sea requires at least 8 warships!", blocker.ShortName)
-			}
 			if objective == "besiege_capital" {
 				objective = "conquer_border"
 			}
@@ -2746,6 +2778,13 @@ func LaunchPlayerCampaign(
 		}
 	}
 
+	if need := ShipsNeeded(troops); GoesBySea(route, objective) && fleet < need {
+		return false, fmt.Sprintf(
+			"Carrying %s soldiers across the sea to %s takes %d ships, at %d soldiers to a ship. You are sending %d.",
+			FormatComma(troops), target.ShortName, need, SoldiersPerShip, fleet,
+		)
+	}
+
 	okWar, warErr, allyMsgs := ensureWarState(world, player.ID, actualTargetID)
 	if !okWar {
 		return false, warErr
@@ -2766,10 +2805,6 @@ func LaunchPlayerCampaign(
 		}
 	}
 
-	terrain := route.Terrain
-	if objective == "naval_raid" && target.IsCoastal {
-		terrain = "coastal"
-	}
 	pathNodes := slices.Clone(route.Path)
 	if len(pathNodes) < 2 {
 		pathNodes = []string{player.ID, actualTargetID}
@@ -2784,7 +2819,8 @@ func LaunchPlayerCampaign(
 		FleetCommitted:  fleet,
 		DistanceYears:   route.Distance,
 		MarchYearsLeft:  max(0, route.Distance-1),
-		Terrain:         terrain,
+		Terrain:         route.Terrain,
+		Frontier:        byFrontier,
 		GeneralName:     cmdName,
 		RulerPresent:    rulerGoesWithArmy,
 		SupplyLevel:     100.0,
@@ -2807,9 +2843,9 @@ func LaunchPlayerCampaign(
 	if rulerGoesWithArmy {
 		player.RulerLocation = camp.ID
 		return true, fmt.Sprintf(
-			"You take personal command of %s troops marching on %s (%s).%s%s If the campaign stretches into next year, %s %s will govern %s!%s",
+			"You take personal command of %s troops marching on %s (%s).%s%s If the campaign stretches into next year, %s will govern %s!%s",
 			FormatComma(troops), target.ShortName, FormatObjective(objective), transitNote, garrisonNote,
-			player.Deputy.Title, player.Deputy.Name, player.Capital, allySuffix,
+			player.Deputy.Titled(), player.Capital, allySuffix,
 		)
 	}
 	return true, fmt.Sprintf(

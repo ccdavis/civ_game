@@ -200,6 +200,44 @@ func EstimateGrainBalance(nation *Nation, world *WorldState, weatherMult float64
 	}
 }
 
+// patronageCost is what a realm pays its scholars this year: nothing when they have no field of study
+// set, or have learned all there is in it, since the coin would buy no progress.
+func patronageCost(nation *Nation) float64 {
+	t := nation.Tech
+	if level, _ := techFieldPointers(&t, t.Focus); level == nil || *level >= 5 {
+		return 0
+	}
+	if cost, ok := PatronageCosts[nation.Policy.TechPatronage]; ok {
+		return cost
+	}
+	return PatronageCosts["modest"]
+}
+
+// reformInstalment is the yearly cost of a military reform under way: what is left of its price after
+// the quarter paid at the start, spread over its years.
+func reformInstalment(nation *Nation) float64 {
+	if nation.ReformTargetID == nil || nation.ReformYearsLeft <= 0 {
+		return 0
+	}
+	doc := Doctrines[*nation.ReformTargetID]
+	return doc.ReformCostCoin * (1 - reformUpfront) / float64(max(1, doc.ReformYears))
+}
+
+// settleTribute returns what a tributary pays this year: the sum agreed, or all it has if that is
+// less. The payer and its overlord balance their books one after the other, and whichever comes
+// first settles the figure for both, so that no coin is made or lost on the way.
+func (w *WorldState) settleTribute(tribID string, due, means float64) float64 {
+	if w.tributePaid == nil || w.tributeYear != w.Year {
+		w.tributePaid, w.tributeYear = make(map[string]float64), w.Year
+	}
+	if paid, ok := w.tributePaid[tribID]; ok {
+		return paid
+	}
+	paid := math.Min(due, math.Max(0.0, means))
+	w.tributePaid[tribID] = paid
+	return paid
+}
+
 // EstimateArmyCoinBudget estimates annual coin available for army upkeep at >= moderate tax baseline.
 func EstimateArmyCoinBudget(nation *Nation, world *WorldState) float64 {
 	g := nation.Greer
@@ -221,7 +259,11 @@ func EstimateArmyCoinBudget(nation *Nation, world *WorldState) float64 {
 	tributeIn, tributeOut := 0.0, 0.0
 	if world != nil {
 		tradeCoin = float64(len(world.TradePartnersOf(nation.ID))) * (22.0 + nation.UrbanFree*0.30) * nation.CoinPurity
-		for tribID, info := range world.Tributes {
+		for _, tribID := range NationOrder {
+			info, ok := world.Tributes[tribID]
+			if !ok {
+				continue
+			}
 			if info.Overlord == nation.ID && world.Nations[tribID] != nil && world.Nations[tribID].Alive && !world.AtWar(tribID, nation.ID) {
 				tributeIn += info.Amount
 			} else if tribID == nation.ID && world.Nations[info.Overlord] != nil && world.Nations[info.Overlord].Alive && !world.AtWar(tribID, info.Overlord) {
@@ -239,15 +281,8 @@ func EstimateArmyCoinBudget(nation *Nation, world *WorldState) float64 {
 		capStanceMult = 0.72
 	}
 	capitalCoin := g.Capital * 0.48 * capStanceMult
-	patronageCoin, ok := PatronageCosts[p.TechPatronage]
-	if !ok {
-		patronageCoin = 16.0
-	}
-	reformCoin := 0.0
-	if nation.ReformTargetID != nil && nation.ReformYearsLeft > 0 {
-		targetDoc := Doctrines[*nation.ReformTargetID]
-		reformCoin = targetDoc.ReformCostCoin / float64(max(1, targetDoc.ReformYears))
-	}
+	patronageCoin := patronageCost(nation)
+	reformCoin := reformInstalment(nation)
 	prisonerCoin, _ := nation.PrisonerUpkeep()
 	return grossCoin - (fleetCoin + capitalCoin + patronageCoin + reformCoin + prisonerCoin + tributeOut)
 }
@@ -464,16 +499,16 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 			continue
 		}
 		if overlordID == nation.ID {
-			tributeIn += info.Amount
+			tributeIn += world.settleTribute(tribID, info.Amount, world.Nations[tribID].Treasury)
 		} else if tribID == nation.ID {
-			tributeOut += info.Amount
+			tributeOut += world.settleTribute(tribID, info.Amount, nation.Treasury+domesticGrossCoin)
 		}
 	}
 
 	grossCoin := domesticGrossCoin + tributeIn
 
 	// Coinage policy
-	debaseBonus := 0.0
+	debaseBonus, recoinCoin := 0.0, 0.0
 	switch p.CoinPolicy {
 	case "mild_debase":
 		debaseBonus = math.Max(0.0, domesticGrossCoin) * 0.18
@@ -489,7 +524,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		if nation.CoinPurity < 0.98 {
 			recoinCost := 18.0
 			if nation.Treasury > recoinCost*2 {
-				nation.Treasury -= recoinCost
+				recoinCoin = recoinCost
 				nation.CoinPurity = Clamp(nation.CoinPurity+0.03, 0.40, 1.00)
 			}
 		}
@@ -505,16 +540,9 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		capStanceMult = 0.72
 	}
 	capitalCoin := g.Capital * 0.48 * capStanceMult
-	patronageCoin, ok := PatronageCosts[p.TechPatronage]
-	if !ok {
-		patronageCoin = 16.0
-	}
+	patronageCoin := patronageCost(nation)
 
-	reformCoin := 0.0
-	if nation.ReformTargetID != nil && nation.ReformYearsLeft > 0 {
-		targetDoc := Doctrines[*nation.ReformTargetID]
-		reformCoin = targetDoc.ReformCostCoin / float64(max(1, targetDoc.ReformYears))
-	}
+	reformCoin := reformInstalment(nation)
 
 	prisonerCoin, prisonerGrain := nation.PrisonerUpkeep()
 	if prisonerCoin >= 2.0 || prisonerGrain >= 0.5 {
@@ -527,7 +555,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		}
 	}
 
-	totalExpenses := armyCoin + fleetCoin + capitalCoin + patronageCoin + reformCoin + prisonerCoin + tributeOut
+	totalExpenses := armyCoin + fleetCoin + capitalCoin + patronageCoin + reformCoin + prisonerCoin + tributeOut + recoinCoin
 	coinNet := grossCoin + debaseBonus - totalExpenses
 	nation.Treasury += coinNet
 
@@ -655,8 +683,11 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		nation.UrbanFree = math.Max(2.0, nation.UrbanFree+birthsUrban-deathsUrban)
 		nation.Slaves = math.Max(0.0, nation.Slaves+birthsSlaves-deathsSlaves)
 	}
-	totalBirthsK := birthsSmall + birthsUrban + birthsSlaves
-	totalDeathsK := deathsSmall + deathsUrban + deathsSlaves + famineDeathsK
+	totalBirthsK, totalDeathsK := 0.0, famineDeathsK // in a famine, its toll is the whole count
+	if !famine {
+		totalBirthsK = birthsSmall + birthsUrban + birthsSlaves
+		totalDeathsK += deathsSmall + deathsUrban + deathsSlaves
+	}
 
 	estateShift := 0.0
 	if p.LandPolicy == "favor_estates" {
@@ -681,8 +712,8 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 			dispFrac = 0.018
 			stabDrop = 1.8
 		}
-		displaced := nation.Smallholders * dispFrac
-		nation.Smallholders = math.Max(8.0, nation.Smallholders-displaced)
+		displaced := math.Min(nation.Smallholders*dispFrac, math.Max(0.0, nation.Smallholders-8.0))
+		nation.Smallholders -= displaced
 		nation.UrbanFree += displaced * 0.85
 		nation.Stability = Clamp(nation.Stability-stabDrop, 0.0, 100.0)
 	} else if p.TaxLevel == "low" {
@@ -699,7 +730,6 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		foreignPopShare := restiveWeightK / math.Max(1.0, nation.TotalPopulation())
 		foreignRestivePressure = math.Min(36.0, foreignSlaveShare*26.0+foreignPopShare*58.0)
 	}
-	_ = restiveHeadcountK
 
 	switch p.SlaveryPolicy {
 	case "expand_slavery":

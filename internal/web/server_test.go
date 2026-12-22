@@ -174,3 +174,36 @@ func TestWebServerLifecycleActionsPromptsAndMapSVG(t *testing.T) {
 		}
 	}
 }
+
+// The browser fetches the map while orders are being given; drawing it must not collide with them.
+func TestMapIsSafeToDrawWhileOrdersAreGiven(t *testing.T) {
+	tmp := t.TempDir()
+	s, err := NewGameSession(tmp, tmp, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := int64(7)
+	s.StartNewGame("orestia", "", &seed)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 10 {
+			s.RenderMapSVG()
+		}
+	}()
+	for range 3 {
+		st := s.EndYear()
+		for guard := 0; st.Phase == "prompt" && guard < 100; guard++ {
+			if saved := s.SaveGame("half"); saved.Feedback == nil || saved.Feedback.OK {
+				t.Fatal("a half-played year must not be saved")
+			}
+			tactic := ""
+			if st.PendingPrompt.Kind == "tactic" {
+				tactic = st.PendingPrompt.AdvisedTactic
+			}
+			st = s.RespondPrompt(false, 0, tactic)
+		}
+		s.ContinueAfterSummary()
+	}
+	<-done
+}

@@ -84,7 +84,7 @@
         body: options("Land", key, pol.land_policy, [
           ["favor_smallholders", "Favour small farmers", "Protects free farmers, the citizen levy and the topsoil."],
           ["balanced", "Balanced", "Small farms and great estates side by side."],
-          ["favor_estates", "Favour great estates", "More grain and tax soon. The soil wears out and slavery grows."],
+          ["favor_estates", "Favour great estates", "More grain and tax soon. The soil wears out and the estates swallow small farms."],
           ["fallow_restoration", "Rest the fields", "Less grain this year. The soil recovers strongly."],
         ], "policy", "land_policy") + options("Roads, canals and cities", key, pol.capital_stance, [
           ["expand", "Build more", "Spend surplus on new works. Everything built must be kept up forever."],
@@ -208,36 +208,59 @@
     besiege_capital: "to besiege the capital", naval_raid: "to raid the coast",
   }[obj] || "");
 
-  // A neighbour is a season's march away: an army sent in spring fights there that year. A
-  // distant realm is a year's march away each way: the army fights the year after it sets out.
+  // A neighbour is a season's march away, and a realm across the water a season's sail: an army
+  // sent in spring fights there that year. Only a march overland across another realm takes a year
+  // each way: that army fights the year after it sets out.
   function routeWords(n) {
-    const far = n.route_distance >= 2 ? "a year's march" : "a season's march";
     if (!n.is_direct_neighbor) {
-      const via = [...new Set((n.transit_options || []).map((t) => t.transit_name))];
-      return `${far} away, across ${via.length ? list(via).replace(/ and /, " or ") : "other realms"}`;
+      const across = (rs) => list([...new Set(rs.map((r) => r.transit_name))]).replace(/ and /, " or ");
+      const all = n.transit_options || [];
+      const land = all.filter((r) => !r.needs_sea), sea = all.filter((r) => r.needs_sea);
+      const ways = [];
+      if (land.length) ways.push(`a year's march away across ${across(land)}`);
+      if (sea.length) ways.push(`a season's sail away by way of ${across(sea)}`);
+      return ways.join(", or ") || "a year's march away across other realms";
     }
-    if (n.route_kind === "sea") return `${far} away across the open sea`;
-    return `${far} away by the ${terrainWords[n.route_terrain] || n.route_terrain}`;
+    if (n.route_kind === "sea") return "a season's sail away across the open sea";
+    return `a season's march away by the ${terrainWords[n.route_terrain] || n.route_terrain}`;
   }
 
-  const fleetsMatter = (t, objective) => t.route_needs_sea || t.route_kind === "sea" || t.route_terrain === "coastal" || objective === "naval_raid";
+  // The way an army would go for this aim. When they hold a province we can walk to, a raid or a
+  // conquest goes there by land; otherwise by the realm chosen to cross, or straight to them.
+  function routeFor(t, objective, transitID) {
+    if (t.frontier_province && (objective === "raid" || objective === "conquer_border")) {
+      return { distance: 1, sea: false, terrain: t.frontier_terrain, crossing: null };
+    }
+    // A raid from the water sails straight there, crossing no one's land.
+    if (objective === "naval_raid") return { distance: 1, sea: true, terrain: "coastal", crossing: null };
+    const r = (t.transit_options || []).find((o) => o.transit_id === transitID);
+    if (r) return { distance: r.distance, sea: r.needs_sea, terrain: r.terrain, crossing: r };
+    return { distance: t.route_distance, sea: t.route_needs_sea || t.route_kind === "sea", terrain: t.route_terrain, crossing: null };
+  }
 
-  function troopSteps(home) {
+  // An army that goes by sea is limited by its ships, which each carry so many soldiers.
+  const goesBySea = (way, objective) => way.sea || objective === "naval_raid";
+  const fleetsMatter = (way, objective) => goesBySea(way, objective) || way.terrain === "coastal";
+  const shipsFor = (p, troops) => Math.ceil(troops / p.soldiers_per_ship);
+  const canSend = (p, bySea) => bySea ? Math.min(p.home_troops, p.home_fleet * p.soldiers_per_ship) : p.home_troops;
+
+  function troopSteps(home, limit = home) {
     const r = (v) => Math.max(1000, Math.floor(v / 500) * 500);
-    const steps = [["A quarter", r(home / 4)], ["Half", r(home / 2)], ["Most", r(home * 0.75)], ["All", home]];
+    const steps = [["A quarter", r(home / 4)], ["Half", r(home / 2)], ["Most", r(home * 0.75)], limit < home ? ["All we can carry", limit] : ["All", home]];
     const seen = new Set();
-    return steps.filter(([, v]) => v >= 1000 && v <= home && !seen.has(v) && seen.add(v));
+    return steps.filter(([, v]) => v >= 1000 && v <= limit && !seen.has(v) && seen.add(v));
   }
 
-  function fleetSteps(home, mustCross) {
-    const steps = [["None", 0], ["Eight", 8], ["Half", Math.floor(home / 2)], ["All", home]];
+  // need is how many ships it takes to carry the army; 0 when it goes by land.
+  function fleetSteps(home, need) {
+    const steps = [need ? ["Just enough", need] : ["None", 0], ["Half", Math.floor(home / 2)], ["All", home]];
     const seen = new Set();
-    return steps.filter(([, v]) => v <= home && (!mustCross || v >= 8) && !seen.has(v) && seen.add(v));
+    return steps.filter(([, v]) => v <= home && v >= need && !seen.has(v) && seen.add(v));
   }
 
   // What the general thinks of the plan, before the army is sent. The engine works it out, so
   // the terminal and the browser give the same advice; this only fetches and shows it.
-  const counselKey = (c) => [c.target, c.objective, c.troops, c.fleet, c.leads].join("|");
+  const counselKey = (c) => [c.target, c.objective, c.transit, c.troops, c.fleet, c.leads].join("|");
   function counselHTML() {
     const k = state.counsel;
     if (!k || k.key !== counselKey(state.camp)) return `<div class="said" id="counsel">The general is weighing the plan.</div>`;
@@ -251,7 +274,7 @@
       try {
         const res = await fetch("/api/military/counsel", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ target_id: c.target, objective: c.objective, troops: c.troops, fleet: c.fleet, ruler_leads: c.leads }),
+          body: JSON.stringify({ target_id: c.target, objective: c.objective, transit_id: c.transit, troops: c.troops, fleet: c.fleet, ruler_leads: c.leads }),
         });
         state.counsel = { key, ...(await res.json()) };
       } catch (_) { return; }
@@ -281,7 +304,7 @@
           <div role="list" class="choices">
             ${[500, 1000, 2000].map((n) => choice({ key: key(), label: `Raise ${int(n)} soldiers`, act: "military", a: "recruit", b: n })).join("")}
             ${[500, 1000].map((n) => choice({ key: key(), label: `Dismiss ${int(n)} soldiers`, note: canDismiss(n) ? "" : "Not that many at home", act: "military", a: "disband", b: n, disabled: !canDismiss(n) })).join("")}
-            ${[1, 3, 5].map((n) => choice({ key: key(), label: `Build ${n} ${n === 1 ? "warship" : "warships"}`, note: p.is_coastal ? `${n * 16} coin and timber` : "We have no coast", act: "military", a: "build_ships", b: n, disabled: !p.is_coastal })).join("")}
+            ${[1, 5, 10].map((n) => choice({ key: key(), label: `Build ${n} ${n === 1 ? "warship" : "warships"}`, note: p.is_coastal ? `${n * 16} coin and timber. Can carry ${int(n * p.soldiers_per_ship)} soldiers` : "We have no coast", act: "military", a: "build_ships", b: n, disabled: !p.is_coastal })).join("")}
           </div>`,
       });
     }
@@ -327,7 +350,7 @@
         mapClick: (owner) => { if (living.some((n) => n.id === owner)) actions.campTarget({ a: owner }); },
         body: `<div role="list" class="choices">${living.map((n) => choice({
           key: key(), label: n.short_name,
-          note: `About ${int(n.standing_troops)} soldiers, ${routeWords(n)}${n.at_war ? ". At war with us" : n.is_allied ? ". Our ally" : n.truce_years > 0 ? ". Under truce" : ""}`,
+          note: `About ${int(n.standing_troops)} soldiers, ${routeWords(n)}${n.frontier_province ? `. They hold ${n.frontier_province}, within our reach by land` : ""}${n.at_war ? ". At war with us" : n.is_allied ? ". Our ally" : n.truce_years > 0 ? ". Under truce" : ""}`,
           act: "campTarget", a: n.id,
         })).join("")}</div>`,
       });
@@ -337,31 +360,36 @@
       const routes = !target.is_direct_neighbor ? (target.transit_options || []) : [];
       const routeRows = routes.length ? `<h2 class="group-title">By which road</h2><div role="list" class="choices">${routes.map((r) => choice({
         key: key(), label: `Across ${r.transit_name}`,
-        note: r.will_allow ? "They will let us pass." : `They will refuse us: ${plainDesc(r.reason).toLowerCase()}.`,
+        note: (r.needs_sea ? `A season's sail, ${p.soldiers_per_ship} soldiers to a ship. ` : "A year's march each way. ") + (r.will_allow ? "They will let us pass." : `They will refuse us: ${plainDesc(r.reason).toLowerCase()}.`),
         act: "campTransit", a: r.transit_id, selected: c.transit === r.transit_id, toggle: true, cls: "opt",
       })).join("")}</div>` : "";
       return doorPage(ui, {
         title: `Against ${target.short_name}: to do what?`, who, status,
-        body: `${routeRows}<h2 class="group-title">The aim</h2><div role="list" class="choices">${objectives.map(([id, label, note]) => choice({
-          key: key(), label, note, act: "campObjective", a: id, cls: "opt",
-          disabled: id === "naval_raid" && !(p.is_coastal && target.is_coastal && p.home_fleet > 0),
-        })).join("")}</div>`,
+        body: `${target.frontier_province ? `<p class="sentence">${esc(target.short_name)} holds ${esc(target.frontier_province)}, which our army can reach by land this year, without ships${routes.length ? " or anyone's leave" : ""}. A raid or a conquest will go there.</p>` : ""}${routeRows}<h2 class="group-title">The aim</h2><div role="list" class="choices">${objectives.map(([id, label, note]) => {
+          const tooFew = goesBySea(routeFor(target, id, c.transit), id) && canSend(p, true) < 1000;
+          return choice({
+            key: key(), label, act: "campObjective", a: id, cls: "opt",
+            note: tooFew ? `This goes by sea. The smallest army, 1,000 soldiers, needs ${shipsFor(p, 1000)} ships, and ${p.home_fleet ? `only ${p.home_fleet} ${p.home_fleet === 1 ? "is" : "are"}` : "none are"} at home.` : note,
+            disabled: tooFew || (id === "naval_raid" && !(p.is_coastal && target.is_coastal)),
+          });
+        }).join("")}</div>`,
       });
     }
 
     if (state.sub === "campaign3" && target) {
-      const sea = fleetsMatter(target, c.objective);
-      const mustCross = target.route_needs_sea || target.route_kind === "sea";
-      const route = (target.transit_options || []).find((r) => r.transit_id === c.transit);
+      const way = routeFor(target, c.objective, c.transit);
+      const sea = fleetsMatter(way, c.objective);
+      const bySea = goesBySea(way, c.objective);
+      const route = way.crossing;
       const blocked = route && !route.will_allow;
       const aim = objectives.find((o) => o[0] === c.objective)?.[1] || "";
       const steps = (list, current, act) => list.map(([label, v]) => ({ label: `${label} (${int(v)})`, a: v, act, on: v === current }));
       return doorPage(ui, {
         title: `Against ${target.short_name}: with what?`, who,
-        status: `${esc(aim)}. ${int(p.home_troops)} soldiers${sea ? ` and ${p.home_fleet} warships` : ""} are at home. Whoever you send leaves as soon as the council ends and cannot defend the homeland this year, even if the campaign is over quickly.${target.route_distance >= 2 ? ` ${esc(target.short_name)} is a year's march away, so there will be no battle until next year.` : ""}`,
+        status: `${esc(aim)}. ${int(p.home_troops)} soldiers${sea ? ` and ${p.home_fleet} warships` : ""} are at home.${bySea ? ` Each ship carries ${p.soldiers_per_ship} soldiers.` : ""} Whoever you send leaves as soon as the council ends and cannot defend the homeland this year, even if the campaign is over quickly.${way.distance >= 2 ? ` ${esc(target.short_name)} is a year's march away, so there will be no battle until next year.` : ""}`,
         body: `
-          ${segment("Soldiers", steps(troopSteps(p.home_troops), c.troops, "campTroops"))}
-          ${sea ? segment("Warships", steps(fleetSteps(p.home_fleet, mustCross), c.fleet, "campFleet")) : ""}
+          ${segment("Soldiers", steps(troopSteps(p.home_troops, canSend(p, bySea)), c.troops, "campTroops"))}
+          ${sea ? segment("Warships", steps(fleetSteps(p.home_fleet, bySea ? shipsFor(p, c.troops) : 0), c.fleet, "campFleet")) : ""}
           ${segment("Command", [
             { label: `Gen. ${p.general.name} leads`, a: "", act: "campLeads", on: !c.leads },
             { label: "I will lead it myself", a: "1", act: "campLeads", on: c.leads },
@@ -457,15 +485,12 @@
   actions.recall = (d) => post("/api/military/action", { action: "recall_campaign", value: d.a });
 
   function startCampaign(targetID) {
-    const p = state.ui.player;
     const t = (state.ui.nations || []).find((n) => n.id === targetID);
-    const steps = troopSteps(p.home_troops);
-    const half = steps.find(([label]) => label === "Half") || steps[0] || ["", 0];
     state.camp = {
       target: targetID,
       transit: t && !t.is_direct_neighbor ? ((t.transit_options || []).find((r) => r.will_allow) || (t.transit_options || [])[0])?.transit_id || "" : "",
       objective: "",
-      troops: half[1],
+      troops: 0,
       fleet: 0,
       leads: false,
     };
@@ -477,15 +502,29 @@
     const p = state.ui.player;
     const t = (state.ui.nations || []).find((n) => n.id === state.camp.target);
     state.camp.objective = d.a;
-    const mustCross = t.route_needs_sea || t.route_kind === "sea";
-    state.camp.fleet = fleetsMatter(t, d.a) ? Math.min(p.home_fleet, Math.max(mustCross ? 8 : 0, Math.floor(p.home_fleet / 2))) : 0;
+    const way = routeFor(t, d.a, state.camp.transit);
+    const bySea = goesBySea(way, d.a);
+    const steps = troopSteps(p.home_troops, canSend(p, bySea));
+    state.camp.troops = (steps.find(([label]) => label === "Half") || steps[steps.length - 1] || ["", 0])[1];
+    state.camp.fleet = fleetsMatter(way, d.a) ? Math.max(bySea ? shipsFor(p, state.camp.troops) : 0, Math.floor(p.home_fleet / 2)) : 0;
     state.sub = "campaign3";
     render();
     loadCounsel(false);
   };
   // Changing the plan changes the general's advice, so it is spoken again.
   const replan = () => { render(); loadCounsel(true); };
-  actions.campTroops = (d) => { state.camp.troops = Number(d.a); replan(); };
+  actions.campTroops = (d) => {
+    const p = state.ui.player, c = state.camp;
+    const t = (state.ui.nations || []).find((n) => n.id === c.target);
+    const before = shipsFor(p, c.troops);
+    c.troops = Number(d.a);
+    // The ships follow the army: enough to carry it, and no spare ones unless they were chosen.
+    if (goesBySea(routeFor(t, c.objective, c.transit), c.objective)) {
+      const need = shipsFor(p, c.troops);
+      c.fleet = c.fleet === before ? need : Math.max(c.fleet, need);
+    }
+    replan();
+  };
   actions.campFleet = (d) => { state.camp.fleet = Number(d.a); replan(); };
   actions.campLeads = (d) => { state.camp.leads = Boolean(d.a); replan(); };
   actions.dispatch = (d) => {

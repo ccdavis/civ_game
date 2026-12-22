@@ -50,6 +50,29 @@ type ProvinceSpec struct {
 	Polygon      []pt
 }
 
+// landmass names the body of land a province stands on. Thalassos and Qart-Melqart are islands; the
+// provinces listed as their neighbors on other shores lie across water.
+func (p ProvinceSpec) landmass() string {
+	switch p.InitialOwner {
+	case "thalassos", "qart_melqart":
+		return p.InitialOwner
+	}
+	return "mainland"
+}
+
+// homeTerrain is the ground an army meets when it fights inside each realm's original provinces.
+var homeTerrain = map[string]string{
+	"thalassos": "hills", "veldria": "hills", "orestia": "plain", "kratos": "pass",
+	"ardasha": "plain", "qart_melqart": "plain", "solyma": "river",
+}
+
+// bordersByLand reports whether p touches, on the same landmass, a province nationID holds.
+func (w *WorldState) bordersByLand(p ProvinceSpec, nationID string) bool {
+	return slices.ContainsFunc(p.Neighbors, func(nb string) bool {
+		return w.ProvinceOwners[nb] == nationID && provinceByID[nb].landmass() == p.landmass()
+	})
+}
+
 // KalyriaProvinces lists all 31 provinces (matching initial realm province counts:
 // Thalassos 4, Veldria 4, Orestia 5, Kratos 4, Ardasha 6, Qart-Melqart 4, Solyma 4).
 // Polygons partition the mainland and islands cleanly and are clipped to the coastline in SVG.
@@ -58,12 +81,12 @@ var KalyriaProvinces = []ProvinceSpec{
 	{
 		ID: "thal_ostrakon", Name: "Ostrakon Isle", InitialOwner: "thalassos",
 		Neighbors: []string{"thal_sound", "thal_kyme", "vel_west"},
-		Polygon:   []pt{{95, 200}, {215, 200}, {215, 268}, {95, 268}},
+		Polygon:   []pt{{95, 200}, {215, 200}, {215, 268}, {155, 268}, {95, 268}},
 	},
 	{
 		ID: "thal_sound", Name: "Sound of Kyme", InitialOwner: "thalassos",
 		Neighbors: []string{"thal_ostrakon", "thal_kyme", "vel_west", "ore_west"},
-		Polygon:   []pt{{215, 200}, {318, 200}, {318, 302}, {215, 302}},
+		Polygon:   []pt{{215, 200}, {318, 200}, {318, 302}, {215, 302}, {215, 268}},
 	},
 	{
 		ID: "thal_kyme", Name: "Kyme-on-the-Sound", InitialOwner: "thalassos", IsCapital: true,
@@ -85,7 +108,7 @@ var KalyriaProvinces = []ProvinceSpec{
 	{
 		ID: "vel_branford", Name: "Branford", InitialOwner: "veldria", IsCapital: true,
 		Neighbors: []string{"vel_west", "vel_twin", "ore_west", "ore_north"},
-		Polygon:   []pt{{422, 95}, {534, 95}, {534, 254}, {492, 252}, {446, 262}, {422, 259}},
+		Polygon:   []pt{{422, 95}, {534, 95}, {534, 254}, {492, 252}, {458, 259}, {446, 262}, {422, 259}},
 	},
 	{
 		ID: "vel_twin", Name: "Twin Rivers", InitialOwner: "veldria",
@@ -102,7 +125,7 @@ var KalyriaProvinces = []ProvinceSpec{
 	{
 		ID: "ore_west", Name: "Saronian Coast", InitialOwner: "orestia",
 		Neighbors: []string{"ore_north", "ore_orestium", "ore_halyx", "vel_west", "vel_branford", "kra_crags", "thal_kyme", "thal_sound"},
-		Polygon:   []pt{{300, 260}, {352, 260}, {398, 256}, {446, 262}, {458, 259}, {468, 348}, {454, 441}, {424, 444}, {300, 444}},
+		Polygon:   []pt{{300, 260}, {352, 260}, {398, 256}, {422, 259}, {446, 262}, {458, 259}, {463, 308}, {468, 348}, {454, 441}, {424, 444}, {350, 444}, {300, 444}},
 	},
 	{
 		ID: "ore_north", Name: "Upper Halyx", InitialOwner: "orestia",
@@ -129,7 +152,7 @@ var KalyriaProvinces = []ProvinceSpec{
 	{
 		ID: "kra_crags", Name: "West Crags", InitialOwner: "kratos",
 		Neighbors: []string{"kra_ironpass", "kra_lakedor", "ore_west", "ore_halyx", "thal_lykos"},
-		Polygon:   []pt{{350, 444}, {424, 444}, {460, 441}, {498, 438}, {496, 512}, {350, 512}},
+		Polygon:   []pt{{350, 444}, {424, 444}, {454, 441}, {460, 441}, {498, 438}, {496, 512}, {350, 512}},
 	},
 	{
 		ID: "kra_ironpass", Name: "Iron Pass", InitialOwner: "kratos",
@@ -215,12 +238,12 @@ var KalyriaProvinces = []ProvinceSpec{
 	{
 		ID: "qart_promontory", Name: "Eastern Promontory", InitialOwner: "qart_melqart",
 		Neighbors: []string{"qart_hadasht", "qart_isles", "kra_lakedor"},
-		Polygon:   []pt{{290, 548}, {348, 548}, {348, 685}, {290, 685}},
+		Polygon:   []pt{{290, 548}, {348, 548}, {348, 588}, {348, 685}, {290, 685}},
 	},
 	{
 		ID: "qart_isles", Name: "Barrier Isles", InitialOwner: "qart_melqart",
 		Neighbors: []string{"qart_promontory", "kra_lakedor", "sol_delta", "ard_steppe"},
-		Polygon:   []pt{{348, 588}, {375, 588}, {386, 612}, {406, 646}, {406, 685}, {348, 685}},
+		Polygon:   []pt{{348, 588}, {350, 588}, {375, 588}, {386, 612}, {406, 646}, {406, 665}, {406, 685}, {348, 685}},
 	},
 }
 
@@ -307,6 +330,10 @@ func (w *WorldState) pickBorderProvinceToTransfer(attackerID, defenderID string)
 				break
 			}
 		}
+		// An army takes the province it can walk to before one across the water.
+		if w.bordersByLand(p, attackerID) {
+			score++
+		}
 		// Bonus if it originally belonged to attackerID (reclaiming lost territory!)
 		if p.InitialOwner == attackerID {
 			score += 20
@@ -329,6 +356,18 @@ func (w *WorldState) TransferBorderProvince(attackerID, defenderID string) strin
 	}
 	w.ProvinceOwners[pid] = attackerID
 	return provinceByID[pid].Name
+}
+
+// conquerProvince flips on the map the province a campaign has won, and returns its name.
+func (w *WorldState) conquerProvince(c *Campaign) string {
+	if c.Frontier {
+		w.NormalizeProvinces()
+		if p, ok := w.frontierProvince(c.AttackerID, c.DefenderID); ok {
+			w.ProvinceOwners[p.ID] = c.AttackerID
+			return p.Name
+		}
+	}
+	return w.TransferBorderProvince(c.AttackerID, c.DefenderID)
 }
 
 // ProvincesControlledBy returns the ordered names of provinces currently controlled by nationID.
@@ -378,6 +417,3 @@ func isProvinceOwnerAlive(world *WorldState, ownerID string) bool {
 	n := world.Nations[ownerID]
 	return n != nil && n.Alive
 }
-
-// Unused helper guard if needed elsewhere.
-var _ = slices.Contains[[]string, string]

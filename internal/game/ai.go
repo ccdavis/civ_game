@@ -135,15 +135,14 @@ func RunAIDomesticPolicy(nation *Nation, world *WorldState, rng *RNG) []string {
 		if ships > 0 {
 			nation.Treasury -= float64(ships) * 16.0
 			nation.Fleet += ships
-			g.Forests = math.Max(12.0, g.Forests-float64(ships)*0.4)
+			g.Forests = math.Max(12.0, g.Forests-float64(ships)*0.55)
 		}
 	}
 
 	// Occasional AI military reform if rich and lagging
 	if nation.ReformTargetID == nil && world.Year >= 12 && nation.Treasury > 360.0 && rng.Float64() < 0.04 {
 		if nation.DoctrineID == "frontier" {
-			nation.ReformTargetID = new("roman")
-			nation.ReformYearsLeft = Doctrines["roman"].ReformYears
+			StartMilitaryReform(nation, "roman") // on the same terms as the player
 			notes = append(notes, fmt.Sprintf("%s began sweeping military reforms toward Manipular Citizen-Levy cohorts.", nation.ShortName))
 		}
 	}
@@ -177,7 +176,7 @@ func ResolveAITransit(
 ) (string, *RouteInfo, []string) {
 	nation := world.Nations[nid]
 	enemy := world.Nations[enemyID]
-	routes := FindTransitRoutes(nid, enemyID, availShips >= 8)
+	routes := FindTransitRoutes(nid, enemyID, canCarryInvasion(availShips))
 	if len(routes) == 0 {
 		return "", nil, nil
 	}
@@ -192,6 +191,15 @@ func ResolveAITransit(
 		} else {
 			aiOnlyRoutes = append(aiOnlyRoutes, r)
 		}
+	}
+
+	// How many soldiers go by a route: by sea, no more than the ships can carry.
+	going := func(r RouteInfo) int {
+		if r.NeedsSea {
+			carried, _ := loadShips(commit, availShips)
+			return carried
+		}
+		return commit
 	}
 
 	routeWillingAI := func(r RouteInfo) bool {
@@ -271,7 +279,7 @@ func ResolveAITransit(
 				viaStr = " through " + strings.Join(livingMids, ", ")
 			}
 			return enemyID, bestWillingAI, []string{
-				fmt.Sprintf("%s secured passage%s to march %s troops against %s.", nation.ShortName, viaStr, FormatComma(commit), enemy.ShortName),
+				fmt.Sprintf("%s secured passage%s to march %s troops against %s.", nation.ShortName, viaStr, FormatComma(going(*bestWillingAI)), enemy.ShortName),
 			}
 		}
 	}
@@ -292,7 +300,7 @@ func ResolveAITransit(
 			canGoAround := bestWillingAI != nil
 			var granted bool
 			if transitPrompt != nil {
-				granted = transitPrompt(nid, enemyID, commit, canGoAround)
+				granted = transitPrompt(nid, enemyID, going(pRoute), canGoAround)
 			} else {
 				granted, _ = EvaluateTransitPermission(world, nid, enemyID, playerID)
 			}
@@ -302,7 +310,7 @@ func ResolveAITransit(
 				world.AdjustRelation(playerID, enemyID, -12)
 				return enemyID, &pRoute, []string{
 					fmt.Sprintf("PASSAGE GRANTED: %s marched %s troops through %s toward %s (relations: %s +8, %s -12).",
-						nation.ShortName, FormatComma(commit), player.ShortName, enemy.ShortName, nation.ShortName, enemy.ShortName),
+						nation.ShortName, FormatComma(going(pRoute)), player.ShortName, enemy.ShortName, nation.ShortName, enemy.ShortName),
 				}
 			}
 
@@ -323,20 +331,14 @@ func ResolveAITransit(
 				}
 			}
 
-			playerDeployed := 0
-			for _, c := range world.Campaigns {
-				if c.AttackerID == playerID {
-					playerDeployed += c.TroopsCommitted
-				}
-			}
-			playerHome := max(0, player.StandingTroops-playerDeployed)
+			playerHome := world.HomeTroops(playerID)
 			directToPlayer := IsDirectNeighbor(nid, playerID)
 			var directRoute *RouteInfo
 			if directToPlayer {
 				r := GetRouteInfo(nid, playerID)
 				directRoute = &r
 			}
-			canReachPlayer := directRoute != nil && (directRoute.Route != "sea" || availShips >= 8)
+			canReachPlayer := directRoute != nil && (directRoute.Route != "sea" || availShips >= ShipsNeeded(commit))
 			canForce := canReachPlayer &&
 				world.TruceYears(nid, playerID) == 0 &&
 				!world.IsAllied(nid, playerID) &&
@@ -375,7 +377,7 @@ func ResolveAITransit(
 				world.Relations[nid][blockerID] <= -15 &&
 				commit >= max(2500, int(float64(blocker.StandingTroops)*1.25)) {
 				bRoute := GetRouteInfo(nid, blockerID)
-				if (bRoute.Route != "sea" || availShips >= 8) && rng.Float64() < 0.20 {
+				if (bRoute.Route != "sea" || availShips >= ShipsNeeded(commit)) && rng.Float64() < 0.20 {
 					allyNotes := declareAIWar(world, nid, blockerID)
 					notes := append([]string{
 						fmt.Sprintf("PASSAGE FORCED: Denied transit by %s, %s marched across their border with %s troops, sparking war!",
@@ -397,7 +399,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 	newlyLaunched := make(map[NationPair]bool)
 	// What each beaten realm has decided this year about each foe that beat it: true means it
 	// believes it can now win and will march again; false means it holds back.
-	willReengage := make(map[NationPair]bool)
+	willReengage := make(map[[2]string]bool) // who, against whom
 
 	for nid, nation := range world.AliveNations() {
 		if nid == world.PlayerID {
@@ -517,6 +519,10 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 					if world.IsAllied(nid, nb) || world.TruceYears(nid, nb) > 0 {
 						continue
 					}
+					// No war of choice against a realm it lacks the ships to reach.
+					if world.CampaignRoute(nid, nb, "conquer_border", "").NeedsSea && !canCarryInvasion(nation.Fleet) {
+						continue
+					}
 					rel := world.Relations[nid][nb]
 					targetN := world.Nations[nb]
 					// Beaten three times running by this neighbour: no new war until the army can face it.
@@ -610,8 +616,9 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 						alreadyShips += world.FleetOnRoadHome(nid)
 						availTroops := max(0, nation.StandingTroops-alreadyTroops)
 						availShips := max(0, nation.Fleet-alreadyShips)
-						route := GetRouteInfo(nid, targetID)
-						canStrikeNow := availTroops >= 2500 && nation.GrainStores > 30.0 && !(route.Route == "sea" && availShips < 8)
+						route := world.CampaignRoute(nid, targetID, "conquer_border", "")
+						_, _, byFrontier := world.FrontierRoute(nid, targetID)
+						canStrikeNow := availTroops >= 2500 && nation.GrainStores > 30.0 && !(route.Route == "sea" && !canCarryInvasion(availShips))
 						surpriseChance := 0.0
 						if nation.Warlikeness >= 7 {
 							surpriseChance = 0.25
@@ -622,7 +629,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 							commit := int(float64(availTroops) * rng.Uniform(0.55, 0.78))
 							fleetCommit := 0
 							if route.Route == "sea" {
-								fleetCommit = max(8, int(float64(availShips)*0.6))
+								commit, fleetCommit = loadShips(commit, availShips)
 							} else if route.Route == "land/coast" {
 								fleetCommit = int(float64(availShips) * 0.6)
 							}
@@ -646,6 +653,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 								DistanceYears:   route.Distance,
 								MarchYearsLeft:  max(0, route.Distance-1),
 								Terrain:         terrain,
+								Frontier:        byFrontier,
 								GeneralName:     cmdName,
 								SupplyLevel:     100.0,
 								SurpriseAttack:  route.Distance <= 1, // an army a year on the road surprises no one
@@ -706,7 +714,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 				}
 				strike := int(float64(world.HomeTroops(nid)) * 0.85)
 				thinksItCanWin := strike >= 2500 && BelievesReadyToAttack(world, nation, enemy, strike, rng)
-				willReengage[MakePair(nid, enemyID)] = thinksItCanWin
+				willReengage[[2]string{nid, enemyID}] = thinksItCanWin
 				if !thinksItCanWin && !marching && world.Year >= nation.PeaceRefusedUntil[enemyID] && rng.Float64() < peaceChance(nation, failed) {
 					if enemyID == world.PlayerID {
 						offer := EnvoyProposal{
@@ -735,9 +743,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 					}
 					world.RemoveWar(nid, enemyID)
 					world.SetTruce(nid, enemyID, 4)
-					world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool {
-						return MakePair(c.AttackerID, c.DefenderID) == pair
-					})
+					world.endCampaignsBetween(nid, enemyID, nil)
 					world.ReturnAllPrisonersBetween(nid, enemyID)
 					chronicleNotes = append(chronicleNotes, fmt.Sprintf(
 						"PEACE TREATY: After %d failed attacks, %s sued for peace with %s; both agreed to lay down arms and return all prisoners (4-yr truce).",
@@ -750,8 +756,8 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 			}
 			exhausted := nation.Stability < 42.0 || nation.GrainStores < 20.0 || nation.StandingTroops < 2500 || nation.Greer.CollapseStage >= 3
 			blockedDistant := false
-			if !IsDirectNeighbor(nid, enemyID) {
-				candRoutes := FindTransitRoutes(nid, enemyID, nation.Fleet >= 8)
+			if _, _, near := world.FrontierRoute(nid, enemyID); !near && !IsDirectNeighbor(nid, enemyID) {
+				candRoutes := FindTransitRoutes(nid, enemyID, canCarryInvasion(nation.Fleet))
 				hasOpen := false
 				for _, r := range candRoutes {
 					okRoute := true
@@ -771,17 +777,17 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 					}
 				}
 				blockedDistant = !hasOpen
+			} else if !near && GetRouteInfo(nid, enemyID).NeedsSea {
+				blockedDistant = !canCarryInvasion(nation.Fleet) && !canCarryInvasion(enemy.Fleet)
 			}
 			if (exhausted && rng.Float64() < 0.40) || (blockedDistant && rng.Float64() < 0.35) {
 				world.RemoveWar(nid, enemyID)
 				world.SetTruce(nid, enemyID, 4)
-				world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool {
-					return MakePair(c.AttackerID, c.DefenderID) == pair
-				})
+				world.endCampaignsBetween(nid, enemyID, nil)
 				world.ReturnAllPrisonersBetween(nid, enemyID)
 				reasonTxt := "Exhausted by strife"
 				if blockedDistant && !exhausted {
-					reasonTxt = "Unable to reach each other across neutral borders"
+					reasonTxt = "Unable to reach each other"
 				}
 				chronicleNotes = append(chronicleNotes, fmt.Sprintf(
 					"PEACE TREATY: %s, %s and %s agreed to lay down arms and return all prisoners (4-yr truce).",
@@ -820,7 +826,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 				// soldiers are nearly as well drilled and clearly outnumber the enemy's home army; then
 				// it comes in strength.
 				if nation.FailedAttacksOn(enemyID) >= ChastenedAfter {
-					if !willReengage[MakePair(nid, enemyID)] {
+					if !willReengage[[2]string{nid, enemyID}] {
 						continue
 					}
 					commit = int(float64(availTroops) * 0.85)
@@ -829,9 +835,12 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 				effTargetID := enemyID
 				var route RouteInfo
 				var transitNotes []string
-				if IsDirectNeighbor(nid, enemyID) {
+				frontier, _, byFrontier := world.FrontierRoute(nid, enemyID)
+				if byFrontier {
+					route = frontier // they hold land we can walk to: go there, not to their homeland
+				} else if IsDirectNeighbor(nid, enemyID) {
 					route = GetRouteInfo(nid, enemyID)
-					if route.Route == "sea" && availShips < 8 {
+					if route.Route == "sea" && !canCarryInvasion(availShips) {
 						continue
 					}
 				} else {
@@ -859,15 +868,14 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 				needsSea := route.NeedsSea || route.Route == "sea"
 				fleetCommit := 0
 				if needsSea {
-					fleetCommit = max(8, int(float64(availShips)*0.6))
+					commit, fleetCommit = loadShips(commit, availShips)
 				} else if route.Route == "land/coast" {
 					fleetCommit = int(float64(availShips) * 0.6)
 				}
 				fleetCommit = min(fleetCommit, availShips)
 				objective := rng.Pick([]string{"raid", "conquer_border", "conquer_border", "besiege_capital"})
-				terrain := route.Terrain
-				if objective == "naval_raid" && world.Nations[effTargetID].IsCoastal {
-					terrain = "coastal"
+				if byFrontier && !AimsAtFrontier(objective) {
+					objective = "conquer_border"
 				}
 				cmdName := PickCampaignCommander(world, nation)
 				pathNodes := slices.Clone(route.Path)
@@ -883,7 +891,8 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 					FleetCommitted:  fleetCommit,
 					DistanceYears:   route.Distance,
 					MarchYearsLeft:  max(0, route.Distance-1),
-					Terrain:         terrain,
+					Terrain:         route.Terrain,
+					Frontier:        byFrontier,
 					GeneralName:     cmdName,
 					SupplyLevel:     100.0,
 					TransitPath:     pathNodes,

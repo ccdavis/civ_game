@@ -74,6 +74,13 @@ func RenderASCIIMap(world *WorldState) string {
 		))
 	}
 
+	lines = append(lines, "", "  WHO HOLDS EACH PROVINCE:")
+	for nid, n := range world.AllNations() {
+		if held := world.ProvincesControlledBy(nid); len(held) > 0 {
+			lines = append(lines, fmt.Sprintf("  %s: %s", n.ShortName, strings.Join(held, ", ")))
+		}
+	}
+
 	if len(world.Campaigns) > 0 {
 		lines = append(lines, "")
 		lines = append(lines, "  ACTIVE MILITARY CAMPAIGNS:")
@@ -645,22 +652,6 @@ func RenderSVGMap(world *WorldState) string {
       <path d="M 476 492 C 470 516, 462 544, 454 574 C 448 592, 445 602, 444 612" stroke="#367599" stroke-width="1.7" />
     </g>`
 
-	borderPolylines := [][]pt{
-		{{352, 260}, {398, 256}, {446, 262}, {492, 252}, {534, 254}},
-		{{534, 254}, {594, 240}, {654, 224}, {712, 204}, {762, 188}, {804, 174}},
-		{{534, 254}, {596, 276}, {652, 304}, {682, 356}, {696, 412}},
-		{{424, 444}, {460, 441}, {498, 438}, {534, 444}, {568, 452}},
-		{{568, 452}, {612, 442}, {654, 428}, {696, 412}},
-		{{568, 452}, {572, 496}, {564, 540}, {555, 578}, {548, 612}},
-		{{696, 412}, {748, 450}, {798, 496}, {844, 546}, {882, 594}},
-	}
-	borderPaths := make([]string, 0, len(borderPolylines))
-	for idx, bctrl := range borderPolylines {
-		bpts := subdividePolyline(bctrl, 2, 0.09, 4.5, 211+idx*13, false)
-		borderPaths = append(borderPaths, pointsToSmoothPath(bpts, false, 0.18))
-	}
-	allBordersD := strings.Join(borderPaths, " ")
-
 	maritimeBordersSVG := `
     <g fill="none" stroke="#4a6a79" stroke-width="1.45" stroke-dasharray="4,4" stroke-opacity="0.72">
       <path d="M 294 242 C 310 278, 298 318, 304 352 C 308 378, 294 406, 276 426" />
@@ -1086,6 +1077,5 @@ func RenderSVGMap(world *WorldState) string {
 		compassN,
 		strings.Join(frameTicks, ""),
 	)
-	_ = allBordersD
 	return svg
 }

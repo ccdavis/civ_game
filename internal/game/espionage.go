@@ -157,7 +157,7 @@ type ThirdPartyTie struct {
 // EligibleThirdParties returns third nations sharing an alliance, trade pact, or warm ties with target.
 func EligibleThirdParties(world *WorldState, playerID, targetID string) []ThirdPartyTie {
 	var res []ThirdPartyTie
-	for nid, n := range world.AliveNations() {
+	for nid := range world.AliveNations() {
 		if nid == playerID || nid == targetID {
 			continue
 		}
@@ -172,7 +172,6 @@ func EligibleThirdParties(world *WorldState, playerID, targetID string) []ThirdP
 		case world.Relations[targetID][nid] >= 10:
 			res = append(res, ThirdPartyTie{NationID: nid, TieLabel: "FRIENDLY"})
 		}
-		_ = n
 	}
 	return res
 }
@@ -434,7 +433,7 @@ func runCovertOperation(world *WorldState, actorID, targetID, opID string, rng *
 			target.Greer.Capital -= capDmg
 			target.Greer.Waste += capDmg
 			stabDmg := rng.Uniform(4.0, 7.0)
-			target.Stability = Clamp(target.Stability-stabDmg, 5.0, 100.0)
+			target.Stability = Clamp(target.Stability-stabDmg, 0.0, 100.0)
 			parts = append(parts, fmt.Sprintf(
 				"INFRASTRUCTURE SABOTAGE SUCCEEDED! Breached canals and torched granaries ruined %.1f of %s's capital into waste and shook stability (-%.0f).",
 				capDmg, target.ShortName, stabDmg,
@@ -443,7 +442,7 @@ func runCovertOperation(world *WorldState, actorID, targetID, opID string, rng *
 
 		case "foment_unrest":
 			stabDmg := rng.Uniform(7.0, 12.0)
-			target.Stability = Clamp(target.Stability-stabDmg, 5.0, 100.0)
+			target.Stability = Clamp(target.Stability-stabDmg, 0.0, 100.0)
 			slaveMsg := ""
 			if target.Slaves >= 5.0 {
 				unrestAdd := rng.Uniform(8.0, 15.0)
@@ -477,8 +476,8 @@ func runCovertOperation(world *WorldState, actorID, targetID, opID string, rng *
 			relDrop := rng.Range(25, 40)
 			newTRel := world.AdjustRelation(targetID, thirdPartyID, -relDrop)
 
-			target.Stability = Clamp(target.Stability-rng.Uniform(4.0, 7.0), 5.0, 100.0)
-			third.Stability = Clamp(third.Stability-rng.Uniform(2.0, 4.0), 5.0, 100.0)
+			target.Stability = Clamp(target.Stability-rng.Uniform(4.0, 7.0), 0.0, 100.0)
+			third.Stability = Clamp(third.Stability-rng.Uniform(2.0, 4.0), 0.0, 100.0)
 			world.SetAllianceStrain(targetID, thirdPartyID, 3)
 
 			if world.IsAllied(targetID, thirdPartyID) {
@@ -547,7 +546,7 @@ func runCovertOperation(world *WorldState, actorID, targetID, opID string, rng *
 			if !succeeded {
 				seized := RoundTo(cost*0.40, 1)
 				target.Treasury += seized
-				player.Stability = Clamp(player.Stability-4.0, 5.0, 100.0)
+				player.Stability = Clamp(player.Stability-4.0, 0.0, 100.0)
 				blowbackNotes = append(blowbackNotes, fmt.Sprintf(
 					"BLOW-BACK: Captured agents confessed—%s seized %.0f of your bribe coin and domestic scandal shook your council (-4 Stability)!",
 					target.ShortName, seized,
@@ -592,7 +591,7 @@ func runCovertOperation(world *WorldState, actorID, targetID, opID string, rng *
 			if !succeeded {
 				seized := RoundTo(cost*0.35, 1)
 				target.Treasury += seized
-				player.Stability = Clamp(player.Stability-3.0, 5.0, 100.0)
+				player.Stability = Clamp(player.Stability-3.0, 0.0, 100.0)
 				parts = append(parts, fmt.Sprintf(
 					"CAPTURED & BLOW-BACK! Wartime guards caught your agents, seized %.0f of your bribe coin, and paraded captives (-%.0f Prestige, -3 Stability).",
 					seized, presPen,

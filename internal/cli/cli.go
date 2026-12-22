@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"kalyria/internal/chronicle"
 	"kalyria/internal/game"
 )
 
@@ -147,8 +148,9 @@ func (c *CLI) Run(loadPath string, seed *int64) {
 		}
 		c.World = w
 		c.println(c.Style.Green(fmt.Sprintf("Loaded save from %s (Year %d).", loadPath, c.World.Year)))
-		c.mainLoop()
-		return
+		if c.mainLoop() == "quit" {
+			return
+		}
 	}
 
 	c.hr("=", 78)
@@ -167,14 +169,12 @@ func (c *CLI) Run(loadPath string, seed *int64) {
 		choice := strings.ToLower(c.Ask("Select option: "))
 		switch choice {
 		case "1", "":
-			c.setupNewGame(seed)
-			if c.World != nil {
-				c.mainLoop()
+			if !c.setupNewGame(seed) || c.mainLoop() == "quit" {
+				return
 			}
-			return
+			printTitleMenu()
 		case "2":
-			if c.loadMenu() {
-				c.mainLoop()
+			if c.loadMenu() && c.mainLoop() == "quit" {
 				return
 			}
 			printTitleMenu()
@@ -192,7 +192,8 @@ func (c *CLI) Run(loadPath string, seed *int64) {
 	}
 }
 
-func (c *CLI) setupNewGame(seed *int64) {
+// setupNewGame asks for a realm and a military tradition and begins a chronicle; false if the player left.
+func (c *CLI) setupNewGame(seed *int64) bool {
 	c.println("\n" + c.Style.Bold(game.WorldOverview))
 	c.println(game.RenderASCIIMap(nil))
 	svgPath, err := game.GenerateSVGMap(filepath.Join(c.MapDir, "kalyria_map.svg"), nil)
@@ -215,11 +216,11 @@ func (c *CLI) setupNewGame(seed *int64) {
 			"  [%d] %s — Capital: %s (%s)\n"+
 				"      Region: %s\n"+
 				"      %s\n"+
-				"      Pop: %.0fk (Slaves %.0f%%, Monetized %.0f%%) | Soil %.0f | Capital %.0f | Native Doctrine: %s\n"+
+				"      Provinces: %d | Pop: %.0fk (Slaves %.0f%%, Monetized %.0f%%) | Soil %.0f | Capital %.0f | Native Doctrine: %s\n"+
 				"      Faith: %s (Inf %.0f) | Traits: Attractive %d/10 | Friendly %d/10 | Warlike %d/10 | Industrious %d/10 | Cunning %d/10\n\n",
 			i+1, c.Style.Bold(n.Name), n.Capital, n.CurrencyName,
 			n.RegionDesc, n.SocietyDesc,
-			n.TotalPopulation(), n.SlaveRatio()*100, n.Monetization*100,
+			n.Provinces, n.TotalPopulation(), n.SlaveRatio()*100, n.Monetization*100,
 			n.Greer.SoilFertility, n.Greer.Capital, doc.Name,
 			relSpec.ShortName, defRel.PriesthoodInfluence,
 			n.Attractiveness, n.Friendliness, n.Warlikeness, n.Industriousness, n.Guile,
@@ -230,7 +231,7 @@ func (c *CLI) setupNewGame(seed *int64) {
 	for chosenNID == "" {
 		raw := c.Ask(fmt.Sprintf("Pick a civilization (1-%d): ", len(orderedIDs)))
 		if strings.ToLower(raw) == "q" {
-			return
+			return false
 		}
 		if idx, err := strconv.Atoi(raw); err == nil && idx >= 1 && idx <= len(orderedIDs) {
 			chosenNID = orderedIDs[idx-1]
@@ -272,7 +273,7 @@ func (c *CLI) setupNewGame(seed *int64) {
 	for {
 		raw := c.Ask(fmt.Sprintf("Select doctrine (1-%d, or Enter for native %s): ", len(docIDs), nativeDoc.ID))
 		if strings.ToLower(raw) == "q" {
-			return
+			return false
 		}
 		if raw == "" {
 			break
@@ -293,7 +294,7 @@ func (c *CLI) setupNewGame(seed *int64) {
 	w, err := game.CreateNewWorld(chosenNID, chosenDocID, gameSeed, 50)
 	if err != nil {
 		c.println(c.Style.Red(err.Error()))
-		return
+		return false
 	}
 	c.World = w
 	_, _ = game.GenerateSVGMap(filepath.Join(c.MapDir, "kalyria_map.svg"), c.World)
@@ -302,68 +303,96 @@ func (c *CLI) setupNewGame(seed *int64) {
 		c.World.Nations[chosenNID].Name, game.Doctrines[chosenDocID].Name,
 	)))
 	c.pause("")
+	return true
 }
 
 // ---------------------------------------------------------------------------
 // Main Annual Loop
 // ---------------------------------------------------------------------------
 
-func (c *CLI) mainLoop() {
-	for c.World != nil && !c.World.GameOver {
+// mainLoop plays the chronicle year by year. It returns "quit" to leave the game, or "title" when the
+// chronicle has ended or the player goes back to the title screen.
+func (c *CLI) mainLoop() string {
+	for {
 		w := c.World
 		p := w.Nations[w.PlayerID]
+		if w.GameOver {
+			c.printEndgameChronicle(w)
+			if !p.Alive || strings.ToLower(c.Ask("Continue governing in Endless Mode? (y/n): ")) != "y" {
+				return "title"
+			}
+			w.EndlessMode = true
+			w.GameOver = false
+			continue
+		}
 		c.printBanner(w, p)
 
-		startedInCapital := p.RulerLocation == "capital"
-		deputyRan := false
-		var deputyLines []string
-
-		if !startedInCapital {
-			rng := game.NewRNG(w.RNGSeed + int64(w.Year)*7919)
-			deputyLines = game.RunDeputyCapitalTurn(p, w, rng)
-			deputyRan = true
+		outcome := ""
+		if p.RulerLocation != "capital" {
+			deputyLines := game.DeputySpring(w)
 			c.println("\n" + c.Style.Cyan(strings.Join(deputyLines, "\n")))
-			if !c.fieldCampMenu(w, p) {
-				return
-			}
+			outcome = c.fieldCampMenu(w, p)
 		} else {
-			outcome := c.capitalCouncilMenu(w, p)
-			if outcome == "quit" {
-				return
-			}
-			if outcome == "reload" {
-				continue
-			}
+			c.printBriefing(w, p)
+			outcome = c.capitalCouncilMenu(w, p)
+		}
+		switch outcome {
+		case "quit", "title":
+			return outcome
+		case "reload":
+			continue
 		}
 
+		before := chronicle.CaptureYearStart(w, p)
 		summary := game.SimulateYear(w, game.SimulateOptions{
 			VisitPrompt:      c.PromptVisitBattlefield,
 			TacticChooser:    c.PromptBattleTactic,
 			PostVisitStay:    c.PromptPostVisitStay,
-			DeputyAlreadyRan: deputyRan || startedInCapital,
+			DeputyAlreadyRan: true, // this spring, above, if the ruler was away
 			BattleAnnounce:   c.AnnounceIncomingBattle,
 			PreBattleBrief:   c.PrintPreBattleBrief,
 			TransitPrompt:    c.PromptTransitRequest,
 			MilitiaPrompt:    c.PromptRaiseMilitia,
 			EnvoyPrompt:      c.PromptEnvoy,
 		})
-		if deputyRan {
-			summary.DeputyReport = deputyLines
-		}
-		c.printYearSummary(summary)
+		c.printYearSummary(summary, chronicle.BuildStory(w, p, before, summary))
 		_, _ = game.GenerateSVGMap(filepath.Join(c.MapDir, "kalyria_map.svg"), w)
-
-		if w.GameOver {
-			c.printEndgameChronicle(w)
-			if p.Alive && !w.EndlessMode {
-				ans := strings.ToLower(c.Ask("Continue governing in Endless Mode? (y/n): "))
-				if ans == "y" {
-					w.EndlessMode = true
-					w.GameOver = false
-				}
-			}
-		}
 	}
+}
+
+// doorMenus says which council menu deals with each matter in the spring briefing.
+var doorMenus = map[string]string{
+	"steward": "[1] Domestic Policy", "scholars": "[2] Technology", "marshal": "[3] Military",
+	"envoys": "[4] Diplomacy", "temple": "[8] Religion",
+}
+
+// printBriefing gives the steward's spring report: what needs the ruler, most urgent first.
+func (c *CLI) printBriefing(w *game.WorldState, p *game.Nation) {
+	c.println("\n  " + c.Style.Gold(fmt.Sprintf("SPRING BRIEFING FROM %s", strings.ToUpper(p.Deputy.Titled()))))
+	for _, item := range chronicle.Briefing(w, p) {
+		line := "   * "
+		if item.Tone == "bad" {
+			line += "Urgent: "
+		}
+		line += item.Text
+		if menu := doorMenus[item.Door]; menu != "" {
+			line += " " + menu
+		}
+		c.println(c.toned(item.Tone, line))
+	}
+}
+
+// toned colours a line by its tone: good, warn, bad or none.
+func (c *CLI) toned(tone, line string) string {
+	switch tone {
+	case "good":
+		return c.Style.Green(line)
+	case "warn":
+		return c.Style.Gold(line)
+	case "bad":
+		return c.Style.Red(line)
+	}
+	return line
 }
 
 func (c *CLI) printBanner(w *game.WorldState, p *game.Nation) {
@@ -394,11 +423,11 @@ func (c *CLI) printBanner(w *game.WorldState, p *game.Nation) {
 	c.printf("  Ruler: %s\n", locTxt)
 
 	displayGrainNet := p.LastGrainNet
-	if math.Abs(displayGrainNet) < 0.5 {
+	if math.Abs(displayGrainNet) <= 0.5 { // half rounds to zero, and would show as "-0"
 		displayGrainNet = 0
 	}
 	displayCoinNet := p.LastCoinNet
-	if math.Abs(displayCoinNet) < 0.5 {
+	if math.Abs(displayCoinNet) <= 0.5 {
 		displayCoinNet = 0
 	}
 	grainStr := fmt.Sprintf("%.0f/%.0fk (%+.0f/yr)", p.GrainStores, p.GranaryCapacity(), displayGrainNet)
@@ -470,7 +499,9 @@ func (c *CLI) printBanner(w *game.WorldState, p *game.Nation) {
 // Capital Council Menu vs Field Camp Menu
 // ---------------------------------------------------------------------------
 
-func (c *CLI) fieldCampMenu(w *game.WorldState, p *game.Nation) bool {
+// fieldCampMenu takes the orders of a ruler away from the capital. It returns "advance", "reload" after
+// a save was loaded, "title" or "quit".
+func (c *CLI) fieldCampMenu(w *game.WorldState, p *game.Nation) string {
 	var camp *game.Campaign
 	for _, cp := range w.Campaigns {
 		if cp.ID == p.RulerLocation {
@@ -485,24 +516,33 @@ func (c *CLI) fieldCampMenu(w *game.WorldState, p *game.Nation) bool {
 			c.println("  [1] View Reference Map")
 			c.println("  [2] View Realm & Economic Ledger")
 			c.println("  [0] Continue March Home & Advance Year")
-			c.println("  [q] Save & Quit")
+			c.println("  [3] Read the Chronicle")
+			c.println("  [7] Save / Load Game")
+			c.println("  [t] Return to the Title Screen")
+			c.println("  [q] Quit Game")
 		}
 		printReturnMenu()
 		for {
-			switch strings.ToLower(c.Ask("Return march choice: ")) {
+			choice := strings.ToLower(c.Ask("Return march choice: "))
+			switch choice {
 			case "0", "":
-				return true
+				return "advance"
 			case "1":
 				c.println(game.RenderASCIIMap(w))
 				printReturnMenu()
 			case "2":
 				c.showLedger(w, p)
 				printReturnMenu()
-			case "q":
-				if strings.ToLower(c.Ask("Save before quitting? (y/n): ")) == "y" {
-					c.saveMenu(w)
+			case "3":
+				c.showChronicle(w)
+				printReturnMenu()
+			case "7":
+				if c.saveOrLoadSubmenu(w) {
+					return "reload"
 				}
-				return false
+				printReturnMenu()
+			case "q", "t":
+				return c.leave(w, choice)
 			}
 		}
 	}
@@ -516,13 +556,17 @@ func (c *CLI) fieldCampMenu(w *game.WorldState, p *game.Nation) bool {
 		c.println("  [3] Recall Entire Campaign & March Home")
 		c.println("  [4] View Reference Map")
 		c.println("  [5] View Realm & Economic Ledger")
-		c.println("  [q] Save & Quit")
+		c.println("  [6] Read the Chronicle")
+		c.println("  [7] Save / Load Game")
+		c.println("  [t] Return to the Title Screen")
+		c.println("  [q] Quit Game")
 	}
 	printCampMenu()
 	for {
-		switch strings.ToLower(c.Ask("Camp choice: ")) {
+		choice := strings.ToLower(c.Ask("Camp choice: "))
+		switch choice {
 		case "1", "":
-			return true
+			return "advance"
 		case "2":
 			camp.RulerPresent = false
 			if camp.DistanceYears <= 1 {
@@ -531,7 +575,7 @@ func (c *CLI) fieldCampMenu(w *game.WorldState, p *game.Nation) bool {
 				p.RulerLocation = "returning"
 			}
 			c.println(c.Style.Green(fmt.Sprintf("You hand field command to %s and ride for %s.", camp.GeneralName, p.Capital)))
-			return true
+			return "advance"
 		case "3":
 			w.RecallCampaign(camp)
 			if camp.DistanceYears <= 1 {
@@ -540,22 +584,43 @@ func (c *CLI) fieldCampMenu(w *game.WorldState, p *game.Nation) bool {
 				p.RulerLocation = "returning"
 			}
 			c.println(c.Style.Gold("Bugles sound the recall! The host turns homeward."))
-			return true
+			return "advance"
 		case "4":
 			c.println(game.RenderASCIIMap(w))
 			printCampMenu()
 		case "5":
 			c.showLedger(w, p)
 			printCampMenu()
-		case "q":
-			if strings.ToLower(c.Ask("Save before quitting? (y/n): ")) == "y" {
-				c.saveMenu(w)
+		case "6":
+			c.showChronicle(w)
+			printCampMenu()
+		case "7":
+			if c.saveOrLoadSubmenu(w) {
+				return "reload"
 			}
-			return false
+			printCampMenu()
+		case "q", "t":
+			return c.leave(w, choice)
 		}
 	}
 }
 
+// leave offers to save and says where the player goes: "title" for t, "quit" for anything else.
+func (c *CLI) leave(w *game.WorldState, choice string) string {
+	question := "Save before quitting? (y/n): "
+	if choice == "t" {
+		question = "Save before leaving for the title screen? (y/n): "
+	}
+	if strings.ToLower(c.Ask(question)) == "y" {
+		c.saveMenu(w)
+	}
+	if choice == "t" {
+		return "title"
+	}
+	return "quit"
+}
+
+// capitalCouncilMenu takes the year's orders. It returns the same words as fieldCampMenu.
 func (c *CLI) capitalCouncilMenu(w *game.WorldState, p *game.Nation) string {
 	for {
 		relTag := ""
@@ -575,10 +640,14 @@ func (c *CLI) capitalCouncilMenu(w *game.WorldState, p *game.Nation) string {
 				"  [6] Detailed Realm & Economic Ledger\n" +
 				"  [7] Save / Load Game\n" +
 				"  [8] Religion, Temples & Priesthood" + relTag + "\n" +
+				"  [9] Read the Chronicle\n" +
+				"  [b] Hear the Spring Briefing Again\n" +
 				"  [0] End Year & Play Out Consequences\n" +
+				"  [t] Return to the Title Screen\n" +
 				"  [q] Quit Game",
 		)
-		switch strings.ToLower(c.Ask("Council order: ")) {
+		choice := strings.ToLower(c.Ask("Council order: "))
+		switch choice {
 		case "0":
 			return "advance"
 		case "1":
@@ -603,11 +672,12 @@ func (c *CLI) capitalCouncilMenu(w *game.WorldState, p *game.Nation) string {
 			}
 		case "8":
 			c.menuReligion(w, p)
-		case "q":
-			if strings.ToLower(c.Ask("Save before quitting? (y/n): ")) == "y" {
-				c.saveMenu(w)
-			}
-			return "quit"
+		case "9":
+			c.showChronicle(w)
+		case "b":
+			c.printBriefing(w, p)
+		case "q", "t":
+			return c.leave(w, choice)
 		}
 	}
 }
@@ -679,7 +749,7 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 			pol.LandPolicy = c.pickOption("Land & Agriculture Policy", []optionChoice{
 				{"favor_smallholders", "Favor Smallholders — protects free farmers, citizen levies, and soil."},
 				{"balanced", "Balanced — let small farms and aristocratic estates coexist."},
-				{"favor_estates", "Favor Large Estates — higher short-term grain & tax, faster soil erosion & slave growth."},
+				{"favor_estates", "Favor Large Estates — higher short-term grain & tax, faster soil erosion; estates swallow small farms."},
 				{"fallow_restoration", "Fallow & Soil Restoration — -12% grain this year, strongly restores soil fertility & eases forest drain!"},
 			}, pol.LandPolicy)
 		case "3":
@@ -701,12 +771,7 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 				{"heavy_debase", "Heavy Debasement — +36% emergency coin, lowers purity by 9%, hurts trade & mercenaries!"},
 			}, pol.CoinPolicy)
 		case "6":
-			partners := w.TradePartnersOf(p.ID)
-			basePrice := 1.6
-			if len(partners) >= 2 {
-				basePrice = 1.4
-			}
-			pricePerK := basePrice / math.Max(0.55, p.CoinPurity)
+			pricePerK := game.GrainPrice(p, w)
 			raw := c.Ask(fmt.Sprintf("Buy how much grain in thousands (e.g. 20, 40; price %.2f %s/k)? ", pricePerK, p.CurrencyName))
 			amt, err := strconv.ParseFloat(raw, 64)
 			if err != nil {
@@ -823,7 +888,6 @@ func (c *CLI) menuTech(p *game.Nation) {
 }
 
 func (c *CLI) menuReligion(w *game.WorldState, p *game.Nation) {
-	rng := game.NewRNG(w.RNGSeed + int64(w.Year)*53 + int64(p.Religion.TempleWealth))
 	for {
 		r := &p.Religion
 		rel := game.Religions[r.StateReligionID]
@@ -950,7 +1014,7 @@ func (c *CLI) menuReligion(w *game.WorldState, p *game.Nation) {
 		case "5":
 			c.printResult(game.HoldSacredRitesAction(p, w))
 		case "6":
-			c.printResult(game.MissionaryEffortAction(p, w, rng))
+			c.printResult(game.MissionaryEffortAction(p, w, game.ActionRNG(w, "religion")))
 		case "7":
 			if len(adoptable) == 0 {
 				continue
@@ -998,9 +1062,9 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 		c.println("\n  " + c.Style.Gold("MILITARY, FLEET, CAMPAIGNS & REFORM"))
 		c.printf("  Treasury: %s | Grain: %.0fk | Forests: %.0f | Doctrine: %s\n",
 			c.Style.Gold(fmt.Sprintf("%.0f %s", p.Treasury, p.CurrencyName)), p.GrainStores, p.Greer.Forests, c.Style.Bold(doc.Name))
-		c.printf("  Troops: %s / %s max%s (Sustainable ~%s | %s on campaign, %s at home) | Train: %.0f | Fleet: %d %s | Forts: %.0f\n",
+		c.printf("  Troops: %s / %s max%s (Sustainable ~%s | %s on campaign, %s at home) | Train: %.0f | Fleet: %d %s (%d at home) | Forts: %.0f\n",
 			game.FormatComma(p.StandingTroops), game.FormatComma(maxPool), mercMaxNote, game.FormatComma(sustTroops), game.FormatComma(deployed),
-			game.FormatComma(max(0, p.StandingTroops-deployed)), p.ArmyTraining, p.Fleet, game.Pluralize(p.Fleet, "ship", "ships"), p.Fortifications)
+			game.FormatComma(max(0, p.StandingTroops-deployed)), p.ArmyTraining, p.Fleet, game.Pluralize(p.Fleet, "ship", "ships"), w.FleetAtHome(p.ID), p.Fortifications)
 		c.printf("  Service: %s | Cohorts: %s short-term, %s career (Avg %.1f yrs, Vet +%.0f%%)\n",
 			c.Style.Bold(svcLabel), game.FormatComma(p.ShortTermTroopCount()), game.FormatComma(p.CareerTroopCount()),
 			p.AverageServiceYears(), p.VeteranCombatBonus()*100)
@@ -1020,8 +1084,8 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 		)))
 		c.printf("  General: %s (%s, Skill %d/10, W:%d/L:%d)\n",
 			p.General.Name, p.General.Trait, p.General.Competence, p.General.BattlesWon, p.General.BattlesLost)
-		c.printf("  Deputy:  %s %s (%s, Skill %d/10)\n",
-			p.Deputy.Title, p.Deputy.Name, p.Deputy.Personality, p.Deputy.Competence)
+		c.printf("  Deputy:  %s (%s, Skill %d/10)\n",
+			p.Deputy.Titled(), p.Deputy.Personality, p.Deputy.Competence)
 		if p.ReformTargetID != nil {
 			c.println(c.Style.Cyan(fmt.Sprintf("  Active Reform -> %s (%d yrs left)", game.Doctrines[*p.ReformTargetID].Name, p.ReformYearsLeft)))
 		}
@@ -1036,15 +1100,15 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 				if cp.MarchYearsLeft > 0 {
 					where = ", still on the road: arrives next year"
 				}
-				c.printf("    - %s: vs %s (%s, %s troops, progress %.0f%%, %s%s)\n",
+				c.printf("    - %s: vs %s (%s, %s troops%s, progress %.0f%%, %s%s)\n",
 					cp.ID, w.Nations[cp.DefenderID].ShortName, game.FormatObjective(cp.Objective),
-					game.FormatComma(cp.TroopsCommitted), cp.Progress, leaderTxt, where)
+					game.FormatComma(cp.TroopsCommitted), withShips(cp.FleetCommitted), cp.Progress, leaderTxt, where)
 			}
 		}
 		for _, r := range w.ReturningArmies {
 			if r.NationID == p.ID {
-				c.printf("  Marching home from %s: %s troops (not home until next spring; cannot fight this year)\n",
-					w.Nations[r.From].ShortName, game.FormatComma(r.Troops))
+				c.printf("  Marching home from %s: %s troops%s (not home until next spring; cannot fight this year)\n",
+					w.Nations[r.From].ShortName, game.FormatComma(r.Troops), withShips(r.Fleet))
 			}
 		}
 		if len(incoming) > 0 {
@@ -1058,16 +1122,7 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 			}
 		}
 
-		var militiaThreatObj string
-		for _, cp := range incoming {
-			if cp.Objective == "besiege_capital" {
-				militiaThreatObj = "besiege_capital"
-				break
-			}
-			if cp.Objective == "conquer_border" && militiaThreatObj == "" {
-				militiaThreatObj = "conquer_border"
-			}
-		}
+		militiaThreatObj := game.MilitiaThreat(w, p.ID)
 		militiaOpt := ""
 		if militiaThreatObj != "" && !p.MilitiaRaisedThisYear {
 			militiaOpt = "\n  [10] Raise Emergency Home Militia (1-yr defense against incoming invasion)"
@@ -1092,7 +1147,7 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 				c.printResult(game.DisbandTroops(p, w, n))
 			}
 		case "3":
-			if n, err := strconv.Atoi(c.Ask("Build how many warships (16 coin & 0.55 timber each)? ")); err == nil {
+			if n, err := strconv.Atoi(c.Ask("Build how many warships (16 coin & 0.55 timber each; one carries 100 soldiers)? ")); err == nil {
 				c.printResult(game.BuildWarships(p, n))
 			}
 		case "4":
@@ -1110,7 +1165,7 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 				c.printResult(game.StrengthenFortifications(p, w))
 			}
 		case "5":
-			c.launchCampaignFlow(w, p)
+			c.launchCampaignFlow(w, p, nil)
 		case "6":
 			c.reformDoctrineFlow(p)
 		case "7":
@@ -1144,53 +1199,86 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 	}
 }
 
-func (c *CLI) launchCampaignFlow(w *game.WorldState, p *game.Nation) {
-	var targets []*game.Nation
-	for nid, n := range w.AliveNations() {
-		if nid != p.ID {
-			targets = append(targets, n)
-		}
+// withShips adds a fleet to a count of soldiers, when there is one.
+func withShips(ships int) string {
+	if ships <= 0 {
+		return ""
 	}
-	c.println("\n  Select target realm:")
-	for i, t := range targets {
-		route := game.GetRouteInfo(p.ID, t.ID)
-		var statusTags []string
-		if w.AtWar(p.ID, t.ID) {
-			statusTags = append(statusTags, c.Style.Red("[AT WAR]"))
-		} else if ty := w.TruceYears(p.ID, t.ID); ty > 0 {
-			statusTags = append(statusTags, c.Style.Gold(fmt.Sprintf("[TRUCE %dy]", ty)))
-		}
-		if w.IsAllied(p.ID, t.ID) {
-			statusTags = append(statusTags, c.Style.Green("[ALLY]"))
-		}
-		warTag := ""
-		if len(statusTags) > 0 {
-			warTag = " " + strings.Join(statusTags, " ")
-		}
-		var routeDesc string
-		if game.IsDirectNeighbor(p.ID, t.ID) {
-			routeDesc = fmt.Sprintf("%s (%s, %s)", route.Route, game.MarchWords(route.Distance), route.Terrain)
-		} else {
-			tRoutes := game.FindTransitRoutes(p.ID, t.ID, true)
-			var via []string
-			for _, r := range tRoutes {
-				if len(r.TransitIDs) > 0 {
-					via = append(via, w.Nations[r.TransitIDs[0]].ShortName)
-				}
+	return fmt.Sprintf(" & %d %s", ships, game.Pluralize(ships, "ship", "ships"))
+}
+
+// routeWords says how our armies would reach a realm and how long it takes, naming the realms to
+// cross and any province of theirs that can be reached by land.
+func routeWords(w *game.WorldState, p, t *game.Nation) string {
+	route := game.GetRouteInfo(p.ID, t.ID)
+	desc := fmt.Sprintf("%s (%s, %s)", route.Route, game.MarchWords(route), route.Terrain)
+	if !game.IsDirectNeighbor(p.ID, t.ID) {
+		var via []string
+		for _, r := range game.FindTransitRoutes(p.ID, t.ID, true) {
+			if len(r.TransitIDs) > 0 {
+				via = append(via, fmt.Sprintf("%s (%s)", w.Nations[r.TransitIDs[0]].ShortName, game.MarchWords(r)))
 			}
-			routeDesc = fmt.Sprintf("via %s (%s, %s)", strings.Join(via, "/"), game.MarchWords(route.Distance), route.Terrain)
 		}
-		c.printf("  [%d] %-13s | Route: %-34s | Army ~%s | Fleet %d%s\n",
-			i+1, t.ShortName, routeDesc, game.FormatComma(t.StandingTroops), t.Fleet, warTag)
+		desc = "via " + strings.Join(via, " or ")
 	}
-	target, ok := c.PickIndexed("Target number (or 0 to cancel): ", targets)
-	if !ok {
-		return
+	if _, province, near := w.FrontierRoute(p.ID, t.ID); near {
+		desc += fmt.Sprintf("; they hold %s, within reach by land", province)
+	}
+	return desc
+}
+
+// launchCampaignFlow plans a campaign and sends it. target may be nil, to choose from a list.
+func (c *CLI) launchCampaignFlow(w *game.WorldState, p, target *game.Nation) {
+	if target == nil {
+		var targets []*game.Nation
+		for nid, n := range w.AliveNations() {
+			if nid != p.ID {
+				targets = append(targets, n)
+			}
+		}
+		c.println("\n  Select target realm:")
+		for i, t := range targets {
+			var statusTags []string
+			if w.AtWar(p.ID, t.ID) {
+				statusTags = append(statusTags, c.Style.Red("[AT WAR]"))
+			} else if ty := w.TruceYears(p.ID, t.ID); ty > 0 {
+				statusTags = append(statusTags, c.Style.Gold(fmt.Sprintf("[TRUCE %dy]", ty)))
+			}
+			if w.IsAllied(p.ID, t.ID) {
+				statusTags = append(statusTags, c.Style.Green("[ALLY]"))
+			}
+			warTag := ""
+			if len(statusTags) > 0 {
+				warTag = " " + strings.Join(statusTags, " ")
+			}
+			c.printf("  [%d] %-13s | Route: %-34s | Army ~%s | Fleet %d%s\n",
+				i+1, t.ShortName, routeWords(w, p, t), game.FormatComma(t.StandingTroops), t.Fleet, warTag)
+		}
+		var ok bool
+		if target, ok = c.PickIndexed("Target number (or 0 to cancel): ", targets); !ok {
+			return
+		}
 	}
 
+	askObjective := func() string {
+		return c.pickOption("Campaign Objective", []optionChoice{
+			{"raid", "Border Raid — plunder coin, grain & captives quickly."},
+			{"conquer_border", "Conquer Border Province — annex territory (usually two years of fighting)."},
+			{"besiege_capital", "Besiege Capital — humble rival & force annual tribute (long, bloody)."},
+			{"naval_raid", "Coastal / Naval Raid — strike harbors and shipping."},
+		}, "conquer_border")
+	}
+	// The aim decides the road, so it is asked first.
+	byFrontier := false
+	if _, province, near := w.FrontierRoute(p.ID, target.ID); near {
+		c.printf("\n  %s holds %s, which our army can reach by land this year, without ships. A raid or a conquest will go there.\n", target.ShortName, province)
+		byFrontier = true
+	}
+	objective := askObjective()
+	byFrontier = byFrontier && game.AimsAtFrontier(objective)
+
 	chosenTransitID := ""
-	selectedNeedsSea := false
-	if !game.IsDirectNeighbor(p.ID, target.ID) {
+	if !byFrontier && objective != "naval_raid" && !game.IsDirectNeighbor(p.ID, target.ID) {
 		tRoutes := game.FindTransitRoutes(p.ID, target.ID, true)
 		if len(tRoutes) == 0 {
 			c.println(c.Style.Red(fmt.Sprintf("  No route exists to reach %s.", target.ShortName)))
@@ -1208,9 +1296,9 @@ func (c *CLI) launchCampaignFlow(w *game.WorldState, p *game.Nation) {
 			}
 			seaNote := ""
 			if r.NeedsSea {
-				seaNote = " [needs >= 8 ships]"
+				seaNote = fmt.Sprintf(" [by sea: %d soldiers per ship]", game.SoldiersPerShip)
 			}
-			c.printf("  [%d] Cross %-13s (%s, %s)%s — %s (%s)\n", i+1, mid.ShortName, r.Route, r.Terrain, seaNote, stance, reason)
+			c.printf("  [%d] Cross %-13s (%s, %s)%s — %s (%s)\n", i+1, mid.ShortName, game.MarchWords(r), r.Terrain, seaNote, stance, reason)
 		}
 		var chosenRoute game.RouteInfo
 		if len(tRoutes) == 1 {
@@ -1223,15 +1311,7 @@ func (c *CLI) launchCampaignFlow(w *game.WorldState, p *game.Nation) {
 			}
 		}
 		chosenTransitID = chosenRoute.TransitIDs[0]
-		selectedNeedsSea = chosenRoute.NeedsSea
 	}
-
-	objective := c.pickOption("Campaign Objective", []optionChoice{
-		{"raid", "Border Raid — plunder coin, grain & captives quickly."},
-		{"conquer_border", "Conquer Border Province — annex territory (may take 1–2 seasons)."},
-		{"besiege_capital", "Besiege Capital — humble rival & force annual tribute (long, bloody)."},
-		{"naval_raid", "Coastal / Naval Raid — strike harbors and shipping."},
-	}, "conquer_border")
 
 	already, alreadyFleet := 0, 0
 	for _, cp := range w.Campaigns {
@@ -1243,22 +1323,31 @@ func (c *CLI) launchCampaignFlow(w *game.WorldState, p *game.Nation) {
 	already += w.TroopsOnRoadHome(p.ID)
 	alreadyFleet += w.FleetOnRoadHome(p.ID)
 	avail := max(0, p.StandingTroops-already)
+	route := w.CampaignRoute(p.ID, target.ID, objective, chosenTransitID)
+	availFleet := max(0, p.Fleet-alreadyFleet)
+	bySea := game.GoesBySea(route, objective)
+	if bySea {
+		c.printf("  They must go by sea. Each ship carries %d soldiers, so your %d %s at home can take %s.\n",
+			game.SoldiersPerShip, availFleet, game.Pluralize(availFleet, "ship", "ships"), game.FormatComma(availFleet*game.SoldiersPerShip))
+	}
 	troops, err := strconv.Atoi(c.Ask(fmt.Sprintf("Troops to commit (1000 to %s; remaining stay home to defend borders): ", game.FormatComma(avail))))
 	if err != nil {
 		return
 	}
 
-	route := game.GetRouteInfo(p.ID, target.ID)
-	availFleet := max(0, p.Fleet-alreadyFleet)
 	fleet := 0
-	if availFleet > 0 && (selectedNeedsSea || route.Route == "sea" || route.Route == "land/coast" || objective == "naval_raid") {
-		if fVal, err := strconv.Atoi(c.Ask(fmt.Sprintf("Warships to commit (0 to %d; sea routes need >= 8): ", availFleet))); err == nil {
+	if availFleet > 0 && (bySea || route.Route == "land/coast") {
+		need := ""
+		if bySea {
+			need = fmt.Sprintf("; carrying this army takes %d", game.ShipsNeeded(troops))
+		}
+		if fVal, err := strconv.Atoi(c.Ask(fmt.Sprintf("Warships to commit (0 to %d%s): ", availFleet, need))); err == nil {
 			fleet = fVal
 		}
 	}
 
 	// The general's advice on the plan, the same as the browser gives.
-	advice := game.CampaignCounsel(w, target.ID, objective, troops, fleet, false)
+	advice := game.CampaignCounsel(w, target.ID, objective, chosenTransitID, troops, fleet, false)
 	if advice.Verdict != "" {
 		line := "  " + advice.Verdict + " " + advice.Text
 		switch advice.Level {
@@ -1274,8 +1363,8 @@ func (c *CLI) launchCampaignFlow(w *game.WorldState, p *game.Nation) {
 	marchAns := "n"
 	if p.RulerLocation == "capital" {
 		marchAns = strings.ToLower(c.Ask(fmt.Sprintf(
-			"March personally with the army? (y = you command from Round 1, but %s %s governs if still away next year / n = Gen. %s commands, you may visit later / c = call the campaign off): ",
-			p.Deputy.Title, p.Deputy.Name, p.General.Name,
+			"March personally with the army? (y = you command from Round 1, but %s governs if still away next year / n = Gen. %s commands, you may visit later / c = call the campaign off): ",
+			p.Deputy.Titled(), p.General.Name,
 		)))
 	}
 	if marchAns == "c" {
@@ -1363,7 +1452,6 @@ func (c *CLI) appointOfficialFlow(p *game.Nation) {
 }
 
 func (c *CLI) menuDiplomacy(w *game.WorldState, p *game.Nation) {
-	rng := game.NewRNG(w.RNGSeed + int64(w.Year)*31 + int64(p.Treasury))
 	stages := []string{"Stable", "Strained", "Maint.Crisis", "Decline I", "Decline II", "Contracted"}
 
 	for {
@@ -1463,6 +1551,13 @@ func (c *CLI) menuDiplomacy(w *game.WorldState, p *game.Nation) {
 			c.Style.Bold(target.Name), target.Capital, target.CurrencyName, target.SocietyDesc,
 			game.Doctrines[target.DoctrineID].Name, targetFaith.ShortName, faithRelation,
 			target.Friendliness, target.Warlikeness, target.Guile, strings.Join(intelParts, " | "))
+		c.printf("  Provinces: %s\n  Route: %s\n", strings.Join(w.ProvincesControlledBy(target.ID), ", "), routeWords(w, p, target))
+		if failed := target.FailedAttacksOn(p.ID); atWarNow && failed >= game.ChastenedAfter {
+			c.println(c.Style.Green(fmt.Sprintf("  Their last %d attacks on us failed, and they are holding their army back to drill and rebuild.", failed)))
+		}
+		if info, ok := w.Tributes[target.ID]; ok && info.Overlord == p.ID {
+			c.println(c.Style.Gold(fmt.Sprintf("  They pay us %.0f a year in tribute.", info.Amount)))
+		}
 
 		pMil := w.GetMilitaryPrisoners(p.ID, target.ID)
 		tMil := w.GetMilitaryPrisoners(target.ID, p.ID)
@@ -1530,7 +1625,7 @@ func (c *CLI) menuDiplomacy(w *game.WorldState, p *game.Nation) {
 				}
 				opts = append(opts, c.Style.Green(fmt.Sprintf("  [9] Demand Victor's Peace (extract %s)", demandDesc)))
 			}
-			opts = append(opts, "  [0] Back")
+			opts = append(opts, "  [m] March Against Them", "  [0] Back")
 			c.println(strings.Join(opts, "\n"))
 		} else {
 			opts := []string{fmt.Sprintf("  [1] Send Diplomatic Gifts (40 coin, 1/yr)%s", giftDone)}
@@ -1549,17 +1644,21 @@ func (c *CLI) menuDiplomacy(w *game.WorldState, p *game.Nation) {
 			if hasPrisoners {
 				opts = append(opts, fmt.Sprintf("  [8] Prisoner Exchange / Ransom (military, civilian & priest captives)%s", exchDone))
 			}
-			opts = append(opts, "  [0] Back")
+			opts = append(opts, "  [m] March Against Them", "  [0] Back")
 			c.println(strings.Join(opts, "\n"))
 		}
 
-		act := c.Ask("Diplomatic action: ")
+		act := strings.ToLower(c.Ask("Diplomatic action: "))
 		if act == "7" {
-			c.covertOpsFlow(w, p, target, rng)
+			c.covertOpsFlow(w, p, target, game.ActionRNG(w, "covert"))
+			continue
+		}
+		if act == "m" {
+			c.launchCampaignFlow(w, p, target)
 			continue
 		}
 		if act == "8" && hasPrisoners {
-			c.PrisonerExchangeFlow(w, p, target, rng)
+			c.PrisonerExchangeFlow(w, p, target, game.ActionRNG(w, "exchange"))
 			continue
 		}
 		actMap := map[string]string{
@@ -1572,7 +1671,11 @@ func (c *CLI) menuDiplomacy(w *game.WorldState, p *game.Nation) {
 			"9": "peace_demand",
 		}
 		if actionName, ok := actMap[act]; ok {
-			c.printResult(game.DiplomacyAction(w, target.ID, actionName, rng))
+			if actionName == "declare_war" && truceLeft == 0 && !atWarNow &&
+				strings.ToLower(c.Ask(fmt.Sprintf("Declare war on %s? Their allies may join them. (y/n): ", target.ShortName))) != "y" {
+				continue
+			}
+			c.printResult(game.DiplomacyAction(w, target.ID, actionName, game.ActionRNG(w, "diplomacy")))
 		}
 	}
 }
@@ -1815,14 +1918,26 @@ func (c *CLI) AnnounceIncomingBattle(ev game.BattleEvent, camp *game.Campaign) {
 	c.hr("!", 78)
 }
 
+// printAway says how many of our soldiers are too far off to help defend the homeland.
+func (c *CLI) printAway() {
+	if c.World == nil {
+		return
+	}
+	p := c.World.Nations[c.World.PlayerID]
+	if away := p.StandingTroops - c.World.GarrisonAtHome(p.ID); away > 0 {
+		c.printf("  Another %s of your soldiers are away on campaign or on the road home, and cannot reach this fight.\n", game.FormatComma(away))
+	}
+}
+
 func (c *CLI) PromptRaiseMilitia(ev game.BattleEvent, camp *game.Campaign, cap game.MilitiaCapability) int {
 	atk := c.World.Nations[ev.AttackerID]
 	c.hr("*", 78)
 	c.println(c.Style.Gold("  *** EMERGENCY HOME-DEFENSE MILITIA CALL-UP ***"))
 	c.printf("  %s (%s troops) is attempting to %s (your regular home garrison: %s troops).\n",
 		atk.Name, game.FormatComma(ev.AttackerTroops), game.FormatObjective(camp.Objective), game.FormatComma(ev.DefenderTroops))
-	if away := c.World.Nations[c.World.PlayerID].StandingTroops - c.World.GarrisonAtHome(c.World.PlayerID); away > 0 {
-		c.printf("  Another %s of your soldiers are away on campaign or on the road home, and cannot reach this fight.\n", game.FormatComma(away))
+	c.printAway()
+	if p := c.World.Nations[c.World.PlayerID]; p.Provinces <= 1 {
+		c.println(c.Style.Red(fmt.Sprintf("  %s is all we have left. If they win here, the realm falls.", p.Capital)))
 	}
 	c.printf("  Militia Capacity: %s\n", cap.Summary)
 	c.println(c.Style.Dim("  - Active for 1 year only (surviving militiamen return home at year's end; must re-raise next year if needed)."))
@@ -1854,13 +1969,16 @@ func (c *CLI) PromptVisitBattlefield(ev game.BattleEvent, camp *game.Campaign) b
 	}
 	c.println(c.Style.Red(header))
 	c.printf("  %s\n", ev.Description)
+	if ev.PlayerSide == "defender" && !ev.IsMeetingEngagement {
+		c.printAway()
+	}
 	c.printf("  You are currently in %s. If you ride/sail out to visit the battlefield:\n"+
 		"    - You will MISS decision-making for Round 1 (Gen. %s directs Round 1).\n"+
 		"    - You will take personal tactical command from Round 2 onward!\n", p.Capital, p.General.Name)
 	if camp.DistanceYears >= 2 && ev.PlayerSide == "attacker" {
 		c.println(c.Style.Gold(fmt.Sprintf(
-			"    - Warning: This front is a year's march away. Visiting means %s %s will run %s next spring while you travel home!",
-			p.Deputy.Title, p.Deputy.Name, p.Capital,
+			"    - Warning: This front is a year's march away. Visiting means %s will run %s next spring while you travel home!",
+			p.Deputy.Titled(), p.Capital,
 		)))
 	}
 	return strings.ToLower(c.Ask("Ride out to visit the battlefield? (y/n): ")) == "y"
@@ -1903,6 +2021,9 @@ func (c *CLI) PromptBattleTactic(me, enemy game.BattleSideState, terrain string,
 		me.Name, myTroopTxt, me.Training, me.Morale, myExtra, game.Doctrines[me.DoctrineID].ID,
 		enemy.Name, foeTroopTxt, enemy.Training, enemy.Morale, foeExtra, game.Doctrines[enemy.DoctrineID].ID)
 
+	if me.Fortifications > 0 || me.MilitiaTroops > 0 { // walls or militia: a fight for the homeland
+		c.printAway()
+	}
 	if me.IsMilitiaForce() {
 		c.println(c.Style.Gold("  [Militia-led host: skilled formations (Heavy Line, Shield Wall/Entrench, Flanking, Feigned Retreat) are unavailable.]"))
 	}
@@ -1945,10 +2066,15 @@ func (c *CLI) PromptBattleTactic(me, enemy game.BattleSideState, terrain string,
 // Reports, Ledger, Save/Load, Endgame
 // ---------------------------------------------------------------------------
 
-func (c *CLI) printYearSummary(s game.YearSummary) {
+func (c *CLI) printYearSummary(s game.YearSummary, story *chronicle.Story) {
 	c.hr("=", 78)
 	c.println(c.Style.Gold(fmt.Sprintf("  CHRONICLE OF YEAR %d — CONSEQUENCES", s.Year)))
+	c.println("  " + c.Style.Bold(story.Headline))
 	c.hr("-", 78)
+	c.println("  How the realm changed this year:")
+	for _, d := range story.Deltas {
+		c.println(c.toned(d.Tone, fmt.Sprintf("   * %s: %s to %s", d.Label, d.Before, d.After)))
+	}
 	if s.ClimateAnnouncement != "" {
 		c.println(c.Style.Cyan("  CLIMATE: " + s.ClimateAnnouncement))
 	}
@@ -1958,7 +2084,8 @@ func (c *CLI) printYearSummary(s game.YearSummary) {
 			strings.Contains(line, "SURPRISE ATTACK") || strings.Contains(line, "ALLIANCE HONORED") ||
 			strings.Contains(line, "ALLIANCE BROKEN") || strings.Contains(line, "ALLIANCE UNDERMINED") ||
 			strings.Contains(line, "PASSAGE GRANTED") || strings.Contains(line, "PASSAGE DENIED") ||
-			strings.Contains(line, "PASSAGE BLOCKED") || strings.Contains(line, "PASSAGE FORCED") {
+			strings.Contains(line, "PASSAGE BLOCKED") || strings.Contains(line, "PASSAGE FORCED") ||
+			strings.Contains(line, "secured passage") {
 			preBattleNotes = append(preBattleNotes, line)
 		} else {
 			postBattleNotes = append(postBattleNotes, line)
@@ -2054,8 +2181,7 @@ func (c *CLI) printYearSummary(s game.YearSummary) {
 	}
 	if len(s.WorldNews) > 0 {
 		c.println("\n  " + c.Style.Dim("NEWS FROM ACROSS KALYRIA:"))
-		limit := min(8, len(s.WorldNews))
-		for _, line := range s.WorldNews[:limit] {
+		for _, line := range s.WorldNews {
 			c.println(c.Style.Dim("   - " + line))
 		}
 	}
@@ -2095,6 +2221,7 @@ func (c *CLI) showLedger(w *game.WorldState, p *game.Nation) {
 	forSlavesL, restiveL, eligSlavesL := p.ForeignSlaveCounts()
 	provMilL := p.EstimateMilitiaCapability("conquer_border")
 	capMilL := p.EstimateMilitiaCapability("besiege_capital")
+	c.printf("  Provinces Held (%d): %s\n", p.Provinces, strings.Join(w.ProvincesControlledBy(p.ID), ", "))
 	c.printf(
 		"  Ecological Base:\n"+
 			"    Soil Fertility: %5.1f/120  (regenerates slowly; eroded by large estates & overpopulation)\n"+
@@ -2175,6 +2302,22 @@ func (c *CLI) showLedger(w *game.WorldState, p *game.Nation) {
 	c.pause("")
 }
 
+// showChronicle reads out the whole chronicle, oldest entry first, so that the latest ends the page.
+func (c *CLI) showChronicle(w *game.WorldState) {
+	c.hr("=", 78)
+	c.println(c.Style.Gold(fmt.Sprintf("  THE CHRONICLE OF %s", strings.ToUpper(w.Nations[w.PlayerID].ShortName))))
+	c.hr("-", 78)
+	entries := chronicle.CleanEntries(w.Chronicle)
+	if len(entries) == 0 {
+		c.println(c.Style.Dim("  Nothing has been written yet. The first entry comes when the first year ends."))
+	}
+	for _, entry := range entries {
+		c.println("  " + entry)
+	}
+	c.hr("-", 78)
+	c.pause("")
+}
+
 func (c *CLI) saveOrLoadSubmenu(w *game.WorldState) bool {
 	sub := c.Ask("  [1] Save Game  [2] Load Game  [0] Cancel: ")
 	if sub == "1" {
@@ -2189,7 +2332,7 @@ func (c *CLI) saveOrLoadSubmenu(w *game.WorldState) bool {
 
 func (c *CLI) saveMenu(w *game.WorldState) {
 	defaultName := fmt.Sprintf("%s_yr%d.json", w.PlayerID, w.Year)
-	fname := c.Ask(fmt.Sprintf("Save filename (Enter for %s): ", defaultName))
+	fname := c.Ask(fmt.Sprintf("Save filename (Enter for %s; an existing save of that name is replaced): ", defaultName))
 	if fname == "" {
 		fname = defaultName
 	}
@@ -2209,7 +2352,7 @@ func (c *CLI) loadMenu() bool {
 	_ = os.MkdirAll(c.SaveDir, 0o755)
 	entries, err := os.ReadDir(c.SaveDir)
 	if err != nil {
-		c.println(c.Style.Red("No saved games found in saves/."))
+		c.println(c.Style.Red(fmt.Sprintf("No saved games found in %s.", c.SaveDir)))
 		return false
 	}
 	var files []string
@@ -2220,7 +2363,7 @@ func (c *CLI) loadMenu() bool {
 	}
 	slices.Sort(files)
 	if len(files) == 0 {
-		c.println(c.Style.Red("No saved games found in saves/."))
+		c.println(c.Style.Red(fmt.Sprintf("No saved games found in %s.", c.SaveDir)))
 		return false
 	}
 	for i, f := range files {
@@ -2240,34 +2383,25 @@ func (c *CLI) loadMenu() bool {
 	return true
 }
 
+// printEndgameChronicle writes the closing page: the verdict, the realm then and now, and what the
+// chronicle remembers.
 func (c *CLI) printEndgameChronicle(w *game.WorldState) {
 	p := w.Nations[w.PlayerID]
+	ep := chronicle.BuildEpitaph(w, p)
 	c.hr("=", 78)
-	c.println(c.Style.Gold(fmt.Sprintf("  THE CHRONICLE CONCLUDES — YEAR %d", w.Year-1)))
+	c.println(c.Style.Gold(fmt.Sprintf("  THE CHRONICLE CONCLUDES — YEAR %d", ep.Year)))
+	c.println("  " + c.Style.Bold(ep.Title))
 	c.hr("-", 78)
-	if !p.Alive {
-		c.println(c.Style.Red("  " + game.FallVerdict(w, p, w.Year-1)))
-	} else {
-		score := float64(p.Provinces)*18 +
-			p.Greer.Capital*0.8 +
-			p.Greer.SoilFertility*0.7 +
-			float64(p.Tech.TotalLevel())*14 +
-			p.Prestige*0.9 -
-			float64(p.Greer.CollapseStage)*18
-		var epitaph string
-		switch {
-		case p.Provinces >= 8 && p.Greer.CollapseStage <= 1:
-			epitaph = "HEGEMON OF KALYRIA — You forged an enduring empire without breaking the earth beneath it!"
-		case p.Greer.CollapseStage <= 1 && p.Greer.SoilFertility >= 70:
-			epitaph = "STEWARD OF THE GOLDEN BALANCE — Wise restraint spared your people from overextension and decline."
-		case p.Greer.CollapseStage >= 3:
-			epitaph = "SURVIVOR OF THE LONG DESCENT — Your monuments fell to grass, yet your people endured."
-		default:
-			epitaph = "A RESPECTED CLASSICAL POWER — Remembered in marble, coinage, and song."
+	c.println("  " + ep.Verdict)
+	c.println("\n  At your accession, and today:")
+	for _, r := range ep.Rows {
+		c.printf("   * %s: %s then, %s now\n", r.Label, r.Then, r.Now)
+	}
+	if len(ep.Moments) > 0 {
+		c.println("\n  What the chronicle remembers:")
+		for _, m := range ep.Moments {
+			c.println("   * " + m)
 		}
-		c.println("  " + c.Style.Bold(epitaph))
-		c.printf("  Final Tally: Provinces %d | Pop %.0fk | Capital %.1f (Waste %.1f) | Tech Lv.%d | Legacy Score: %.0f\n",
-			p.Provinces, p.TotalPopulation(), p.Greer.Capital, p.Greer.Waste, p.Tech.TotalLevel(), score)
 	}
 	c.hr("=", 78)
 }

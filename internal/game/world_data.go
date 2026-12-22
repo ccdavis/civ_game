@@ -200,14 +200,15 @@ type RouteInfo struct {
 	NeedsSea   bool
 }
 
-// Geography maps each realm to its direct neighbors and route metadata.
+// Geography maps each realm to its direct neighbors and route metadata. A bordering realm, or one
+// a single voyage away, is reached and fought within the year (Distance 1); see marches.go.
 var Geography = map[string]map[string]RouteInfo{
 	"thalassos": {
 		"veldria":      {Distance: 1, Terrain: "hills", Route: "land/coast"},
 		"orestia":      {Distance: 1, Terrain: "coastal", Route: "land/coast"},
-		"kratos":       {Distance: 2, Terrain: "coastal", Route: "sea", NeedsSea: true},
-		"qart_melqart": {Distance: 2, Terrain: "coastal", Route: "sea", NeedsSea: true},
-		"solyma":       {Distance: 2, Terrain: "coastal", Route: "sea", NeedsSea: true},
+		"kratos":       {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
+		"qart_melqart": {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
+		"solyma":       {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
 	},
 	"veldria": {
 		"thalassos": {Distance: 1, Terrain: "hills", Route: "land/coast"},
@@ -219,11 +220,11 @@ var Geography = map[string]map[string]RouteInfo{
 		"veldria":   {Distance: 1, Terrain: "river", Route: "land"},
 		"ardasha":   {Distance: 1, Terrain: "plain", Route: "land"},
 		"kratos":    {Distance: 1, Terrain: "pass", Route: "land"},
-		"solyma":    {Distance: 2, Terrain: "river", Route: "land"},
+		"solyma":    {Distance: 1, Terrain: "river", Route: "land"},
 	},
 	"kratos": {
 		"orestia":      {Distance: 1, Terrain: "pass", Route: "land"},
-		"thalassos":    {Distance: 2, Terrain: "coastal", Route: "sea", NeedsSea: true},
+		"thalassos":    {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
 		"qart_melqart": {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
 		"solyma":       {Distance: 1, Terrain: "pass", Route: "land"},
 	},
@@ -231,20 +232,20 @@ var Geography = map[string]map[string]RouteInfo{
 		"veldria":      {Distance: 1, Terrain: "hills", Route: "land"},
 		"orestia":      {Distance: 1, Terrain: "plain", Route: "land"},
 		"solyma":       {Distance: 1, Terrain: "plain", Route: "land"},
-		"qart_melqart": {Distance: 2, Terrain: "coastal", Route: "sea", NeedsSea: true},
+		"qart_melqart": {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
 	},
 	"qart_melqart": {
-		"thalassos": {Distance: 2, Terrain: "coastal", Route: "sea", NeedsSea: true},
+		"thalassos": {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
 		"kratos":    {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
 		"solyma":    {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
-		"ardasha":   {Distance: 2, Terrain: "coastal", Route: "sea", NeedsSea: true},
+		"ardasha":   {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
 	},
 	"solyma": {
-		"orestia":      {Distance: 2, Terrain: "river", Route: "land"},
+		"orestia":      {Distance: 1, Terrain: "river", Route: "land"},
 		"kratos":       {Distance: 1, Terrain: "pass", Route: "land"},
 		"ardasha":      {Distance: 1, Terrain: "plain", Route: "land"},
 		"qart_melqart": {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
-		"thalassos":    {Distance: 2, Terrain: "coastal", Route: "sea", NeedsSea: true},
+		"thalassos":    {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
 	},
 }
 
@@ -312,15 +313,22 @@ func FindTransitRoutes(src, dst string, allowSea bool) []RouteInfo {
 	routes := make([]RouteInfo, 0, len(found))
 	for _, path := range found {
 		needsSea := false
+		landLegs := 0
 		var lastLeg RouteInfo
 		for i := 0; i < len(path)-1; i++ {
 			leg := Geography[path[i]][path[i+1]]
 			if leg.Route == "sea" {
 				needsSea = true
+			} else {
+				landLegs++
 			}
 			lastLeg = leg
 		}
-		dist := max(2, len(path)-1)
+		// Only marching overland across another realm takes a year; a voyage does not.
+		dist := 1
+		if landLegs >= 2 {
+			dist = 2
+		}
 		routeKind := "land"
 		if needsSea {
 			routeKind = "sea"
@@ -878,6 +886,7 @@ func CreateNewWorld(playerID, chosenDoctrineID string, seed int64, maxYears int)
 	world := &WorldState{
 		Year:             1,
 		MaxYears:         maxYears,
+		RulesVersion:     currentRules,
 		PlayerID:         playerID,
 		ClimatePhase:     "Temperate",
 		ClimateYearsLeft: 4,

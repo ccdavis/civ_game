@@ -1,6 +1,6 @@
 # Kalyria: Chronicles of the Long Descent
 
-A high-level ancient civilization strategy and simulation game with a text interface, rewritten in **Go 1.27** with zero external dependencies, set on the invented continent of **Kalyria** at a Peloponnesian-War / late Republican level of technology and society.
+A high-level ancient civilization strategy and simulation game with a text interface and a browser interface, rewritten in **Go 1.27** with zero external dependencies, set on the invented continent of **Kalyria** at a Peloponnesian-War / late Republican level of technology and society.
 
 Societies accumulate **Civic Capital** (roads, canals, granaries, fleets, walls, administration) that demands rising annual **Maintenance**. When depleted **Resources** (soil fertility, forests, non-renewable mines) or shocks cause **Production** to fall below **Maintenance**, civilizations suffer a **Maintenance Crisis** or a stair-step **Imperial Decline**—converting neglected infrastructure into ruin unless rulers retrench, invest in productivity and technology, restore the land, trade, or expand.
 
@@ -29,6 +29,8 @@ go run ./cmd/kalyria --web
 
 Then open http://127.0.0.1:8080 (change the address with `--addr`).
 
+The two are faces of one game: every order, report and decision is in both, and the same choices from the same seed lead to the same history. Saves can be carried from one to the other.
+
 Optional flags:
 - `--no-color` — plain text without ANSI colors
 - `--load saves/<file>.json` — resume a saved chronicle (compatible with existing Python JSON saves)
@@ -48,6 +50,7 @@ go test -bench=. -benchmem ./internal/game
 - **Ruler Presence, Deputies & Generals**:
   - **March with the army**: Command every battle starting from **Round 1**, but if still away from the capital next spring, your **Deputy** runs domestic policy according to their personality.
   - **Stay in the capital**: Direct policy yourself while your **Generals** command in the field—or ride out to **visit a complicated battlefield**, arriving late (**missing Round 1 decision-making**) to assume command from **Round 2** onward.
+- **Marches & Voyages**: A bordering realm, or one across the sea, is reached and fought within the year, and the army is home by the next spring. Only a march overland across a third realm takes a year each way. A province the enemy holds on your border, or that used to be yours, is reached directly by land. Each ship carries 100 soldiers. Conquests and sieges over the sea last as long as on land.
 - **Diplomacy, Alliances, Truces, Military Transit, Prisoners & Covert Operations**: Sign trade pacts (bringing coin and grain), forge defensive alliances that honor calls to arms, negotiate white peace or war indemnities with 4-year truces, negotiate military transit rights across neutral realms, exchange military and civilian captives, and run covert sabotage operations (walls, fleets, barracks, infrastructure, domestic unrest, or undermining foreign alliances—with wartime difficulty, exposure risk, and blow-back).
 - **Ancient Economy, Food Security & Slow Technology**: Smallholders vs. aristocratic latifundia estates, slavery, partial monetization, local currencies & coin debasement, transparent grain and production/maintenance ledgers, farmland investments, civic festivals, and slow technological breakthroughs held back in heavily enslaved economies.
 - **Weather, Climate & Historical Shocks**: Multi-year climate phases, droughts, storms, plagues, locusts, earthquakes, soil-enriching river floods, slave uprisings, and ore discoveries.
@@ -57,6 +60,7 @@ go test -bench=. -benchmem ./internal/game
 
 - `cmd/kalyria/` — CLI entry point
 - `internal/game/` — Core simulation engine, models, Greer economy, weather/events, military tactics & transit, covert espionage, AI realms, save/load, and ASCII/SVG map rendering
+- `internal/chronicle/` — The storytelling both interfaces share: the spring briefing, the year-end chronicle, and the closing epitaph
 - `internal/cli/` — Interactive terminal interface and scripted CLI tests
 - `internal/web/` — Browser interface: a small JSON API over the same engine, plus the static pages in `internal/web/static/`
 

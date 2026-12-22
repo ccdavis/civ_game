@@ -53,7 +53,7 @@ func RecruitTroops(nation *Nation, amount int) (bool, string) {
 	if amount <= 0 {
 		return false, "Amount must be positive."
 	}
-	if nation.StandingTroops+amount > maxPool {
+	if amount > maxPool-nation.StandingTroops {
 		return false, fmt.Sprintf("Cannot exceed manpower/mercenary ceiling of %s soldiers.", FormatComma(maxPool))
 	}
 	term := nation.ServiceTerm
@@ -282,12 +282,22 @@ func ManumitForeignSlavesAction(world *WorldState, nationID string) (bool, strin
 	)
 }
 
+// GrainPrice is what a thousand measures of imported grain cost a realm: less with two trade partners
+// or more, and more when its coin is debased.
+func GrainPrice(nation *Nation, world *WorldState) float64 {
+	basePrice := 1.6
+	if len(world.TradePartnersOf(nation.ID)) >= 2 {
+		basePrice = 1.4
+	}
+	return basePrice / math.Max(0.55, nation.CoinPurity)
+}
+
 func BuyGrain(nation *Nation, world *WorldState, amountK float64) (bool, string) {
 	partners := world.TradePartnersOf(nation.ID)
 	if !nation.IsCoastal && len(partners) == 0 {
 		return false, "No coastal ports or trade pacts available to import grain."
 	}
-	if amountK <= 0 {
+	if !(amountK > 0) { // also refuses NaN, which the terminal would read from "nan"
 		return false, "Grain amount must be positive."
 	}
 	room := math.Max(0.0, nation.GranaryCapacity()-nation.GrainStores)
@@ -295,11 +305,7 @@ func BuyGrain(nation *Nation, world *WorldState, amountK float64) (bool, string)
 		return false, fmt.Sprintf("Granaries are already full (%.0f/%.0fk).", nation.GrainStores, nation.GranaryCapacity())
 	}
 	buyAmt := math.Min(amountK, room)
-	basePrice := 1.6
-	if len(partners) >= 2 {
-		basePrice = 1.4
-	}
-	pricePerK := basePrice / math.Max(0.55, nation.CoinPurity)
+	pricePerK := GrainPrice(nation, world)
 	cost := RoundTo(buyAmt*pricePerK, 1)
 	if nation.Treasury < cost {
 		return false, fmt.Sprintf(
@@ -447,6 +453,9 @@ func DrillArmy(nation *Nation, world *WorldState) (bool, string) {
 	return true, fmt.Sprintf("Conducted seasonal maneuvers! Army training rose to %.0f/100.", nation.ArmyTraining)
 }
 
+// reformUpfront is the share of a military reform's price paid when it begins.
+const reformUpfront = 0.25
+
 func StartMilitaryReform(nation *Nation, targetDoctrineID string) (bool, string) {
 	doc, ok := Doctrines[targetDoctrineID]
 	if !ok {
@@ -458,7 +467,7 @@ func StartMilitaryReform(nation *Nation, targetDoctrineID string) (bool, string)
 	if nation.ReformTargetID != nil {
 		return false, fmt.Sprintf("Already reforming toward %s (%d yrs left).", Doctrines[*nation.ReformTargetID].Name, nation.ReformYearsLeft)
 	}
-	upfront := doc.ReformCostCoin * 0.25
+	upfront := doc.ReformCostCoin * reformUpfront
 	if nation.Treasury < upfront {
 		return false, fmt.Sprintf("Need %.0f %s upfront to begin reforms (total %.0f over %d years).",
 			upfront, nation.CurrencyName, doc.ReformCostCoin, doc.ReformYears)
@@ -515,7 +524,7 @@ func AppointNewDeputy(nation *Nation, idx int) (bool, string) {
 		Personality: cand.RoleTrait,
 		Loyalty:     75.0,
 	}
-	return true, fmt.Sprintf("Appointed %s %s (%s, Skill %d/10).", nation.Deputy.Title, cand.Name, cand.RoleTrait, cand.Competence)
+	return true, fmt.Sprintf("Appointed %s (%s, Skill %d/10).", nation.Deputy.Titled(), cand.RoleTrait, cand.Competence)
 }
 
 func AppointNewGeneral(nation *Nation, idx int) (bool, string) {
@@ -1071,31 +1080,7 @@ func PrisonerExchangeAction(world *WorldState, targetID, mode string, rng *RNG) 
 func concludePeace(world *WorldState, player, target *Nation) string {
 	world.RemoveWar(player.ID, target.ID)
 	world.SetTruce(player.ID, target.ID, 4)
-	// Campaigns come off the books before their armies turn for home, so that the soldiers are
-	// not counted both in the field and on the road.
-	var ended []*Campaign
-	world.Campaigns = slices.DeleteFunc(world.Campaigns, func(c *Campaign) bool {
-		if MakePair(c.AttackerID, c.DefenderID) == MakePair(player.ID, target.ID) {
-			ended = append(ended, c)
-			return true
-		}
-		return false
-	})
-	for _, c := range ended {
-		world.sendHome(c)
-	}
-	if player.RulerLocation != "capital" {
-		stillActive := false
-		for _, c := range world.Campaigns {
-			if c.ID == player.RulerLocation {
-				stillActive = true
-				break
-			}
-		}
-		if !stillActive {
-			player.RulerLocation = "capital"
-		}
-	}
+	world.endCampaignsBetween(player.ID, target.ID, nil)
 	world.AdjustRelation(player.ID, target.ID, 15)
 
 	returned := world.ReturnAllPrisonersBetween(player.ID, target.ID)
@@ -1186,7 +1171,8 @@ func DiplomacyAction(world *WorldState, targetID, action string, rng *RNG) (bool
 		if target.ID == "kratos" {
 			threshold += 10
 		}
-		if rel >= threshold || rng.Float64() < float64(rel-threshold+25)/50.0 {
+		// One chance a year to win over a doubtful realm; asking again needs better relations.
+		if rel >= threshold || firstAsking(world, "trade:"+targetID) && rng.Float64() < float64(rel-threshold+25)/50.0 {
 			world.TradePacts = append(world.TradePacts, MakePair(player.ID, targetID))
 			world.AdjustRelation(player.ID, targetID, 10)
 			return true, fmt.Sprintf("%s agreed to a Trade Pact! Merchants now ply routes between your realms (bringing coin & grain).", target.Name)
@@ -1244,7 +1230,7 @@ func DiplomacyAction(world *WorldState, targetID, action string, rng *RNG) (bool
 		}
 		info := EvaluatePeaceWillingness(world, player.ID, targetID, 0.0)
 		score := info.Score
-		accepted := score >= 0.0 || (score >= -8.0 && rng.Float64() < (score+10.0)/25.0)
+		accepted := score >= 0.0 || (score >= -8.0 && firstAsking(world, "peace:"+targetID) && rng.Float64() < (score+10.0)/25.0)
 		if accepted {
 			prisonerNote := concludePeace(world, player, target)
 			world.Chronicle = append(world.Chronicle, fmt.Sprintf(
@@ -1292,7 +1278,7 @@ func DiplomacyAction(world *WorldState, targetID, action string, rng *RNG) (bool
 		if info.WhiteScore < 12.0 {
 			return false, fmt.Sprintf("%s is not beaten enough to accept victor's terms (peace score %+.1f, need >= +12.0).", target.ShortName, info.WhiteScore)
 		}
-		accepted := info.WhiteScore >= 18.0 || rng.Float64() < (info.WhiteScore-8.0)/14.0
+		accepted := info.WhiteScore >= 18.0 || firstAsking(world, "peace_demand:"+targetID) && rng.Float64() < (info.WhiteScore-8.0)/14.0
 		if !accepted {
 			return false, fmt.Sprintf("%s defied your peace demands (peace score %+.1f); press another campaign or settle for white peace.", target.ShortName, info.WhiteScore)
 		}
@@ -1328,6 +1314,16 @@ func DiplomacyAction(world *WorldState, targetID, action string, rng *RNG) (bool
 // ---------------------------------------------------------------------------
 // Full Annual Turn Simulation
 // ---------------------------------------------------------------------------
+
+// firstAsking reports whether a request that may be granted by chance is being made for the first
+// time this year, and notes that it has been.
+func firstAsking(world *WorldState, request string) bool {
+	if slices.Contains(world.TurnActionsUsed, request) {
+		return false
+	}
+	world.TurnActionsUsed = append(world.TurnActionsUsed, request)
+	return true
+}
 
 func containsAny(s string, keywords ...string) bool {
 	for _, k := range keywords {
@@ -1371,7 +1367,7 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 		mentionsPlayer := strings.Contains(note, player.Name) || strings.Contains(note, player.ShortName)
 		if mentionsPlayer && containsAny(note,
 			"WAR DECLARED", "SURPRISE ATTACK", "ALLIANCE HONORED", "ALLIANCE BROKEN", "ALLIANCE UNDERMINED",
-			"PASSAGE GRANTED", "PASSAGE DENIED", "PASSAGE BLOCKED", "PASSAGE FORCED", "dispatched", "sued for peace",
+			"PASSAGE GRANTED", "PASSAGE DENIED", "PASSAGE BLOCKED", "PASSAGE FORCED", "secured passage", "dispatched", "sued for peace",
 			"ENVOYS:", "SABOTAGE:", "MISSION:", "over the plot",
 		) {
 			summary.PlayerNotes = append(summary.PlayerNotes, note)
@@ -1541,8 +1537,8 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 				playerCamp.RulerPresent = true
 				player.RulerLocation = playerCamp.ID
 				summary.PlayerNotes = append(summary.PlayerNotes, fmt.Sprintf(
-					"You chose to remain in the field camp with campaign %s; %s %s will govern %s next spring.",
-					playerCamp.ID, player.Deputy.Title, player.Deputy.Name, player.Capital,
+					"You chose to remain in the field camp with campaign %s; %s will govern %s next spring.",
+					playerCamp.ID, player.Deputy.Titled(), player.Capital,
 				))
 			} else {
 				player.RulerLocation = "returning"
@@ -1641,10 +1637,12 @@ func SaveWorld(world *WorldState, path string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
 	}
-	f, err := os.Create(path)
+	// Written beside the old save and then moved over it, so that a failure cannot destroy it.
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return "", err
 	}
+	defer os.Remove(f.Name()) // does nothing once the file has been moved
 	err = json.MarshalWrite(f, world, json.Deterministic(true), jsontext.WithIndent("  "))
 	closeErr := f.Close()
 	if err != nil {
@@ -1652,6 +1650,12 @@ func SaveWorld(world *WorldState, path string) (string, error) {
 	}
 	if closeErr != nil {
 		return "", closeErr
+	}
+	if err := os.Chmod(f.Name(), 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		return "", err
 	}
 	return path, nil
 }
@@ -1671,9 +1675,10 @@ func LoadWorld(path string) (*WorldState, error) {
 	if world.PlayerID == "" || len(world.Nations) == 0 {
 		return nil, fmt.Errorf("invalid save file: missing player_id or nations")
 	}
-	if _, ok := world.Nations[world.PlayerID]; !ok {
+	world.Normalize()
+	if world.Nations[world.PlayerID] == nil {
 		return nil, fmt.Errorf("invalid save file: unknown player_id %q", world.PlayerID)
 	}
-	world.Normalize()
+	world.shortenOldMarches()
 	return &world, nil
 }

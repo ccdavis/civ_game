@@ -330,11 +330,13 @@ func (t *TempleState) NormalizeShares() {
 	}
 	sum := 0.0
 	for rid, share := range t.FaithShares {
-		if _, ok := Religions[rid]; !ok || share < 0.005 {
+		if _, ok := Religions[rid]; !ok || !(share >= 0.005) {
 			delete(t.FaithShares, rid)
-			continue
 		}
-		sum += share
+	}
+	// Summed in a fixed order: float sums depend on it, and a game must replay exactly.
+	for _, rid := range ReligionOrder {
+		sum += t.FaithShares[rid]
 	}
 	if sum <= 0.0 {
 		t.FaithShares = map[string]float64{t.StateReligionID: 1.0}
@@ -356,7 +358,7 @@ func (t *TempleState) NormalizeShares() {
 			}
 		}
 	}
-	if maxKey != "" && math.Abs(1.0-checkSum) > 0.0001 {
+	if maxKey != "" && math.Abs(1.0-checkSum) > 0.00001 {
 		t.FaithShares[maxKey] = RoundTo(math.Max(0.0, t.FaithShares[maxKey]+(1.0-checkSum)), 4)
 	}
 }
@@ -375,12 +377,9 @@ func (t TempleState) MinorityFaithShare() float64 {
 func (t TempleState) AlienFaithShare() float64 {
 	stateParent := Religions[t.StateReligionID].ParentID
 	sum := 0.0
-	for rid, share := range t.FaithShares {
-		if rid == t.StateReligionID {
-			continue
-		}
-		if Religions[rid].ParentID != stateParent {
-			sum += share
+	for _, rid := range ReligionOrder {
+		if rid != t.StateReligionID && Religions[rid].ParentID != stateParent {
+			sum += t.FaithShares[rid]
 		}
 	}
 	return sum
@@ -477,9 +476,9 @@ func (t *TempleState) ConvertToward(targetFaithID string, delta float64) float64
 		return 0.0
 	}
 	nonTarget := 0.0
-	for rid, share := range t.FaithShares {
+	for _, rid := range ReligionOrder {
 		if rid != targetFaithID {
-			nonTarget += share
+			nonTarget += t.FaithShares[rid]
 		}
 	}
 	if nonTarget <= 0.005 {
@@ -767,13 +766,24 @@ func RunAnnualReligion(nation *Nation, world *WorldState, rng *RNG, weatherName 
 			if pN := world.Nations[partnerID]; pN != nil && pN.Religion.StateReligionID != r.StateReligionID {
 				pFaith := pN.Religion.StateReligionID
 				if r.FaithShares[pFaith] < 0.18 {
-					r.BlendForeignPopulation(pFaith, 0.5, math.Max(20.0, nation.TotalPopulation()))
+					// One in a hundred: a smaller quarter would be pruned as negligible.
+					pop := math.Max(20.0, nation.TotalPopulation())
+					r.BlendForeignPopulation(pFaith, pop*0.01, pop)
 				}
 			}
 		}
 	}
 
 	// 7. Tick or generate Pending Priesthood Request (for player)
+	if req := r.PendingRequest; req != nil && req.Kind == "conquest_urge" {
+		if tgt := world.Nations[req.TargetNationID]; tgt == nil || !tgt.Alive {
+			r.PendingRequest = nil // the realm is gone, and the demand with it
+			if nation.ID == world.PlayerID {
+				notes = append(notes, "The realm our priests wished us to conquer has fallen, and their demand is closed.")
+			}
+			return notes
+		}
+	}
 	if r.PendingRequest != nil {
 		r.PendingRequest.YearsLeft--
 		if r.PendingRequest.YearsLeft <= 0 {
@@ -1050,6 +1060,9 @@ func AnswerReligiousRequestAction(nation *Nation, world *WorldState, accept bool
 			title, nation.Religion.PriesthoodName, nation.Religion.PriesthoodSatisfaction)
 	}
 
+	if req.Accepted {
+		return false, fmt.Sprintf("You have already sworn to '%s' (%d years left to fulfil it).", req.Title, req.YearsLeft)
+	}
 	switch req.Kind {
 	case "donation":
 		if nation.Treasury < req.CoinCost {
@@ -1142,7 +1155,7 @@ func AdoptStateReligionAction(nation *Nation, world *WorldState, newRelID string
 	nation.Religion.PriesthoodName = newRel.PriesthoodTitle
 	nation.Religion.PriesthoodSatisfaction = 75.0
 	nation.Religion.PendingRequest = nil
-	nation.Stability = Clamp(nation.Stability-14.0, 5.0, 100.0)
+	nation.Stability = Clamp(nation.Stability-14.0, 0.0, 100.0)
 	if world != nil {
 		world.Chronicle = append(world.Chronicle, fmt.Sprintf(
 			"Year %d: RELIGIOUS REFORMATION! %s abandoned %s and adopted %s as its state religion amid civic upheaval!",

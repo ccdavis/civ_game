@@ -7,13 +7,182 @@ import (
 
 // How long armies take to get anywhere.
 //
-// A neighbouring realm is a season's march away: an army sent in spring fights there that year
-// and, when its campaign ends, is home by the next spring.
+// A neighbouring realm is a season's march away, and a realm across the water a season's sail: an
+// army sent in spring fights there that year and, when its campaign ends, is home by the next
+// spring. The same goes for a province the enemy holds on our own border, or one that used to be
+// ours, however far away the enemy's homeland is (see FrontierRoute).
 //
-// A distant realm (DistanceYears 2 or more) is a year's march away each way. An army sent there
+// A distant realm (DistanceYears 2 or more) is one that can only be reached by marching overland
+// across a third realm. It is a year's march away each way. An army sent there
 // spends its first year on the road and fights no battle until the year after. When its campaign
 // ends it spends a further full year marching home, during which it can neither defend the
 // homeland nor be sent anywhere else.
+
+// SoldiersPerShip is how many soldiers one ship can carry over the sea with their arms and food. A
+// "ship" in the game stands for a warship and its share of the transports. Antiquity gives a wide
+// range: Caesar took two legions to Britain in about 80 transports, some 125 men to a ship, while
+// the Athenian fleet for Sicily, crowded with rowers, carried about 40 hoplites to a trireme.
+const SoldiersPerShip = 100
+
+// aiMinSeaForce is the smallest army a computer realm thinks worth sending across the sea.
+const aiMinSeaForce = 2000
+
+// ShipsNeeded is how many ships it takes to carry an army of troops across the sea.
+func ShipsNeeded(troops int) int {
+	return (troops + SoldiersPerShip - 1) / SoldiersPerShip
+}
+
+// GoesBySea reports whether an army on this route with this objective must be carried in ships.
+func GoesBySea(route RouteInfo, objective string) bool {
+	return route.NeedsSea || route.Route == "sea" || objective == "naval_raid"
+}
+
+// canCarryInvasion reports whether ships are enough for a computer realm to invade by sea.
+func canCarryInvasion(ships int) bool {
+	return ships*SoldiersPerShip >= aiMinSeaForce
+}
+
+// loadShips fits a computer realm's army to the ships it has for a sea crossing: it sends no more
+// soldiers than they can carry, and enough ships for them (more, if it has them, to fight with).
+func loadShips(troops, ships int) (carried, sent int) {
+	carried = min(troops, ships*SoldiersPerShip)
+	return carried, min(ships, max(ShipsNeeded(carried), int(float64(ships)*0.6)))
+}
+
+// FrontierRoute reports whether dstID holds a province that srcID's army can simply walk to: one
+// on the same landmass that borders srcID's land, or that srcID lost and wants back. It returns the
+// province and the way there. When the two homelands already share a land border there is nothing
+// to add, and ok is false.
+func (w *WorldState) FrontierRoute(srcID, dstID string) (route RouteInfo, province string, ok bool) {
+	p, ok := w.frontierProvince(srcID, dstID)
+	if !ok {
+		return RouteInfo{}, "", false
+	}
+	return RouteInfo{Distance: 1, Terrain: homeTerrain[p.InitialOwner], Route: "land"}, p.Name, true
+}
+
+func (w *WorldState) frontierProvince(srcID, dstID string) (found ProvinceSpec, ok bool) {
+	dst := w.Nations[dstID]
+	if home, direct := Geography[srcID][dstID]; dst == nil || srcID == dstID || (direct && home.Route == "land") {
+		return ProvinceSpec{}, false
+	}
+	onLandmass := map[string]bool{}
+	for _, p := range KalyriaProvinces {
+		if w.ProvinceOwners[p.ID] == srcID {
+			onLandmass[p.landmass()] = true
+		}
+	}
+	best := -1
+	for _, p := range KalyriaProvinces {
+		if w.ProvinceOwners[p.ID] != dstID || !onLandmass[p.landmass()] {
+			continue
+		}
+		if p.IsCapital && p.InitialOwner == dstID && dst.Provinces > 1 {
+			continue // a realm's own capital falls last
+		}
+		score := -1
+		if w.bordersByLand(p, srcID) {
+			score = 1
+		}
+		if p.InitialOwner == srcID {
+			score += 3
+		}
+		if score > best {
+			best, found = score, p
+		}
+	}
+	return found, best >= 0
+}
+
+// AimsAtFrontier reports whether an objective is met by taking or plundering borderland, so that an
+// army can go to the nearest enemy-held province instead of the enemy's homeland.
+func AimsAtFrontier(objective string) bool {
+	return objective == "raid" || objective == "conquer_border"
+}
+
+// coastRaidRoute is the way of every raid from the water: straight there and back in our own ships,
+// crossing no one's land.
+var coastRaidRoute = RouteInfo{Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true}
+
+// CampaignRoute is the way an army from srcID would go to pursue objective against dstID. transitID
+// names the realm to cross when the way leads through another; "" takes the usual road.
+func (w *WorldState) CampaignRoute(srcID, dstID, objective, transitID string) RouteInfo {
+	if objective == "naval_raid" {
+		return coastRaidRoute
+	}
+	if AimsAtFrontier(objective) {
+		if route, _, ok := w.FrontierRoute(srcID, dstID); ok {
+			return route
+		}
+	}
+	if transitID != "" {
+		for _, r := range FindTransitRoutes(srcID, dstID, true) {
+			if slices.Contains(r.TransitIDs, transitID) {
+				return r
+			}
+		}
+	}
+	return GetRouteInfo(srcID, dstID)
+}
+
+// rulerComesHome sends home the ruler who was with a campaign that has ended: with the army on its
+// year's march back from a distant land, otherwise straight to the capital.
+func (w *WorldState) rulerComesHome(c *Campaign) {
+	n := w.Nations[c.AttackerID]
+	if n == nil || n.RulerLocation != c.ID {
+		return
+	}
+	n.RulerLocation = "capital"
+	if c.IsDistant() && c.YearsAway >= 1 {
+		n.RulerLocation = "returning"
+	}
+}
+
+// endCampaignsBetween calls off every campaign two realms have against each other, except keep, and
+// starts their armies home. The campaigns come off the books first, so that the soldiers are not
+// counted both in the field and on the road.
+func (w *WorldState) endCampaignsBetween(a, b string, keep *Campaign) {
+	var ended []*Campaign
+	w.Campaigns = slices.DeleteFunc(w.Campaigns, func(c *Campaign) bool {
+		if c == keep || MakePair(c.AttackerID, c.DefenderID) != MakePair(a, b) {
+			return false
+		}
+		ended = append(ended, c)
+		return true
+	})
+	for _, c := range ended {
+		w.sendHome(c)
+		w.rulerComesHome(c)
+	}
+}
+
+// currentRules numbers the rules a save was made under; see WorldState.RulesVersion.
+const currentRules = 1
+
+// shortenOldMarches corrects saves made when every long voyage, and every march to a province held
+// by an overseas enemy, took a year each way: armies on those roads arrive or are home at once.
+// It runs once per save, so that the marches of the present rules are never cut short.
+func (w *WorldState) shortenOldMarches() {
+	if w.RulesVersion >= currentRules {
+		return
+	}
+	w.RulesVersion = currentRules
+	for _, c := range w.Campaigns {
+		if c.DistanceYears < 2 {
+			continue
+		}
+		transitID := ""
+		if len(c.TransitPath) > 2 {
+			transitID = c.TransitPath[1]
+		}
+		if w.CampaignRoute(c.AttackerID, c.DefenderID, c.Objective, transitID).Distance < 2 {
+			c.DistanceYears, c.MarchYearsLeft = 1, 0
+		}
+	}
+	w.ReturningArmies = slices.DeleteFunc(w.ReturningArmies, func(r ReturningArmy) bool {
+		return w.CampaignRoute(r.NationID, r.From, "raid", "").Distance < 2
+	})
+}
 
 // ReturningArmy is a force on the road home from a distant campaign.
 type ReturningArmy struct {

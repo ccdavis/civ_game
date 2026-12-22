@@ -161,7 +161,8 @@ func religiousStrife(nation *Nation) (loss float64, worstFaith string) {
 	r := &nation.Religion
 	stateParent := Religions[r.StateReligionID].ParentID
 	worst := 0.0
-	for faithID, share := range r.FaithShares {
+	for _, faithID := range ReligionOrder { // in a fixed order, so that the sum is always the same
+		share := r.FaithShares[faithID]
 		spec := Religions[faithID]
 		if faithID == r.StateReligionID || spec.ParentID == stateParent || share <= 0.10 {
 			continue

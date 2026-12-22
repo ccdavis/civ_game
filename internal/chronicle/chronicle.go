@@ -1,4 +1,7 @@
-package web
+// Package chronicle turns the engine's flat log lines into the things the game tells as a story: the
+// steward's spring briefing, the year-end chronicle, and the closing epitaph. The terminal and the
+// browser both tell it from here, so that they say the same things.
+package chronicle
 
 import (
 	"fmt"
@@ -10,8 +13,64 @@ import (
 	"kalyria/internal/game"
 )
 
-// This file turns the engine's flat log lines into the things the web interface tells as a story:
-// the steward's spring briefing, the year-end chronicle, and the closing epitaph.
+// BriefItem is one line of the steward's spring briefing: something that needs the ruler,
+// its tone (bad, warn, good or empty) and the council door that deals with it.
+type BriefItem struct {
+	Tone string `json:"tone"`
+	Text string `json:"text"`
+	Door string `json:"door"` // steward, scholars, marshal, envoys, temple or empty
+}
+
+// StoryLine is one plain sentence of the year-end chronicle.
+type StoryLine struct {
+	Tone string `json:"tone"`
+	Text string `json:"text"`
+}
+
+// Delta is one before/after line of the year-end chronicle.
+type Delta struct {
+	Label  string `json:"label"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+	Tone   string `json:"tone"`
+}
+
+// BattleStory is a short account of one of the player's battles, with the blow-by-blow kept aside.
+type BattleStory struct {
+	Title   string   `json:"title"`
+	Outcome string   `json:"outcome"` // won, lost, draw
+	Text    string   `json:"text"`
+	Details []string `json:"details,omitempty"`
+}
+
+// Story is the year-end chronicle told as a story rather than a log.
+type Story struct {
+	Headline  string        `json:"headline"`
+	Climate   string        `json:"climate,omitempty"`
+	Deltas    []Delta       `json:"deltas,omitempty"`
+	Deputy    []string      `json:"deputy,omitempty"`
+	Battles   []BattleStory `json:"battles,omitempty"`
+	Realm     []StoryLine   `json:"realm,omitempty"`
+	Minor     []string      `json:"minor,omitempty"`
+	World     []StoryLine   `json:"world,omitempty"`
+	WorldMore []string      `json:"world_more,omitempty"`
+}
+
+// EpitaphRow compares one measure of the realm at accession and at the end.
+type EpitaphRow struct {
+	Label string `json:"label"`
+	Then  string `json:"then"`
+	Now   string `json:"now"`
+}
+
+// Epitaph is the closing page of a chronicle.
+type Epitaph struct {
+	Year    int          `json:"year"`
+	Title   string       `json:"title"`
+	Verdict string       `json:"verdict"`
+	Rows    []EpitaphRow `json:"rows"`
+	Moments []string     `json:"moments,omitempty"`
+}
 
 // ---------------------------------------------------------------------------
 // Text cleanup
@@ -35,8 +94,8 @@ var menuRefReplacer = strings.NewReplacer(
 	"in [8] Religion & Temples", "at the temple",
 )
 
-// scrubMenuRefs removes terminal-menu numbers ("[4] Diplomacy") that the engine writes for the CLI.
-func scrubMenuRefs(s string) string {
+// ScrubMenuRefs removes terminal-menu numbers ("[4] Diplomacy") that the engine writes for the CLI.
+func ScrubMenuRefs(s string) string {
 	s = menuRefReplacer.Replace(s)
 	return reMenuRef.ReplaceAllString(s, " ")
 }
@@ -60,11 +119,11 @@ func titleCaseRun(run string) string {
 	return strings.Join(words, " ")
 }
 
-// cleanNote rewrites one engine log line as a plain sentence: no realm tag, no shouted prefix,
+// CleanNote rewrites one engine log line as a plain sentence: no realm tag, no shouted prefix,
 // no bracketed stat changes, no terminal menu numbers.
-func cleanNote(line string) string {
+func CleanNote(line string) string {
 	s := strings.TrimSpace(line)
-	s = scrubMenuRefs(s)
+	s = ScrubMenuRefs(s)
 	s = reNationTag.ReplaceAllString(s, "")
 	if m := reShoutPrefix.FindString(s); m != "" && len(strings.TrimSpace(s[len(m):])) > 0 {
 		s = s[len(m):]
@@ -94,11 +153,11 @@ func firstPerson(s, short string) string {
 	return s
 }
 
-func cleanChronicle(lines []string) []string {
+func CleanEntries(lines []string) []string {
 	out := make([]string, 0, len(lines))
 	for _, l := range lines {
 		if m := reYearPrefix.FindString(l); m != "" {
-			body := cleanNote(l[len(m):])
+			body := CleanNote(l[len(m):])
 			if tag := reNationTag.FindString(l[len(m):]); tag != "" {
 				if plain, ok := plainDecline(l, strings.Trim(strings.TrimSpace(tag), "[]")); ok {
 					body = plain
@@ -106,7 +165,7 @@ func cleanChronicle(lines []string) []string {
 			}
 			out = append(out, m+body)
 		} else {
-			out = append(out, cleanNote(l))
+			out = append(out, CleanNote(l))
 		}
 	}
 	return out
@@ -130,11 +189,11 @@ func plainDecline(raw, who string) (string, bool) {
 	return "", false
 }
 
-// cleanLines cleans each line and drops list dashes.
-func cleanLines(lines []string) []string {
+// CleanLines cleans each line and drops list dashes.
+func CleanLines(lines []string) []string {
 	out := make([]string, 0, len(lines))
 	for _, l := range lines {
-		if c := strings.TrimPrefix(cleanNote(l), "- "); c != "" {
+		if c := strings.TrimPrefix(CleanNote(l), "- "); c != "" {
 			out = append(out, c)
 		}
 	}
@@ -164,7 +223,7 @@ func plural(n int, one, many string) string {
 // Spring briefing
 // ---------------------------------------------------------------------------
 
-func objectivePhrase(obj string) string {
+func ObjectivePhrase(obj string) string {
 	switch obj {
 	case "raid":
 		return "to raid our borderlands"
@@ -178,8 +237,8 @@ func objectivePhrase(obj string) string {
 	return "against us"
 }
 
-// buildBriefing lists what needs the ruler this spring, most consequential first.
-func buildBriefing(w *game.WorldState, p *game.Nation) []BriefItem {
+// Briefing lists what needs the ruler this spring, most consequential first.
+func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 	var out []BriefItem
 	add := func(tone, door, format string, args ...any) {
 		out = append(out, BriefItem{Tone: tone, Door: door, Text: fmt.Sprintf(format, args...)})
@@ -206,7 +265,7 @@ func buildBriefing(w *game.WorldState, p *game.Nation) []BriefItem {
 			guard = "We have no soldiers at home."
 		}
 		add("bad", "marshal", "%s marches %s men %s. %s",
-			atk.ShortName, game.FormatComma(cp.TroopsCommitted), objectivePhrase(cp.Objective), guard)
+			atk.ShortName, game.FormatComma(cp.TroopsCommitted), ObjectivePhrase(cp.Objective), guard)
 	}
 
 	// 1b. Nothing left to lose but the capital.
@@ -259,7 +318,7 @@ func buildBriefing(w *game.WorldState, p *game.Nation) []BriefItem {
 	bd := game.EstimateGreerBreakdown(p, w, 1.0, -1.0)
 	switch {
 	case p.Greer.CollapseStage >= 2:
-		add("bad", "steward", "The realm is in decline (%s). Roads, walls and offices are falling into ruin faster than we can mend them.", strings.ToLower(stageLabel(p.Greer.CollapseStage)))
+		add("bad", "steward", "The realm is in decline (%s). Roads, walls and offices are falling into ruin faster than we can mend them.", strings.ToLower(StageLabel(p.Greer.CollapseStage)))
 	case bd.Surplus < 0:
 		add("bad", "steward", "The upkeep of our roads, walls and offices now costs more than the realm produces. Left alone, this is how decline begins.")
 	case p.Greer.CollapseStage == 1:
@@ -345,8 +404,8 @@ func buildBriefing(w *game.WorldState, p *game.Nation) []BriefItem {
 // Year-end story
 // ---------------------------------------------------------------------------
 
-// yearStart records the player's standing before a year is played out, for before/after lines.
-type yearStart struct {
+// YearStart records the player's standing before a year is played out, for before/after lines.
+type YearStart struct {
 	Treasury  float64
 	Grain     float64
 	Stability float64
@@ -358,9 +417,9 @@ type yearStart struct {
 	Alive     []string
 }
 
-func captureYearStart(w *game.WorldState, p *game.Nation) *yearStart {
+func CaptureYearStart(w *game.WorldState, p *game.Nation) *YearStart {
 	w.NormalizeProvinces()
-	return &yearStart{
+	return &YearStart{
 		Treasury:  p.Treasury,
 		Grain:     p.GrainStores,
 		Stability: p.Stability,
@@ -393,7 +452,7 @@ func provinceOwnersByName(w *game.WorldState) map[string]string {
 	return out
 }
 
-func terrainPhrase(terrain string) string {
+func TerrainPhrase(terrain string) string {
 	switch terrain {
 	case "plain":
 		return "on the open plain"
@@ -422,7 +481,7 @@ func lossPhrase(lost, captured int) string {
 	return s
 }
 
-func battleStory(w *game.WorldState, pid string, br game.BattleResult) BattleStoryDTO {
+func battleStory(w *game.WorldState, pid string, br game.BattleResult) BattleStory {
 	playerAttacks := br.AttackerID == pid
 	foeID := br.AttackerID
 	myLost, myCap, foeLost, foeCap := br.DefenderLosses, br.DefenderCaptured, br.AttackerLosses, br.AttackerCaptured
@@ -433,7 +492,7 @@ func battleStory(w *game.WorldState, pid string, br game.BattleResult) BattleSto
 	foe := w.Nations[foeID].ShortName
 	won := (br.WinnerSide == "attacker") == playerAttacks && br.WinnerSide != "draw"
 
-	st := BattleStoryDTO{}
+	st := BattleStory{}
 	var turn string
 	switch {
 	case br.WinnerSide == "draw":
@@ -465,7 +524,7 @@ func battleStory(w *game.WorldState, pid string, br game.BattleResult) BattleSto
 	}
 	rounds := fmt.Sprintf("%d %s", br.RoundsFought, plural(br.RoundsFought, "round", "rounds"))
 	st.Text = fmt.Sprintf("%s %s. After %s of fighting %s. We lost %s; they lost %s.",
-		opening, terrainPhrase(br.Terrain), rounds, turn, lossPhrase(myLost, myCap), lossPhrase(foeLost, foeCap))
+		opening, TerrainPhrase(br.Terrain), rounds, turn, lossPhrase(myLost, myCap), lossPhrase(foeLost, foeCap))
 	if br.PlayerVisitedLate {
 		st.Text += " You reached the field after the first clash."
 	}
@@ -474,7 +533,7 @@ func battleStory(w *game.WorldState, pid string, br game.BattleResult) BattleSto
 		st.Details = append(st.Details, strings.TrimPrefix(br.ModifiersSummary, "Battle Factors -> "))
 	}
 	if br.NavalReport != "" {
-		st.Details = append(st.Details, cleanNote(br.NavalReport))
+		st.Details = append(st.Details, CleanNote(br.NavalReport))
 	}
 	for _, r := range br.RoundReports {
 		st.Details = append(st.Details, r.Narrative)
@@ -500,7 +559,7 @@ func marchingOnUs(notes []string, dispatchLine string) bool {
 func foreignBattleLine(w *game.WorldState, br game.BattleResult) string {
 	atk := w.Nations[br.AttackerID].ShortName
 	dfn := w.Nations[br.DefenderID].ShortName
-	where := terrainPhrase(br.Terrain)
+	where := TerrainPhrase(br.Terrain)
 	switch br.WinnerSide {
 	case "attacker":
 		return fmt.Sprintf("%s defeated %s %s.", atk, dfn, where)
@@ -656,18 +715,18 @@ func deltaTone(before, after float64, slack float64) string {
 	return ""
 }
 
-func buildDeltas(ys *yearStart, w *game.WorldState, p *game.Nation) []DeltaDTO {
+func buildDeltas(ys *YearStart, w *game.WorldState, p *game.Nation) []Delta {
 	if ys == nil {
 		return nil
 	}
-	ds := []DeltaDTO{
+	ds := []Delta{
 		{Label: "Treasury", Before: game.FormatComma(int(ys.Treasury)), After: game.FormatComma(int(p.Treasury)), Tone: deltaTone(ys.Treasury, p.Treasury, 5)},
 		{Label: "Granaries", Before: fmtK(ys.Grain), After: fmtK(p.GrainStores), Tone: deltaTone(ys.Grain, p.GrainStores, 5)},
 		{Label: "Army", Before: game.FormatComma(ys.Troops), After: game.FormatComma(p.StandingTroops), Tone: deltaTone(float64(ys.Troops), float64(p.StandingTroops), 250)},
 		{Label: "Order", Before: fmt.Sprintf("%.0f", ys.Stability), After: fmt.Sprintf("%.0f", p.Stability), Tone: deltaTone(ys.Stability, p.Stability, 2)},
 	}
 	if now := len(w.ProvincesControlledBy(p.ID)); now != len(ys.Provinces) {
-		ds = append(ds, DeltaDTO{
+		ds = append(ds, Delta{
 			Label: "Provinces", Before: fmt.Sprint(len(ys.Provinces)), After: fmt.Sprint(now),
 			Tone: deltaTone(float64(len(ys.Provinces)), float64(now), 0),
 		})
@@ -675,14 +734,14 @@ func buildDeltas(ys *yearStart, w *game.WorldState, p *game.Nation) []DeltaDTO {
 	return ds
 }
 
-// buildStory assembles the year-end chronicle page from the engine's summary and a before/after comparison.
-func buildStory(w *game.WorldState, p *game.Nation, ys *yearStart, sum game.YearSummary) *StoryDTO {
+// BuildStory assembles the year-end chronicle page from the engine's summary and a before/after comparison.
+func BuildStory(w *game.WorldState, p *game.Nation, ys *YearStart, sum game.YearSummary) *Story {
 	w.NormalizeProvinces() // the engine's province map can lag its counts until the map is next drawn
-	st := &StoryDTO{
-		Climate: cleanNote(sum.ClimateAnnouncement),
+	st := &Story{
+		Climate: CleanNote(sum.ClimateAnnouncement),
 		Deltas:  buildDeltas(ys, w, p),
 	}
-	st.Deputy = cleanLines(sum.DeputyReport)
+	st.Deputy = CleanLines(sum.DeputyReport)
 
 	// Battles: the player's become short accounts, everyone else's one line of world news.
 	foughtFoes := map[string]bool{}
@@ -703,17 +762,17 @@ func buildStory(w *game.WorldState, p *game.Nation, ys *yearStart, sum game.Year
 	for i, raw := range notes {
 		if strings.HasPrefix(raw, "  ->") && len(realm) > 0 {
 			last := &realm[len(realm)-1]
-			last.line.Text += " " + cleanNote(strings.TrimPrefix(strings.TrimSpace(raw), "->"))
+			last.line.Text += " " + CleanNote(strings.TrimPrefix(strings.TrimSpace(raw), "->"))
 			continue
 		}
 		if isBookkeeping(raw) {
-			st.Minor = append(st.Minor, firstPerson(cleanNote(raw), p.ShortName))
+			st.Minor = append(st.Minor, firstPerson(CleanNote(raw), p.ShortName))
 			continue
 		}
 		rank, tone := rankPlayerNote(raw, p)
 		if rank == 4 && tone == "warn" && marchingOnUs(notes, raw) {
 			// "X dispatched N troops against us" repeats "An army from X is on the march toward us".
-			st.Minor = append(st.Minor, firstPerson(cleanNote(raw), p.ShortName))
+			st.Minor = append(st.Minor, firstPerson(CleanNote(raw), p.ShortName))
 			continue
 		}
 		if rank == 4 && tone == "warn" {
@@ -725,11 +784,11 @@ func buildStory(w *game.WorldState, p *game.Nation, ys *yearStart, sum game.Year
 				}
 			}
 			if redundant {
-				st.Minor = append(st.Minor, firstPerson(cleanNote(raw), p.ShortName))
+				st.Minor = append(st.Minor, firstPerson(CleanNote(raw), p.ShortName))
 				continue
 			}
 		}
-		text := firstPerson(cleanNote(raw), p.ShortName)
+		text := firstPerson(CleanNote(raw), p.ShortName)
 		if plain, ok := plainDecline(raw, ""); ok {
 			text = plain
 		}
@@ -750,7 +809,7 @@ func buildStory(w *game.WorldState, p *game.Nation, ys *yearStart, sum game.Year
 		if containsAny(raw, "VICTORY FOR", "STALEMATE") {
 			continue // told from the structured battle results above
 		}
-		text := cleanNote(raw)
+		text := CleanNote(raw)
 		if tag := reNationTag.FindString(raw); tag != "" {
 			if plain, ok := plainDecline(raw, strings.Trim(strings.TrimSpace(tag), "[]")); ok {
 				text = plain
@@ -772,7 +831,7 @@ func buildStory(w *game.WorldState, p *game.Nation, ys *yearStart, sum game.Year
 	return st
 }
 
-func storyHeadline(w *game.WorldState, p *game.Nation, ys *yearStart, sum game.YearSummary, st *StoryDTO) string {
+func storyHeadline(w *game.WorldState, p *game.Nation, ys *YearStart, sum game.YearSummary, st *Story) string {
 	if !p.Alive {
 		if by := w.Nations[p.ConqueredBy]; by != nil {
 			return fmt.Sprintf("%s falls to %s", p.Capital, by.ShortName)
@@ -887,12 +946,12 @@ func rankMoment(raw string) int {
 	return 9
 }
 
-// buildEpitaph writes the closing page of a chronicle: a verdict, then-and-now, and the reign's key moments.
-func buildEpitaph(w *game.WorldState, p *game.Nation) *EpitaphDTO {
+// BuildEpitaph writes the closing page of a chronicle: a verdict, then-and-now, and the reign's key moments.
+func BuildEpitaph(w *game.WorldState, p *game.Nation) *Epitaph {
 	w.NormalizeProvinces()
 	start := game.CreateInitialNations()[p.ID]
 	// The world's year has already moved on past the last one played.
-	ep := &EpitaphDTO{Year: max(1, w.Year-1)}
+	ep := &Epitaph{Year: max(1, w.Year-1)}
 	startProv, nowProv := start.Provinces, len(w.ProvincesControlledBy(p.ID))
 	startPop, nowPop := start.TotalPopulation(), p.TotalPopulation()
 
@@ -944,7 +1003,7 @@ func buildEpitaph(w *game.WorldState, p *game.Nation) *EpitaphDTO {
 	ep.Rows = []EpitaphRow{
 		{Label: "Provinces", Then: fmt.Sprint(startProv), Now: fmt.Sprint(nowProv)},
 		{Label: "People", Then: fmtK(startPop), Now: fmtK(nowPop)},
-		{Label: "Condition", Then: stageLabel(0), Now: stageLabel(p.Greer.CollapseStage)},
+		{Label: "Condition", Then: StageLabel(0), Now: StageLabel(p.Greer.CollapseStage)},
 		{Label: "Renown", Then: fmt.Sprintf("%.0f", start.Prestige), Now: fmt.Sprintf("%.0f", p.Prestige)},
 	}
 
@@ -960,7 +1019,7 @@ func buildEpitaph(w *game.WorldState, p *game.Nation) *EpitaphDTO {
 		if r := rankMoment(raw); r < 9 {
 			text := raw
 			if m := reYearPrefix.FindString(raw); m != "" {
-				body := cleanNote(raw[len(m):])
+				body := CleanNote(raw[len(m):])
 				if plain, ok := plainDecline(raw, ""); ok {
 					body = plain
 				}
@@ -979,4 +1038,18 @@ func buildEpitaph(w *game.WorldState, p *game.Nation) *EpitaphDTO {
 		ep.Moments = append(ep.Moments, m.text)
 	}
 	return ep
+}
+
+var collapseStageNames = []string{
+	"Prosperous / Stable",
+	"Overextended",
+	"Maintenance Crisis",
+	"Imperial Decline I",
+	"Imperial Decline II",
+	"Deep Contraction",
+}
+
+// StageLabel names how far a realm has gone down the long descent.
+func StageLabel(stage int) string {
+	return collapseStageNames[min(max(stage, 0), len(collapseStageNames)-1)]
 }

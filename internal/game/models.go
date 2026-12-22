@@ -5,6 +5,7 @@ import (
 	"iter"
 	"math"
 	"slices"
+	"strings"
 )
 
 // NationOrder defines the canonical display and simulation order of Kalyria's seven realms.
@@ -63,6 +64,16 @@ type Deputy struct {
 	Officer
 	Title       string `json:"title"`
 	Personality string `json:"personality"` // Cautious Steward, Ambitious Oligarch, Populist Reformer, Warhawk, Scholarly Patron, Corrupt Favorite
+}
+
+// Titled is the deputy's title and name together, without repeating a title the name already
+// carries: "Chief Ephor" and "Ephor Theron" make "Chief Ephor Theron".
+func (d Deputy) Titled() string {
+	last := d.Title[strings.LastIndex(d.Title, " ")+1:]
+	if last != "" {
+		return strings.TrimSpace(d.Title + " " + strings.TrimPrefix(d.Name, last+" "))
+	}
+	return strings.TrimSpace(d.Title + " " + d.Name)
 }
 
 // TechState tracks slow classical technological progress across four domains.
@@ -138,14 +149,14 @@ type Campaign struct {
 	Objective       string  `json:"objective"` // raid, conquer_border, besiege_capital, naval_raid
 	TroopsCommitted int     `json:"troops_committed"`
 	FleetCommitted  int     `json:"fleet_committed"`
-	DistanceYears   int     `json:"distance_years"` // 1 = adjacent border, 2 = distant/overseas
+	DistanceYears   int     `json:"distance_years"` // 1 = fought within the year, 2 = a year's march each way
 	Terrain         string  `json:"terrain"`        // plain, hills, pass, river, coastal, siege
 	GeneralName     string  `json:"general_name"`
 	RulerPresent    bool    `json:"ruler_present"`
 	TurnsActive     int     `json:"turns_active"`
 	Progress        float64 `json:"progress"`
 	SupplyLevel     float64 `json:"supply_level"`
-	ReturningHome   bool    `json:"returning_home"`
+	Frontier        bool    `json:"frontier,omitempty"` // bound for a province next door, by land (see FrontierRoute)
 	// MarchYearsLeft is how many more years the army must march before it reaches its target and
 	// can fight; YearsAway is how many year-ends it has spent away from home (see marches.go).
 	MarchYearsLeft int `json:"march_years_left,omitempty"`
@@ -950,6 +961,12 @@ type WorldState struct {
 	NextCampaignNum     int                           `json:"next_campaign_num"`
 	GameOver            bool                          `json:"game_over"`
 	EndlessMode         bool                          `json:"endless_mode"`
+	// DeputyYear is the last year the player's deputy governed for an absent ruler, and DeputyLetter
+	// what they wrote. Saved, so that loading a game made in the field does not run the year twice.
+	DeputyYear   int      `json:"deputy_year,omitempty"`
+	DeputyLetter []string `json:"deputy_letter,omitempty"`
+	// RulesVersion is the currentRules the save was made under, absent from older saves.
+	RulesVersion int `json:"rules_version,omitempty"`
 	// ReturningArmies are forces on the road home from distant campaigns (see marches.go).
 	ReturningArmies []ReturningArmy `json:"returning_armies,omitempty"`
 
@@ -960,6 +977,10 @@ type WorldState struct {
 	// Both are nil outside the season and are never saved.
 	seasonGarrison map[string]int
 	seasonFleet    map[string]int
+
+	// tributePaid is what each tributary has paid in tributeYear (see settleTribute); never saved.
+	tributePaid map[string]float64
+	tributeYear int
 }
 
 // BeginCampaignSeason fixes who is at home for the season's battles.
@@ -1030,7 +1051,22 @@ func (w *WorldState) Normalize() {
 	if w.Nations == nil {
 		w.Nations = make(map[string]*Nation)
 	}
+	// Drop whatever a damaged file holds that the engine could not play with.
 	for id, n := range w.Nations {
+		if n == nil || !slices.Contains(NationOrder, id) {
+			delete(w.Nations, id)
+		}
+	}
+	w.Campaigns = slices.DeleteFunc(w.Campaigns, func(c *Campaign) bool {
+		return c == nil || w.Nations[c.AttackerID] == nil || w.Nations[c.DefenderID] == nil
+	})
+	w.ReturningArmies = slices.DeleteFunc(w.ReturningArmies, func(r ReturningArmy) bool {
+		return w.Nations[r.NationID] == nil || w.Nations[r.From] == nil
+	})
+	for id, n := range w.Nations {
+		n.Greer.CollapseStage = max(0, n.Greer.CollapseStage)
+		t := &n.Tech
+		t.Agronomy, t.Mechanics, t.Civic, t.Philosophy = max(0, t.Agronomy), max(0, t.Mechanics), max(0, t.Civic), max(0, t.Philosophy)
 		if n.Guile == 0 { // saves made before the trait existed
 			n.Guile = defaultGuile[id]
 		}
@@ -1396,7 +1432,6 @@ func (w *WorldState) CapturePriests(holderID, originID string, count int) {
 		YearsHeld: 0,
 	})
 	w.SyncCaptiveMaps()
-	w.NormalizeProvinces()
 }
 
 // ReleaseCapturedPriests releases up to count (or all if count < 0) captured priests held by holderID back to originID,
@@ -1459,7 +1494,6 @@ func (w *WorldState) AddMilitaryPrisoners(holderID, originID string, count int) 
 		YearsHeld: 0,
 	})
 	w.SyncCaptiveMaps()
-	w.NormalizeProvinces()
 }
 
 // AddCivilianCaptives records raided civilians already present in holder.Slaves (backwards-compatible helper).
@@ -1480,7 +1514,6 @@ func (w *WorldState) AddCivilianCaptives(holderID, originID string, amountK floa
 		ForeignRestiveYears: ForeignSlaveRestYears,
 	})
 	w.SyncCaptiveMaps()
-	w.NormalizeProvinces()
 }
 
 // CaptureMilitary processes soldiers captured in battle according to holder's CaptivePolicy
@@ -1907,9 +1940,7 @@ func (w *WorldState) ReconcileCampaignForces() {
 		atk := w.Nations[c.AttackerID]
 		dfn := w.Nations[c.DefenderID]
 		if atk == nil || dfn == nil || !atk.Alive || !dfn.Alive || !w.AtWar(atk.ID, dfn.ID) {
-			if atk != nil && atk.RulerLocation == c.ID {
-				atk.RulerLocation = "capital"
-			}
+			w.rulerComesHome(c)
 			continue
 		}
 		kept = append(kept, c)
@@ -1971,13 +2002,7 @@ func (w *WorldState) ReconcileCampaignForces() {
 	kept = w.Campaigns[:0]
 	for _, c := range w.Campaigns {
 		if c.TroopsCommitted < 500 {
-			if atk := w.Nations[c.AttackerID]; atk != nil && atk.RulerLocation == c.ID {
-				if c.DistanceYears <= 1 || c.ReturningHome {
-					atk.RulerLocation = "capital"
-				} else {
-					atk.RulerLocation = "returning"
-				}
-			}
+			w.rulerComesHome(c)
 			continue
 		}
 		kept = append(kept, c)

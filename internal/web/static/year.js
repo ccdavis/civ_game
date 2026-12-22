@@ -44,7 +44,7 @@
         + choice({ key: key(), label: "Call out no one", note: "The regular soldiers fight alone.", act: "answer", a: "int", b: 0 });
     } else if (pr.kind === "visit") {
       rows = choice({ key: key(), label: "Ride out and take command", act: "answer", a: "bool", b: "1" })
-        + choice({ key: key(), label: "Stay in the capital", note: "The general fights it his way.", act: "answer", a: "bool", b: "" });
+        + choice({ key: key(), label: "Stay in the capital", note: "The general commands in your place.", act: "answer", a: "bool", b: "" });
     } else if (pr.kind === "envoy") {
       // The engine words these, so the terminal and the browser offer the same two answers.
       rows = choice({ key: key(), label: pr.accept_label || "Accept", act: "answer", a: "bool", b: "1" })

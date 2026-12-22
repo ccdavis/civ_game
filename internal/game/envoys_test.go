@@ -148,7 +148,7 @@ func TestRealmsUseEnvoysAccordingToTheirCharacter(t *testing.T) {
 	defer func() { envoyTrace = nil }()
 
 	sameYear := 0
-	for seed := int64(1); seed <= 12; seed++ {
+	for seed := int64(1); seed <= 60; seed++ {
 		w := mustNewWorld(t, "orestia", "", seed, 50)
 		for w.Year <= 50 && !w.GameOver {
 			designedBefore := map[string]bool{}

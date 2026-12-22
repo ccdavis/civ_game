@@ -224,6 +224,7 @@ func (s *Server) handleCampaignCounsel(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TargetID   string `json:"target_id"`
 		Objective  string `json:"objective"`
+		TransitID  string `json:"transit_id"`
 		Troops     int    `json:"troops"`
 		Fleet      int    `json:"fleet"`
 		RulerLeads bool   `json:"ruler_leads"`
@@ -232,7 +233,7 @@ func (s *Server) handleCampaignCounsel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.Session.CampaignCounsel(req.TargetID, req.Objective, req.Troops, req.Fleet, req.RulerLeads))
+	writeJSON(w, http.StatusOK, s.Session.CampaignCounsel(req.TargetID, req.Objective, req.TransitID, req.Troops, req.Fleet, req.RulerLeads))
 }
 
 func (s *Server) handleDiplomacyAction(w http.ResponseWriter, r *http.Request) {

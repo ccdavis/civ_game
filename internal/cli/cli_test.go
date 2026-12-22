@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"kalyria/internal/chronicle"
 	"kalyria/internal/game"
 )
 
@@ -307,7 +308,7 @@ func TestCLIPolishFixesMenusChronicleAndRansom(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.World = w
-	app.printYearSummary(game.YearSummary{Year: 5})
+	app.printYearSummary(game.YearSummary{Year: 5}, &chronicle.Story{Headline: "A quiet year"})
 	if !strings.Contains(buf.String(), "A calm, uneventful year passed across Kalyria.") {
 		t.Fatalf("expected calm quiet-year line, got:\n%s", buf.String())
 	}

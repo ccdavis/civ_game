@@ -488,12 +488,14 @@ func TestPlay25YearsEveryCountry(t *testing.T) {
 							aliveTargets = append(aliveTargets, n)
 						}
 					}
+					commitTroops := max(1500, int(float64(availTroops)*0.6))
+					shipsNeeded := game.ShipsNeeded(commitTroops)
 					pickedIdx := -1
 					var pickedTarget *game.Nation
 					for i, cand := range aliveTargets {
 						if w.AtWar(p.ID, cand.ID) {
 							r := game.GetRouteInfo(p.ID, cand.ID)
-							if !(r.NeedsSea && availFleet < 8) {
+							if !(r.NeedsSea && availFleet < shipsNeeded) {
 								pickedIdx = i
 								pickedTarget = cand
 								break
@@ -504,7 +506,7 @@ func TestPlay25YearsEveryCountry(t *testing.T) {
 						for i, cand := range aliveTargets {
 							if game.IsDirectNeighbor(p.ID, cand.ID) && !w.IsAllied(p.ID, cand.ID) && w.TruceYears(p.ID, cand.ID) == 0 {
 								r := game.GetRouteInfo(p.ID, cand.ID)
-								if !(r.Route == "sea" && availFleet < 8) {
+								if !(r.Route == "sea" && availFleet < shipsNeeded) {
 									pickedIdx = i
 									pickedTarget = cand
 									break
@@ -513,23 +515,22 @@ func TestPlay25YearsEveryCountry(t *testing.T) {
 						}
 					}
 					if pickedTarget != nil {
-						commitTroops := max(1500, int(float64(availTroops)*0.6))
 						route := game.GetRouteInfo(p.ID, pickedTarget.ID)
 						objChoice := "1"
 						if yr >= 9 {
 							objChoice = "2"
 						}
-						milCmds = append(milCmds, "5", strconv.Itoa(pickedIdx+1))
+						milCmds = append(milCmds, "5", strconv.Itoa(pickedIdx+1), objChoice)
 						if !game.IsDirectNeighbor(p.ID, pickedTarget.ID) {
 							tRoutes := game.FindTransitRoutes(p.ID, pickedTarget.ID, true)
 							if len(tRoutes) > 1 {
 								milCmds = append(milCmds, "1")
 							}
 						}
-						milCmds = append(milCmds, objChoice, strconv.Itoa(commitTroops))
+						milCmds = append(milCmds, strconv.Itoa(commitTroops))
 						needFleetPrompt := availFleet > 0 && (route.NeedsSea || route.Route == "sea" || route.Route == "land/coast" || objChoice == "4")
 						if needFleetPrompt {
-							sendShips := min(availFleet, max(8, availFleet/2))
+							sendShips := min(availFleet, max(shipsNeeded, availFleet/2))
 							milCmds = append(milCmds, strconv.Itoa(sendShips))
 						}
 						if p.RulerLocation == "capital" {
@@ -579,6 +580,9 @@ func TestPlay25YearsEveryCountry(t *testing.T) {
 					}
 
 					if strings.Contains(prompt, "Select option:") {
+						if app.World != nil {
+							return "q", true // the chronicle has ended
+						}
 						return "1", true
 					}
 					if strings.Contains(prompt, "Pick a civilization") {
