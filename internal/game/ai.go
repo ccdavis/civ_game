@@ -526,7 +526,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 					rel := world.Relations[nid][nb]
 					targetN := world.Nations[nb]
 					// Beaten three times running by this neighbour: no new war until the army can face it.
-					if !ReadyToAttack(world, nation, targetN, int(float64(nation.StandingTroops)*0.8)) {
+					if !ReadyToAttack(world, nation, targetN, world.canLand(nid, nb, int(float64(nation.StandingTroops)*0.8), nation.Fleet)) {
 						continue
 					}
 					allyTroops := 0
@@ -630,8 +630,6 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 							fleetCommit := 0
 							if route.Route == "sea" {
 								commit, fleetCommit = loadShips(commit, availShips)
-							} else if route.Route == "land/coast" {
-								fleetCommit = int(float64(availShips) * 0.6)
 							}
 							fleetCommit = min(fleetCommit, availShips)
 							objective := rng.Pick([]string{"raid", "conquer_border"})
@@ -712,7 +710,7 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 						marching = true
 					}
 				}
-				strike := int(float64(world.HomeTroops(nid)) * 0.85)
+				strike := world.canLand(nid, enemyID, int(float64(world.HomeTroops(nid))*0.85), world.FleetAtHome(nid))
 				thinksItCanWin := strike >= 2500 && BelievesReadyToAttack(world, nation, enemy, strike, rng)
 				willReengage[[2]string{nid, enemyID}] = thinksItCanWin
 				if !thinksItCanWin && !marching && world.Year >= nation.PeaceRefusedUntil[enemyID] && rng.Float64() < peaceChance(nation, failed) {
@@ -869,8 +867,6 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 				fleetCommit := 0
 				if needsSea {
 					commit, fleetCommit = loadShips(commit, availShips)
-				} else if route.Route == "land/coast" {
-					fleetCommit = int(float64(availShips) * 0.6)
 				}
 				fleetCommit = min(fleetCommit, availShips)
 				objective := rng.Pick([]string{"raid", "conquer_border", "conquer_border", "besiege_capital"})

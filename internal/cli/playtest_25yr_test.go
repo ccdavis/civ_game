@@ -528,7 +528,7 @@ func TestPlay25YearsEveryCountry(t *testing.T) {
 							}
 						}
 						milCmds = append(milCmds, strconv.Itoa(commitTroops))
-						needFleetPrompt := availFleet > 0 && (route.NeedsSea || route.Route == "sea" || route.Route == "land/coast" || objChoice == "4")
+						needFleetPrompt := availFleet > 0 && (route.NeedsSea || route.Route == "sea" || objChoice == "4")
 						if needFleetPrompt {
 							sendShips := min(availFleet, max(shipsNeeded, availFleet/2))
 							milCmds = append(milCmds, strconv.Itoa(sendShips))

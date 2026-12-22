@@ -49,6 +49,15 @@ func loadShips(troops, ships int) (carried, sent int) {
 	return carried, min(ships, max(ShipsNeeded(carried), int(float64(ships)*0.6)))
 }
 
+// canLand is how many of troops a realm could bring to bear on another's land: all of them by land,
+// or as many as ships will carry when the way is by sea.
+func (w *WorldState) canLand(srcID, dstID string, troops, ships int) int {
+	if GoesBySea(w.CampaignRoute(srcID, dstID, "conquer_border", ""), "conquer_border") {
+		return min(troops, ships*SoldiersPerShip)
+	}
+	return troops
+}
+
 // FrontierRoute reports whether dstID holds a province that srcID's army can simply walk to: one
 // on the same landmass that borders srcID's land, or that srcID lost and wants back. It returns the
 // province and the way there. When the two homelands already share a land border there is nothing

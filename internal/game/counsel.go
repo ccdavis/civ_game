@@ -60,8 +60,7 @@ func CampaignCounsel(world *WorldState, targetID, objective, transitID string, t
 	}
 
 	// The sea.
-	fleetsMatter := route.NeedsSea || route.Route == "sea" || route.Terrain == "coastal" || objective == "naval_raid"
-	if fleetsMatter && t.Fleet > 0 {
+	if GoesBySea(route, objective) && t.Fleet > 0 {
 		switch {
 		case fleet == 0:
 			say(2, "They have %d warships and we would send none. Expect to lose men at sea before a single one lands.", t.Fleet)

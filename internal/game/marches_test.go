@@ -19,8 +19,7 @@ func give(t *testing.T, w *WorldState, provinceID, to string) {
 // Only marching overland across a third realm takes a year. Bordering realms and voyages do not.
 func TestOnlyOverlandMarchesThroughAnotherRealmTakeAYear(t *testing.T) {
 	far := map[NationPair]bool{
-		MakePair("thalassos", "ardasha"): true, MakePair("veldria", "kratos"): true,
-		MakePair("veldria", "solyma"): true, MakePair("kratos", "ardasha"): true,
+		MakePair("veldria", "kratos"): true, MakePair("veldria", "solyma"): true, MakePair("kratos", "ardasha"): true,
 	}
 	for _, a := range NationOrder {
 		for _, b := range NationOrder {
@@ -272,5 +271,33 @@ func TestSeaInvasionsTakeAsLongAsLandOnesAndComeStraightHome(t *testing.T) {
 				t.Errorf("%s against %s: %d soldiers still on the way home", objective, target, got)
 			}
 		}
+	}
+}
+
+// Thalassos is an island: no one walks there, and it walks nowhere. Land it has taken on the
+// mainland is another matter.
+func TestThalassosIsReachedOnlyByShip(t *testing.T) {
+	for _, id := range NationOrder {
+		if id == "thalassos" {
+			continue
+		}
+		for _, way := range [][2]string{{id, "thalassos"}, {"thalassos", id}} {
+			if r := GetRouteInfo(way[0], way[1]); !GoesBySea(r, "conquer_border") || r.Distance != 1 {
+				t.Errorf("%s to %s should be a voyage within the year: %+v", way[0], way[1], r)
+			}
+		}
+	}
+	w := mustNewWorld(t, "orestia", "", 5, 50)
+	w.Nations["orestia"].Fleet = 30
+	if ok, msg := LaunchPlayerCampaign(w, "thalassos", "conquer_border", 3000, 29, false, "", false); ok || !strings.Contains(msg, "takes 30 ships") {
+		t.Fatalf("3,000 soldiers need 30 ships to cross the sound: %v %s", ok, msg)
+	}
+	if ok, msg := LaunchPlayerCampaign(w, "thalassos", "conquer_border", 3000, 30, false, "", false); !ok {
+		t.Fatal(msg)
+	}
+	w = mustNewWorld(t, "orestia", "", 5, 50)
+	give(t, w, "ore_west", "thalassos")
+	if ok, msg := LaunchPlayerCampaign(w, "thalassos", "conquer_border", 3000, 0, false, "", false); !ok || !strings.Contains(msg, "Saronian Coast") {
+		t.Fatalf("our own lost coast needs no ships: %v %s", ok, msg)
 	}
 }

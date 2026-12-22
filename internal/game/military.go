@@ -2264,7 +2264,7 @@ func CampaignInterceptionChance(world *WorldState, c1, c2 *Campaign) (float64, s
 	if c1.Objective == "raid" || c1.Objective == "naval_raid" || c2.Objective == "raid" || c2.Objective == "naval_raid" {
 		chance -= 0.12
 	}
-	// One coastal/naval raid vs an overland march on a land/coast border slips past more easily
+	// One coastal/naval raid vs an overland march slips past more easily
 	if (c1.Objective == "naval_raid") != (c2.Objective == "naval_raid") {
 		chance -= 0.18
 	}

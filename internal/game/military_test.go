@@ -106,7 +106,7 @@ func TestMarchingWithArmyCommandsRoundOneAndTriggersDeputyNextYear(t *testing.T)
 
 func TestGeneralHandlesBattleWhenPlayerStaysInCapital(t *testing.T) {
 	world := mustNewWorld(t, "thalassos", "athenian", 17, 50)
-	LaunchPlayerCampaign(world, "orestia", "raid", 3500, 20, false, "", false)
+	LaunchPlayerCampaign(world, "orestia", "raid", 3500, 35, false, "", false)
 	ev := BuildBattleEvents(world)[0].Event
 
 	called := false

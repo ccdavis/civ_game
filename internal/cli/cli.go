@@ -1336,12 +1336,8 @@ func (c *CLI) launchCampaignFlow(w *game.WorldState, p, target *game.Nation) {
 	}
 
 	fleet := 0
-	if availFleet > 0 && (bySea || route.Route == "land/coast") {
-		need := ""
-		if bySea {
-			need = fmt.Sprintf("; carrying this army takes %d", game.ShipsNeeded(troops))
-		}
-		if fVal, err := strconv.Atoi(c.Ask(fmt.Sprintf("Warships to commit (0 to %d%s): ", availFleet, need))); err == nil {
+	if availFleet > 0 && bySea {
+		if fVal, err := strconv.Atoi(c.Ask(fmt.Sprintf("Warships to commit (0 to %d; carrying this army takes %d): ", availFleet, game.ShipsNeeded(troops)))); err == nil {
 			fleet = fVal
 		}
 	}

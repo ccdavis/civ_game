@@ -34,7 +34,10 @@ func TestSessionStoryHasNoMenuNumbers(t *testing.T) {
 	if len(st.Briefing) == 0 {
 		t.Fatal("council state should carry a briefing")
 	}
-	s.LaunchCampaign("thalassos", "conquer_border", 6000, 0, true, "", false)
+	s.World.Nations["orestia"].Fleet = 60
+	if sent := s.LaunchCampaign("thalassos", "conquer_border", 6000, 60, true, "", false); !sent.Feedback.OK {
+		t.Fatal(sent.Feedback.Message)
+	}
 
 	check := func(where, text string) {
 		if menuNumber.MatchString(text) {

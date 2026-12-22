@@ -207,7 +207,8 @@ func TestBeatenRealmSometimesMarchesAgain(t *testing.T) {
 	// themselves ready, so over many tries it sometimes marches and sometimes holds.
 	marched, sued := 0, 0
 	for seed := int64(1); seed <= 80; seed++ {
-		w, _, _ := beatenRealm(t, 85, 12000)
+		w, thal, _ := beatenRealm(t, 85, 12000)
+		thal.Fleet = 110 // enough to carry them all
 		RunAIDiplomacyAndCampaigns(w, NewRNG(seed), nil, func(pr EnvoyProposal) bool {
 			if pr.Kind == "peace" {
 				sued++
@@ -228,5 +229,19 @@ func TestBeatenRealmSometimesMarchesAgain(t *testing.T) {
 	}
 	if sued == 0 {
 		t.Fatal("when it does not believe it can win, it should sometimes sue for peace instead")
+	}
+}
+
+// A beaten realm judges its chances by the army it can land, not by the one it cannot carry.
+func TestBeatenRealmCountsOnlyWhatItsShipsCarry(t *testing.T) {
+	for seed := int64(1); seed <= 80; seed++ {
+		w, thal, _ := beatenRealm(t, 85, 12000)
+		thal.Fleet = 30
+		RunAIDiplomacyAndCampaigns(w, NewRNG(seed), nil, func(EnvoyProposal) bool { return false })
+		for _, c := range w.Campaigns {
+			if c.AttackerID == "thalassos" && c.DefenderID == "orestia" {
+				t.Fatalf("seed %d: with ships for 3,000 it should not attack 5,000 better soldiers: sent %d", seed, c.TroopsCommitted)
+			}
+		}
 	}
 }

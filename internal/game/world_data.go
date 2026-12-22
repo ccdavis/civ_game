@@ -194,7 +194,7 @@ var Doctrines = map[string]MilitaryDoctrine{
 type RouteInfo struct {
 	Distance   int
 	Terrain    string
-	Route      string // land, land/coast, sea, transit, distant
+	Route      string // land, sea, transit, distant
 	TransitIDs []string
 	Path       []string
 	NeedsSea   bool
@@ -204,19 +204,19 @@ type RouteInfo struct {
 // a single voyage away, is reached and fought within the year (Distance 1); see marches.go.
 var Geography = map[string]map[string]RouteInfo{
 	"thalassos": {
-		"veldria":      {Distance: 1, Terrain: "hills", Route: "land/coast"},
-		"orestia":      {Distance: 1, Terrain: "coastal", Route: "land/coast"},
+		"veldria":      {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
+		"orestia":      {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
 		"kratos":       {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
 		"qart_melqart": {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
 		"solyma":       {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
 	},
 	"veldria": {
-		"thalassos": {Distance: 1, Terrain: "hills", Route: "land/coast"},
+		"thalassos": {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
 		"orestia":   {Distance: 1, Terrain: "river", Route: "land"},
 		"ardasha":   {Distance: 1, Terrain: "hills", Route: "land"},
 	},
 	"orestia": {
-		"thalassos": {Distance: 1, Terrain: "coastal", Route: "land/coast"},
+		"thalassos": {Distance: 1, Terrain: "coastal", Route: "sea", NeedsSea: true},
 		"veldria":   {Distance: 1, Terrain: "river", Route: "land"},
 		"ardasha":   {Distance: 1, Terrain: "plain", Route: "land"},
 		"kratos":    {Distance: 1, Terrain: "pass", Route: "land"},

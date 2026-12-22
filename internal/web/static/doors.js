@@ -240,7 +240,6 @@
 
   // An army that goes by sea is limited by its ships, which each carry so many soldiers.
   const goesBySea = (way, objective) => way.sea || objective === "naval_raid";
-  const fleetsMatter = (way, objective) => goesBySea(way, objective) || way.terrain === "coastal";
   const shipsFor = (p, troops) => Math.ceil(troops / p.soldiers_per_ship);
   const canSend = (p, bySea) => bySea ? Math.min(p.home_troops, p.home_fleet * p.soldiers_per_ship) : p.home_troops;
 
@@ -251,9 +250,9 @@
     return steps.filter(([, v]) => v >= 1000 && v <= limit && !seen.has(v) && seen.add(v));
   }
 
-  // need is how many ships it takes to carry the army; 0 when it goes by land.
+  // need is how many ships it takes to carry the army.
   function fleetSteps(home, need) {
-    const steps = [need ? ["Just enough", need] : ["None", 0], ["Half", Math.floor(home / 2)], ["All", home]];
+    const steps = [["Just enough", need], ["Half", Math.floor(home / 2)], ["All", home]];
     const seen = new Set();
     return steps.filter(([, v]) => v <= home && v >= need && !seen.has(v) && seen.add(v));
   }
@@ -378,7 +377,6 @@
 
     if (state.sub === "campaign3" && target) {
       const way = routeFor(target, c.objective, c.transit);
-      const sea = fleetsMatter(way, c.objective);
       const bySea = goesBySea(way, c.objective);
       const route = way.crossing;
       const blocked = route && !route.will_allow;
@@ -386,10 +384,10 @@
       const steps = (list, current, act) => list.map(([label, v]) => ({ label: `${label} (${int(v)})`, a: v, act, on: v === current }));
       return doorPage(ui, {
         title: `Against ${target.short_name}: with what?`, who,
-        status: `${esc(aim)}. ${int(p.home_troops)} soldiers${sea ? ` and ${p.home_fleet} warships` : ""} are at home.${bySea ? ` Each ship carries ${p.soldiers_per_ship} soldiers.` : ""} Whoever you send leaves as soon as the council ends and cannot defend the homeland this year, even if the campaign is over quickly.${way.distance >= 2 ? ` ${esc(target.short_name)} is a year's march away, so there will be no battle until next year.` : ""}`,
+        status: `${esc(aim)}. ${int(p.home_troops)} soldiers${bySea ? ` and ${p.home_fleet} warships` : ""} are at home.${bySea ? ` Each ship carries ${p.soldiers_per_ship} soldiers.` : ""} Whoever you send leaves as soon as the council ends and cannot defend the homeland this year, even if the campaign is over quickly.${way.distance >= 2 ? ` ${esc(target.short_name)} is a year's march away, so there will be no battle until next year.` : ""}`,
         body: `
           ${segment("Soldiers", steps(troopSteps(p.home_troops, canSend(p, bySea)), c.troops, "campTroops"))}
-          ${sea ? segment("Warships", steps(fleetSteps(p.home_fleet, bySea ? shipsFor(p, c.troops) : 0), c.fleet, "campFleet")) : ""}
+          ${bySea ? segment("Warships", steps(fleetSteps(p.home_fleet, shipsFor(p, c.troops)), c.fleet, "campFleet")) : ""}
           ${segment("Command", [
             { label: `Gen. ${p.general.name} leads`, a: "", act: "campLeads", on: !c.leads },
             { label: "I will lead it myself", a: "1", act: "campLeads", on: c.leads },
@@ -506,7 +504,7 @@
     const bySea = goesBySea(way, d.a);
     const steps = troopSteps(p.home_troops, canSend(p, bySea));
     state.camp.troops = (steps.find(([label]) => label === "Half") || steps[steps.length - 1] || ["", 0])[1];
-    state.camp.fleet = fleetsMatter(way, d.a) ? Math.max(bySea ? shipsFor(p, state.camp.troops) : 0, Math.floor(p.home_fleet / 2)) : 0;
+    state.camp.fleet = bySea ? Math.max(shipsFor(p, state.camp.troops), Math.floor(p.home_fleet / 2)) : 0;
     state.sub = "campaign3";
     render();
     loadCounsel(false);
