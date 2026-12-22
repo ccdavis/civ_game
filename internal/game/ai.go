@@ -37,6 +37,11 @@ func RunAIDomesticPolicy(nation *Nation, world *WorldState, rng *RNG) []string {
 		p.CapitalStance = "maintain"
 	}
 
+	// 1b. A rich realm pays for repairs when its upkeep falls short, as the player can.
+	if nation.Treasury > 400.0 && margin(nation, world) < 0 {
+		fundRepairs(nation, world)
+	}
+
 	// 2. Land & Soil stewardship
 	if g.SoilFertility < 55.0 && nation.GrainStores > 60.0 {
 		p.LandPolicy = "fallow_restoration"

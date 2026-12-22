@@ -18,7 +18,8 @@ import (
 type BriefItem struct {
 	Tone string `json:"tone"`
 	Text string `json:"text"`
-	Door string `json:"door"` // steward, scholars, marshal, envoys, temple or empty
+	Door string `json:"door"`           // steward, scholars, marshal, envoys, temple or empty
+	Page string `json:"page,omitempty"` // the page behind that door, when one deals with just this
 }
 
 // StoryLine is one plain sentence of the year-end chronicle.
@@ -314,15 +315,27 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 		add("warn", "steward", "We spend more coin than we take in. The treasury will be empty within two years.")
 	}
 
-	// 5. The long descent: upkeep against output.
-	bd := game.EstimateGreerBreakdown(p, w, 1.0, -1.0)
+	// 5. The long descent: upkeep against output, and what would ease it.
+	works := game.ReportOnWorks(w, p)
+	aboutWorks := func(tone, text string) {
+		if len(works.Help) > 0 && tone != "good" {
+			help, _, _ := strings.Cut(works.Help[0].Text, ".")
+			text += " What would help most: " + strings.ToLower(help[:1]) + help[1:] + "."
+		}
+		out = append(out, BriefItem{Tone: tone, Door: "steward", Page: "works", Text: text})
+	}
+	stage := p.Greer.CollapseStage
 	switch {
-	case p.Greer.CollapseStage >= 2:
-		add("bad", "steward", "The realm is in decline (%s). Roads, walls and offices are falling into ruin faster than we can mend them.", strings.ToLower(StageLabel(p.Greer.CollapseStage)))
-	case bd.Surplus < 0:
-		add("bad", "steward", "The upkeep of our roads, walls and offices now costs more than the realm produces. Left alone, this is how decline begins.")
-	case p.Greer.CollapseStage == 1:
-		add("warn", "steward", "The realm is overextended. Upkeep is close to all we produce.")
+	case works.Tone == "bad" && stage >= 2:
+		aboutWorks("bad", "The realm is in decline. Upkeep takes more than we produce, and our roads and buildings are falling into ruin.")
+	case works.Tone == "bad":
+		aboutWorks("bad", "The upkeep of our roads and buildings now takes more than the realm produces. Left alone, this is how decline begins.")
+	case works.Tone == "warn" && (stage >= 1 || p.Greer.Capital <= p.Greer.LastCapital-0.5):
+		aboutWorks("warn", "We can only just keep up our roads and buildings. One bad harvest would leave repairs undone.")
+	case stage >= 2:
+		aboutWorks("good", "The realm is recovering. The upkeep of our roads and buildings is covered again.")
+	case works.Tone == "good" && p.Policy.CapitalStance == "retrench":
+		aboutWorks("good", "We have let enough of our public works go. What remains can be kept up.")
 	}
 
 	// 6. Order.
@@ -411,6 +424,7 @@ type YearStart struct {
 	Stability float64
 	Troops    int
 	Stage     int
+	Works     float64
 	Provinces []string
 	Owners    map[string]string
 	Enemies   []string
@@ -425,6 +439,7 @@ func CaptureYearStart(w *game.WorldState, p *game.Nation) *YearStart {
 		Stability: p.Stability,
 		Troops:    p.StandingTroops,
 		Stage:     p.Greer.CollapseStage,
+		Works:     p.Greer.Capital,
 		Provinces: w.ProvincesControlledBy(p.ID),
 		Owners:    provinceOwnersByName(w),
 		Enemies:   slices.Clone(w.EnemiesOf(p.ID)),
@@ -576,7 +591,7 @@ var bookkeepingMarkers = []string{
 	"MILITIA CALLED OUT",
 	"lightly wounded and scattered",
 	"foreign slaves; Slave Unrest",
-	"Voluntary retrenchment trims",
+	"some of the public works were let go",
 	"marched back to",
 }
 
@@ -724,6 +739,7 @@ func buildDeltas(ys *YearStart, w *game.WorldState, p *game.Nation) []Delta {
 		{Label: "Granaries", Before: fmtK(ys.Grain), After: fmtK(p.GrainStores), Tone: deltaTone(ys.Grain, p.GrainStores, 5)},
 		{Label: "Army", Before: game.FormatComma(ys.Troops), After: game.FormatComma(p.StandingTroops), Tone: deltaTone(float64(ys.Troops), float64(p.StandingTroops), 250)},
 		{Label: "Order", Before: fmt.Sprintf("%.0f", ys.Stability), After: fmt.Sprintf("%.0f", p.Stability), Tone: deltaTone(ys.Stability, p.Stability, 2)},
+		{Label: "Public works", Before: fmt.Sprintf("%.0f", ys.Works), After: fmt.Sprintf("%.0f", p.Greer.Capital), Tone: deltaTone(ys.Works, p.Greer.Capital, 0.5)},
 	}
 	if now := len(w.ProvincesControlledBy(p.ID)); now != len(ys.Provinces) {
 		ds = append(ds, Delta{

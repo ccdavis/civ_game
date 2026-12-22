@@ -396,6 +396,8 @@ func (s *GameSession) DomesticAction(action string) UIState {
 		ok, msg = game.InvestInAgriculture(p, s.World)
 	case "festival":
 		ok, msg = game.HoldCivicFestival(p, s.World)
+	case "repairs":
+		ok, msg = game.PayForRepairs(p, s.World)
 	case "enslave_prisoners":
 		ok, msg = game.EnslavePrisonersAction(s.World, p.ID)
 	case "free_prisoners":
@@ -1178,6 +1180,7 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 		LastSurplus:            game.RoundTo(p.Greer.LastSurplus, 1),
 		EstProduction:          game.RoundTo(greerBD.Production, 1),
 		EstMaintenance:         game.RoundTo(greerBD.Maintenance, 1),
+		Works:                  game.ReportOnWorks(w, p),
 		EstSurplus:             game.RoundTo(greerBD.Surplus, 1),
 		OutAgrarian:            game.RoundTo(greerBD.OutAgrarian, 1),
 		OutCraft:               game.RoundTo(greerBD.OutCraft, 1),

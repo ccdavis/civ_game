@@ -125,30 +125,31 @@ type PlayerSnapshot struct {
 	WarDisruptPct   float64 `json:"war_disrupt_pct"`
 
 	// Greer Civic & Ecological Balance
-	SoilFertility       float64 `json:"soil_fertility"`
-	Forests             float64 `json:"forests"`
-	MineReserves        float64 `json:"mine_reserves"`
-	VirginLand          float64 `json:"virgin_land"`
-	CapitalLevel        float64 `json:"capital_level"`
-	Waste               float64 `json:"waste"`
-	LastProduction      float64 `json:"last_production"`
-	LastMaintenance     float64 `json:"last_maintenance"`
-	LastSurplus         float64 `json:"last_surplus"`
-	EstProduction       float64 `json:"est_production"`
-	EstMaintenance      float64 `json:"est_maintenance"`
-	EstSurplus          float64 `json:"est_surplus"`
-	OutAgrarian         float64 `json:"out_agrarian"`
-	OutCraft            float64 `json:"out_craft"`
-	OutCapital          float64 `json:"out_capital"`
-	OutTrade            float64 `json:"out_trade"`
-	StabMult            float64 `json:"stab_mult"`
-	MaintBase           float64 `json:"maint_base"`
-	MaintComplexity     float64 `json:"maint_complexity"`
-	MaintMilitary       float64 `json:"maint_military"`
-	DepletionOverheadPc float64 `json:"depletion_overhead_pct"`
-	CrisisStreak        int     `json:"crisis_streak"`
-	CollapseStage       int     `json:"collapse_stage"`
-	CollapseStageLabel  string  `json:"collapse_stage_label"`
+	SoilFertility       float64          `json:"soil_fertility"`
+	Forests             float64          `json:"forests"`
+	MineReserves        float64          `json:"mine_reserves"`
+	VirginLand          float64          `json:"virgin_land"`
+	CapitalLevel        float64          `json:"capital_level"`
+	Waste               float64          `json:"waste"`
+	LastProduction      float64          `json:"last_production"`
+	LastMaintenance     float64          `json:"last_maintenance"`
+	LastSurplus         float64          `json:"last_surplus"`
+	EstProduction       float64          `json:"est_production"`
+	EstMaintenance      float64          `json:"est_maintenance"`
+	Works               game.WorksReport `json:"works"`
+	EstSurplus          float64          `json:"est_surplus"`
+	OutAgrarian         float64          `json:"out_agrarian"`
+	OutCraft            float64          `json:"out_craft"`
+	OutCapital          float64          `json:"out_capital"`
+	OutTrade            float64          `json:"out_trade"`
+	StabMult            float64          `json:"stab_mult"`
+	MaintBase           float64          `json:"maint_base"`
+	MaintComplexity     float64          `json:"maint_complexity"`
+	MaintMilitary       float64          `json:"maint_military"`
+	DepletionOverheadPc float64          `json:"depletion_overhead_pct"`
+	CrisisStreak        int              `json:"crisis_streak"`
+	CollapseStage       int              `json:"collapse_stage"`
+	CollapseStageLabel  string           `json:"collapse_stage_label"`
 
 	// Demographics & Social Structure
 	TotalPop           float64 `json:"total_pop"`

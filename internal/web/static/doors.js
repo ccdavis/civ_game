@@ -80,17 +80,34 @@
 
     if (state.sub === "land") {
       return doorPage(ui, {
-        title: "Land and public works", who, status,
+        title: "Land and farms", who, status,
         body: options("Land", key, pol.land_policy, [
           ["favor_smallholders", "Favour small farmers", "Protects free farmers, the citizen levy and the topsoil."],
           ["balanced", "Balanced", "Small farms and great estates side by side."],
           ["favor_estates", "Favour great estates", "More grain and tax soon. The soil wears out and the estates swallow small farms."],
           ["fallow_restoration", "Rest the fields", "Less grain this year. The soil recovers strongly."],
-        ], "policy", "land_policy") + options("Roads, canals and cities", key, pol.capital_stance, [
-          ["expand", "Build more", "Spend surplus on new works. Everything built must be kept up forever."],
-          ["maintain", "Keep what we have", "Repair what exists and build nothing new."],
-          ["retrench", "Let some go", "Give up what we cannot keep, on our own terms, and cut upkeep."],
-        ], "policy", "capital_stance"),
+        ], "policy", "land_policy") + `<h2 class="group-title">This year</h2><div role="list" class="choices">
+          ${choice({ key: key(), label: "Improve the farmland", note: used(p, "ag_invest") ? "Done this year." : "50 coin and some timber. Richer soil and more farm plots.", act: "domestic", a: "ag_invest", disabled: used(p, "ag_invest"), cls: "opt" })}
+        </div>`,
+      });
+    }
+
+    // How the roads and buildings stand, what weighs on them and what would help. The engine
+    // writes the words, so the terminal says the same.
+    if (state.sub === "works") {
+      const w = p.works;
+      const help = (w.help || []).length
+        ? `<h2 class="group-title">What would help most</h2><ul class="briefing">${w.help.map((h) => `<li class="said">${esc(h.text)} <strong>Helps ${esc(h.size)}.</strong></li>`).join("")}</ul>` : "";
+      const paid = used(p, "repairs");
+      return doorPage(ui, {
+        title: "Roads and public works", who, status: esc(w.state),
+        body: `<p class="sentence">${esc(w.weighs)}</p>${help}` + options("What to do with them", key, pol.capital_stance, [
+          ["expand", "Build more", `Everything built must be kept up. ${w.stances.expand}`],
+          ["maintain", "Keep what we have", `Mend what exists and build nothing new. ${w.stances.maintain}`],
+          ["retrench", "Let some go", `Give up a few each year and cut upkeep. ${w.stances.retrench}`],
+        ], "policy", "capital_stance") + `<h2 class="group-title">This year</h2><div role="list" class="choices">
+          ${choice({ key: key(), label: "Pay for repairs", note: paid ? "Paid for this year." : `${int(w.repair_coin)} coin. ${w.repair_note}`, act: "domestic", a: "repairs", disabled: paid, cls: "opt" })}
+        </div>`,
       });
     }
 
@@ -122,12 +139,11 @@
     if (state.sub === "granary") {
       const price = (amt) => `Costs about ${int(amt * p.grain_price_k)} ${p.currency_name}`;
       return doorPage(ui, {
-        title: "Granary, farms and festival", who, status,
+        title: "Granary and festival", who, status,
         body: `<div role="list" class="choices">
           ${choice({ key: key(), label: "Buy 20k grain", note: price(20), act: "buyGrain", a: 20, cls: "opt" })}
           ${choice({ key: key(), label: "Buy 40k grain", note: price(40), act: "buyGrain", a: 40, cls: "opt" })}
           ${choice({ key: key(), label: "Buy 80k grain", note: price(80), act: "buyGrain", a: 80, cls: "opt" })}
-          ${choice({ key: key(), label: "Improve the farmland", note: used(p, "ag_invest") ? "Done this year." : "50 coin and some timber. Richer soil and more farm plots.", act: "domestic", a: "ag_invest", disabled: used(p, "ag_invest"), cls: "opt" })}
           ${choice({ key: key(), label: "Hold a festival", note: used(p, "festival") ? "Held this year." : "55 coin and 12k grain. Calms the people and the slaves.", act: "domestic", a: "festival", disabled: used(p, "festival"), cls: "opt" })}
         </div>`,
       });
@@ -142,9 +158,10 @@
       title: "The steward", who, status,
       body: `<div role="list" class="choices">
         ${choice({ key: key(), label: "Taxes and coinage", note: `${taxWords[pol.tax_level]} taxes, ${coinWords[pol.coin_policy]}`, act: "sub", a: "taxes" })}
-        ${choice({ key: key(), label: "Land and public works", note: `${K.cap(landWords[pol.land_policy])}, ${worksWords[pol.capital_stance]}`, act: "sub", a: "land" })}
+        ${choice({ key: key(), label: "Land and farms", note: K.cap(landWords[pol.land_policy]), act: "sub", a: "land" })}
+        ${choice({ key: key(), label: "Roads and public works", note: `${K.cap(worksWords[pol.capital_stance])}. ${{ good: "Upkeep is covered", warn: "Upkeep is only just covered", bad: "They are falling into ruin" }[p.works.tone]}`, act: "sub", a: "works" })}
         ${choice({ key: key(), label: "Slavery and captives", note: `${slaveWords[pol.slavery_policy]}, captives ${pol.captive_policy === "hold_prisoners" ? "held in camps" : "enslaved"}`, act: "sub", a: "slavery" })}
-        ${choice({ key: key(), label: "Granary, farms and festival", note: "Buy grain, improve the land, calm the people", act: "sub", a: "granary" })}
+        ${choice({ key: key(), label: "Granary and festival", note: "Buy grain, calm the people", act: "sub", a: "granary" })}
       </div>`,
     });
   }

@@ -41,7 +41,7 @@
 
     const doorNames = { steward: "See the steward", scholars: "See the scholars", marshal: "See the marshal", envoys: "See the envoys", temple: "Go to the temple" };
     const urgency = { bad: "Urgent. ", warn: "", good: "" };
-    const briefing = shown.map((b) => `<li class="said ${esc(b.tone)}"><span class="sr-only">${urgency[b.tone] || ""}</span>${esc(b.text)}${b.door ? ` <button type="button" class="link" data-act="door" data-a="${esc(b.door)}" data-fid="brief:${esc(b.door)}:${esc(b.text.slice(0, 24))}">${doorNames[b.door]}</button>` : ""}</li>`).join("");
+    const briefing = shown.map((b) => `<li class="said ${esc(b.tone)}"><span class="sr-only">${urgency[b.tone] || ""}</span>${esc(b.text)}${b.door ? ` <button type="button" class="link" data-act="door" data-a="${esc(b.door)}" data-b="${esc(b.page || "")}" data-fid="brief:${esc(b.door)}:${esc(b.text.slice(0, 24))}">${b.page === "works" ? "See the public works" : doorNames[b.door]}</button>` : ""}</li>`).join("");
 
     const html = page({
           cls: "hall",
@@ -81,8 +81,6 @@
 
     const short = p.grain_est_net < 0 && p.grain_stores + p.grain_est_net < 0;
     const purse = p.treasury <= 0 || short ? ["In want", "t-bad"] : p.grain_est_net < 0 || p.last_coin_net < 0 ? ["Strained", "t-warn"] : ["Secure", "t-good"];
-    const margin = p.est_surplus / Math.max(1, p.est_maintenance);
-    const marginWord = margin >= 0.5 ? "by a wide margin" : margin >= 0.2 ? "by a fair margin" : margin >= 0 ? "by a thin margin" : null;
     const people = p.collapse_stage > 0 ? [p.collapse_stage_label, p.collapse_stage >= 2 ? "t-bad" : "t-warn"]
       : [cap(words.order(p.stability)), p.stability < 40 ? "t-warn" : "t-good"];
     const army = wars.length ? [`At war with ${list(wars)}`, "t-bad"] : ["At peace", "t-good"];
@@ -110,7 +108,7 @@
           ${pillar("People and works", people, [
             `${kilo(p.total_pop)} people: ${kilo(p.smallholders)} farmers, ${kilo(p.urban_free)} townsfolk and ${kilo(p.slaves)} slaves.`,
             `The people are ${words.order(p.stability)}. Unrest among the slaves is ${words.unrest(p.slave_unrest)}.`,
-            marginWord ? `What the realm produces covers its upkeep ${marginWord}.` : "Upkeep now costs more than the realm produces.",
+            p.works.state,
             `Soil ${land(p.soil_fertility)}, forests ${land(p.forests)}, mines ${land(p.mine_reserves)}.`,
           ])}
           ${pillar("Army and fleet", army, [

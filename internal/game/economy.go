@@ -119,7 +119,7 @@ func EstimateGreerBreakdown(nation *Nation, world *WorldState, weatherMult float
 	maintEfficiency := math.Max(0.80, 1.0-float64(t.Civic)*0.03-float64(t.Mechanics)*0.02)
 	maintMult := depletionOverhead * maintEfficiency
 
-	maintenance := (baseCapMaint + complexityDrag + milMaint) * maintMult
+	maintenance := math.Max(0.0, (baseCapMaint+complexityDrag+milMaint)*maintMult-nation.RepairFund)
 	return GreerBreakdown{
 		Production:           RoundTo(production, 2),
 		Maintenance:          RoundTo(maintenance, 2),
@@ -354,32 +354,12 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		g.VirginLand = Clamp(g.VirginLand-(soilDrain-soilRegen*0.7)*0.55, 0.0, 100.0)
 	}
 
-	expandForestDrain := 0.0
-	if p.CapitalStance == "expand" {
-		expandForestDrain = 1.6
-	}
-	forestDrain := g.Capital*0.022 + float64(nation.Fleet)*0.018 + expandForestDrain + nation.UrbanFree*0.018
-	forestRegen := 2.0
-	if p.CapitalStance == "retrench" {
-		forestRegen += 0.8
-	}
-	if p.LandPolicy == "fallow_restoration" {
-		forestRegen += 0.4
-	}
-	g.Forests = Clamp(g.Forests+forestRegen-forestDrain, 12.0, 120.0)
-
-	mineDrain := 0.45 + nation.Monetization*0.95
-	if p.CapitalStance == "expand" {
-		mineDrain += 0.6
-	}
-	if activeWars > 0 {
-		mineDrain += 0.3
-	}
-	g.MineReserves = Clamp(g.MineReserves-mineDrain, 0.0, 120.0)
+	wearResources(nation, activeWars)
 
 	// 2. GREER PRODUCTION vs MAINTENANCE & CATABOLIC COLLAPSE LOOP
 	prod, maint := CalculateProductionAndMaintenance(nation, world, weatherMult, warDisruption)
 	surplus := prod - maint
+	nation.RepairFund = 0 // spent
 	g.LastProduction = prod
 	g.LastMaintenance = maint
 	g.LastSurplus = RoundTo(surplus, 2)
@@ -389,28 +369,26 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 	if surplus >= 0 {
 		g.CrisisStreak = 0
 		g.CrisisType = "none"
-		if surplus < maint*0.07 {
+		if surplus < maint*thinMargin {
 			g.CollapseStage = max(0, min(g.CollapseStage, 1))
 			if g.CollapseStage == 0 {
 				g.CollapseStage = 1
 			}
-		} else if g.CollapseStage > 0 && surplus > maint*0.12 {
+		} else if g.CollapseStage > 0 && surplus > maint*comfortableMargin {
 			g.CollapseStage--
 		}
 
+		change := worksChange(*g, p.CapitalStance, surplus, maint)
+		g.Capital = Clamp(g.Capital+change, 12.0, 160.0)
 		switch {
-		case p.CapitalStance == "expand" && surplus > 3.0:
-			gain := math.Min(4.2, surplus*0.28)
-			g.Capital = Clamp(g.Capital+gain, 12.0, 160.0)
+		case p.CapitalStance == "expand" && change > 0:
 			nation.Prestige = Clamp(nation.Prestige+0.8, 0.0, 100.0)
 		case p.CapitalStance == "retrench":
-			shed := math.Max(1.8, g.Capital*0.045)
-			g.Capital = Clamp(g.Capital-shed, 12.0, 160.0)
-			g.Waste += shed * 0.5
+			g.Waste -= change * 0.5
 			nation.Prestige = Clamp(nation.Prestige-0.9, 0.0, 100.0)
-			notes = append(notes, fmt.Sprintf("Voluntary retrenchment trims %.1f societal capital, easing future maintenance.", shed))
+			notes = append(notes, "As ordered, some of the public works were let go, and there is less to keep up.")
 		default:
-			g.Capital = Clamp(g.Capital+math.Min(0.8, surplus*0.06), 12.0, 160.0)
+			g.Waste = math.Max(0.0, g.Waste-change) // ruins mended
 		}
 	} else {
 		deficit := math.Abs(surplus)
@@ -422,7 +400,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 			g.CollapseStage = max(g.CollapseStage, 2)
 			decay := math.Min(g.Capital*0.10, math.Max(2.2, deficit*0.55))
 			if p.CapitalStance == "retrench" {
-				decay *= 0.75
+				decay = math.Max(decay*0.75, -worksChange(*g, "retrench", surplus, maint)) // never less than was meant to go
 			}
 			g.Capital = Clamp(g.Capital-decay, 12.0, 160.0)
 			g.Waste += decay
@@ -443,7 +421,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 			stepLoss := math.Min(g.Capital*0.15, math.Max(3.5, deficit*0.78))
 			stabHit := 6.5
 			if p.CapitalStance == "retrench" {
-				stepLoss *= 0.80
+				stepLoss = math.Max(stepLoss*0.80, -worksChange(*g, "retrench", surplus, maint))
 				stabHit = 3.5
 			}
 			g.Capital = Clamp(g.Capital-stepLoss, 12.0, 160.0)

@@ -726,13 +726,19 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 		}
 		c.printf("  [1] Tax Level:        %s  (low / moderate / heavy / punitive)\n", c.Style.Bold(pol.TaxLevel))
 		c.printf("  [2] Land & Farms:     %s  (favor_smallholders / balanced / favor_estates / fallow_restoration)\n", c.Style.Bold(pol.LandPolicy))
-		c.printf("  [3] Capital Stance:   %s  (expand / maintain / retrench)\n", c.Style.Bold(pol.CapitalStance))
+		c.printf("  [3] Roads & Works:    %s  (how they stand; expand / maintain / retrench)\n", c.Style.Bold(pol.CapitalStance))
 		c.printf("  [4] Slavery Policy:   %s  (expand_slavery / status_quo / restrict_manumit)\n", c.Style.Bold(pol.SlaveryPolicy))
 		c.printf("  [5] Coinage Standard: %s  (sound_coin / mild_debase / heavy_debase)\n", c.Style.Bold(pol.CoinPolicy))
 		c.printf("  [6] Buy Grain Shipments (market import; have %.0f %s)\n", p.Treasury, p.CurrencyName)
 		c.printf("  [7] Invest in Farmlands & Irrigation (50 coin, 2 timber -> +6 soil & farm plots; 1/yr)%s\n", agDone)
 		c.printf("  [8] Hold Civic Festivals & Relief (55 coin, 12k grain -> +8 Stability, -4 Unrest; 1/yr)%s\n", festDone)
 		c.printf("  [9] Captives & Prisoners (Policy: %s; Enslave / Free Eligible)\n", c.Style.Bold(pol.CaptivePolicy))
+		repDone := ""
+		if slices.Contains(w.TurnActionsUsed, "repairs") {
+			repDone = c.Style.Dim(" (done this yr)")
+		}
+		works := game.ReportOnWorks(w, p)
+		c.printf("  [10] Pay for Repairs to Roads & Public Works (%.0f coin. %s 1/yr)%s\n", works.RepairCoin, works.RepairNote, repDone)
 		c.println("  [0] Back to Council")
 
 		switch strings.ToLower(c.Ask("Change policy: ")) {
@@ -753,10 +759,11 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 				{"fallow_restoration", "Fallow & Soil Restoration — -12% grain this year, strongly restores soil fertility & eases forest drain!"},
 			}, pol.LandPolicy)
 		case "3":
+			c.printWorks(works)
 			pol.CapitalStance = c.pickOption("Civic Infrastructure Stance", []optionChoice{
-				{"expand", "Expand Infrastructure — invest surplus into roads, canals, cities (raises future maintenance!)."},
-				{"maintain", "Maintain Steady State — keep existing capital repaired without overreaching."},
-				{"retrench", "Voluntary Retrenchment — gracefully abandon excess complexity to slash maintenance & avoid collapse!"},
+				{"expand", "Build More — everything built must be kept up. " + works.Stances["expand"]},
+				{"maintain", "Keep What We Have — mend what exists and build nothing new. " + works.Stances["maintain"]},
+				{"retrench", "Let Some Go — give up a few each year and cut upkeep. " + works.Stances["retrench"]},
 			}, pol.CapitalStance)
 		case "4":
 			pol.SlaveryPolicy = c.pickOption("Slavery Policy", []optionChoice{
@@ -782,8 +789,23 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 			c.printResult(game.InvestInAgriculture(p, w))
 		case "8":
 			c.printResult(game.HoldCivicFestival(p, w))
+		case "10":
+			c.printResult(game.PayForRepairs(p, w))
 		case "9":
 			c.menuCaptives(w, p)
+		}
+	}
+}
+
+// printWorks says how the roads and buildings stand, what weighs on them and what would help.
+func (c *CLI) printWorks(r game.WorksReport) {
+	c.println("\n  " + c.Style.Gold("ROADS & PUBLIC WORKS"))
+	c.println(c.toned(r.Tone, "  "+r.State))
+	c.println("  " + r.Weighs)
+	if len(r.Help) > 0 {
+		c.println("  What would help most:")
+		for _, h := range r.Help {
+			c.printf("   * %s Helps %s.\n", h.Text, h.Size)
 		}
 	}
 }

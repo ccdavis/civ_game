@@ -104,6 +104,7 @@ type GreerState struct {
 	Capital float64 `json:"capital"` // 10..160
 	Waste   float64 `json:"waste"`   // Cumulative abandoned/decayed capital
 
+	LastCapital     float64 `json:"last_capital,omitempty"` // Capital as last year began
 	LastProduction  float64 `json:"last_production"`
 	LastMaintenance float64 `json:"last_maintenance"`
 	LastSurplus     float64 `json:"last_surplus"`
@@ -194,6 +195,9 @@ type NationTraits struct {
 type Nation struct {
 	NationIdentity
 	NationTraits
+
+	// RepairFund is upkeep the treasury has paid for this year (see PayForRepairs).
+	RepairFund float64 `json:"repair_fund,omitempty"`
 
 	// Population in thousands
 	Smallholders float64 `json:"smallholders"`

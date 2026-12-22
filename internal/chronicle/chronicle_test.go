@@ -197,3 +197,18 @@ func TestBriefingWarnsOfARivalFaithAtHome(t *testing.T) {
 		t.Fatalf("expected a warning about the Eternal Flame: %+v", Briefing(w, p))
 	}
 }
+
+// When upkeep outruns the realm, the briefing says so, says what would help, and points to the page.
+func TestBriefingSaysWhatWouldEaseTheUpkeep(t *testing.T) {
+	w, p := newTestWorld(t)
+	p.Greer.Capital, p.Stability = 110, 30
+	for _, it := range Briefing(w, p) {
+		if it.Page == "works" {
+			if it.Tone != "bad" || !strings.Contains(it.Text, "What would help most: letting some works go.") {
+				t.Fatalf("unhelpful warning: %+v", it)
+			}
+			return
+		}
+	}
+	t.Fatal("no warning about the public works")
+}
