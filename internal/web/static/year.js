@@ -1,7 +1,7 @@
 /* Kalyria web interface — what happens after the council: the field camp, decisions and battles
    in the middle of the year, the year-end chronicle, and the ending. */
 (() => {
-  const { state, screens, actions, esc, int, words, choice, sure, page, keys, resultLine, post, render } = K;
+  const { state, screens, actions, esc, int, words, choice, sure, page, frieze, keys, resultLine, post, render } = K;
 
   const single = (html, cls = "narrow") => ({ mode: "over", html: html.replace('class="page ', `class="page ${cls} `) });
 
@@ -24,7 +24,7 @@
       <div role="list" class="choices">${choice({ key: key(), label: "Ride on", note: "The year passes on the road.", act: "fieldCamp", a: "continue_return", cls: "opt" })}</div>`;
     return single(page({
       head: `<h1>Spring, year ${ui.world_meta.year}, ${camp ? "in the field" : "on the road home"}</h1><p class="who">A letter has come from ${esc(K.titled(p.deputy))} in ${esc(p.capital)}</p>`,
-      body: resultLine(ui) + body,
+      body: resultLine(ui) + body + frieze(camp ? "camp" : "city", "set"),
     }));
   };
   actions.fieldCamp = (d) => post("/api/field-camp", { choice: d.a });
@@ -59,7 +59,8 @@
         ${pr.kind === "militia" ? "" : (pr.alerts || []).map((a) => `<div class="said bad">${esc(a)}</div>`).join("")}
         <p class="sentence">${esc(pr.description)}</p>
         ${pr.distant_warning ? `<p class="sentence t-warn">${esc(pr.distant_warning)}</p>` : ""}
-        <div role="list" class="choices">${rows}</div>`,
+        <div role="list" class="choices">${rows}</div>
+        ${frieze("prompt", "set first")}`,
     }));
   }
 
@@ -107,7 +108,8 @@
             act: "answer", a: "string", b: t.id, cls: t.advised ? "advised" : "",
           })).join("")}
         </div>
-        ${odds ? `<details><summary>The odds in detail</summary><ul><li>${esc(odds.replace("Battle Factors -> ", "").replace(/\s*\|\s*/g, "; "))}</li></ul></details>` : ""}`,
+        ${odds ? `<details><summary>The odds in detail</summary><ul><li>${esc(odds.replace("Battle Factors -> ", "").replace(/\s*\|\s*/g, "; "))}</li></ul></details>` : ""}
+        ${frieze("prompt", "first")}`,
     }), "");
   }
 
@@ -141,7 +143,8 @@
     const out = [];
     // Two battles to a page, so a year of war never runs off the bottom.
     for (let i = 0; i < battles.length; i += 2) {
-      out.push({ name: i === 0 ? "the battles" : "more battles", html: battles.slice(i, i + 2).join("") });
+      const pics = battles.slice(i, i + 2).map((_, j) => frieze(`battle-${i + j}`)).join("");
+      out.push({ name: i === 0 ? "the battles" : "more battles", html: battles.slice(i, i + 2).join("") + pics });
     }
     if (home) out.push({ name: "matters at home", html: home });
     if (abroad) out.push({ name: "news from abroad", html: abroad });

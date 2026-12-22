@@ -463,6 +463,33 @@ details li { margin-bottom: 3px; }
 .tactics .choice .note { font-size: 0.9em; line-height: 1.35; }
 .tactics .choice.advised { box-shadow: inset 3px 0 0 var(--tyrian); background: var(--stone-shade); }
 
+/* ---------- Pictures ---------- */
+/* A frieze takes whatever height the words and choices leave on the page, down to nothing. The
+   menus never move for it. */
+.frieze {
+  margin: 0;
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: 214px;
+  container-type: size;
+  position: relative;
+}
+.frieze img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+/* Too thin a strip to make anything out: leave the wall bare, but keep the description. */
+@container (max-height: 70px) { .frieze img { opacity: 0; } }
+/* On notices that are only as tall as their words, the picture has a size of its own. */
+.frieze.set { flex: none; container-type: normal; max-height: none; }
+.frieze.set img { position: static; display: block; height: auto; max-height: 26vh; }
+/* Last in the reading order, but shown above the choices. */
+.frieze.first { order: -1; }
+@media (max-height: 760px) { .frieze.tall-only { display: none; } }
+
 /* ---------- Overview and the save screen ---------- */
 
 .overlay {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -48,6 +49,7 @@ func (s *Server) registerRoutes() error {
 
 	s.mux.HandleFunc("GET /api/state", s.handleState)
 	s.mux.HandleFunc("GET /api/map.svg", s.handleMapSVG)
+	s.mux.HandleFunc("GET /api/art/{name}", s.handleArt)
 	s.mux.HandleFunc("POST /api/new-game", s.handleNewGame)
 	s.mux.HandleFunc("POST /api/title", s.handleTitle)
 	s.mux.HandleFunc("POST /api/load-game", s.handleLoadGame)
@@ -101,6 +103,22 @@ func (s *Server) handleMapSVG(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(svg))
+}
+
+// handleArt draws a picture. Its address changes whenever the scene does, so it may be kept.
+func (s *Server) handleArt(w http.ResponseWriter, r *http.Request) {
+	svg, version, ok := s.Session.Picture(strings.TrimSuffix(r.PathValue("name"), ".svg"))
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+	keep := "private, max-age=3600"
+	if r.URL.Query().Get("v") != version {
+		keep = "no-store" // the scene has changed since it was asked for
+	}
+	w.Header().Set("Cache-Control", keep)
 	_, _ = w.Write([]byte(svg))
 }
 

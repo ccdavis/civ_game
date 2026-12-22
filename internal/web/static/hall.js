@@ -1,6 +1,6 @@
 /* Kalyria web interface — the council hall, and the read-only overview, chronicle and menu. */
 (() => {
-  const { state, screens, actions, esc, int, kilo, signed, list, cap, words, choice, sure, page, keys, resultLine, post, render } = K;
+  const { state, screens, actions, esc, int, kilo, signed, list, cap, words, choice, sure, page, frieze, keys, resultLine, post, render } = K;
 
   const taxWords = { low: "Low taxes", moderate: "Moderate taxes", heavy: "Heavy taxes", punitive: "Punitive taxes" };
   const coinWords = { sound_coin: "sound coin", mild_debase: "coin mildly debased", heavy_debase: "coin heavily debased" };
@@ -126,7 +126,7 @@
             p.captive_priests_total > 0 ? `${p.captive_priests_total} of our priests are held captive abroad.` : "",
             req ? (req.accepted ? `Sworn mandate: ${req.title}.` : `The priests await an answer: ${req.title}.`) : "",
           ])}
-        </div>`,
+        </div>${frieze("city", "set tall-only")}`,
       foot: `<button type="button" class="btn" data-act="overlay" data-a="chronicle">Read the chronicle</button><span class="spacer"></span>
         ${closeBtn}`,
     });
@@ -162,7 +162,7 @@
           ${choice({ key: key(), label: "Save the chronicle", note: canSave ? "" : "Not in the middle of a year", act: "overlay", a: "save", disabled: !canSave })}
           ${choice({ key: key(), label: "Load a saved chronicle", note: saves.length ? `${saves.length} saved` : "None saved yet", act: "overlay", a: "load", disabled: !saves.length })}
           ${choice({ key: key(), label: "Keyboard shortcuts", note: "Every key the game answers to", act: "overlay", a: "help" })}
-        </div>`,
+        </div>${frieze("city", "set")}`,
       foot: `${sure("title", "Leave for the title screen", "toTitle", "")}<span class="spacer"></span>${closeBtn}`,
     });
   }

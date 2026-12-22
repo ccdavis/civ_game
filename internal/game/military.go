@@ -212,6 +212,8 @@ type BattleResult struct {
 	IsMeetingEngagement     bool
 	AttackerVeteranBonus    float64
 	DefenderVeteranBonus    float64
+	AttackerInitial         int // as the battle began, militia included
+	DefenderInitial         int
 	AttackerSick            int // missed the first round
 	DefenderSick            int
 }
@@ -1638,6 +1640,8 @@ func ResolveBattle(
 		IsMeetingEngagement:     event.IsMeetingEngagement,
 		AttackerVeteranBonus:    atkVetBonus,
 		DefenderVeteranBonus:    defVetBonus,
+		AttackerInitial:         atk.InitialTroops,
+		DefenderInitial:         dfn.InitialTroops,
 		AttackerSick:            event.AttackerSick,
 		DefenderSick:            event.DefenderSick,
 	}

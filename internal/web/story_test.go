@@ -1,6 +1,7 @@
 package web
 
 import (
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -347,5 +348,62 @@ func TestWarshipsOnTheWayHomeAreNotAtHome(t *testing.T) {
 	}
 	if len(st.Player.ReturningArmies) != 1 || st.Player.ReturningArmies[0].Fleet != 8 {
 		t.Fatalf("the returning warships should be shown: %+v", st.Player.ReturningArmies)
+	}
+}
+
+// Every picture the browser is offered can be fetched and is described, and a battle's picture shows the
+// tactics of the round just fought.
+func TestPicturesAreOfferedAndDrawn(t *testing.T) {
+	tmp := t.TempDir()
+	srv, err := NewServer(tmp, tmp, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := srv.Session
+	seed := int64(5)
+	st := s.StartNewGame("orestia", "roman", &seed)
+	check := func(where string, st UIState, want ...string) {
+		t.Helper()
+		for _, name := range want {
+			if _, ok := st.Pictures[name]; !ok {
+				t.Fatalf("%s: no picture %q among %d", where, name, len(st.Pictures))
+			}
+		}
+		for name, pic := range st.Pictures {
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", pic.Src, nil))
+			if rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), "<svg") || len(pic.Alt) < 60 {
+				t.Fatalf("%s: %s: status %d, described as %q", where, name, rec.Code, pic.Alt)
+			}
+		}
+	}
+	check("council", st, "city", "muster", "scholars", "city-kratos")
+	s.LaunchCampaign("kratos", "conquer_border", 5000, 0, true, "", false)
+	st = s.EndYear()
+	fought := false
+	for guard := 0; st.Phase == "prompt" && guard < 60; guard++ {
+		check("prompt "+st.PendingPrompt.Kind, st, "prompt")
+		alt := st.Pictures["prompt"].Alt
+		if pr := st.PendingPrompt; pr.Kind == "tactic" {
+			if pr.RoundNum == 1 && !strings.Contains(alt, "drawn up and waiting") {
+				t.Fatalf("before the first round the armies should be waiting: %s", alt)
+			}
+			if pr.RoundNum == 2 {
+				fought = true
+				if !strings.Contains(alt, "our army is charging") {
+					t.Fatalf("the picture should show the charge that was ordered: %s", alt)
+				}
+			}
+		}
+		st = s.RespondPrompt(false, 0, "flank_cavalry")
+	}
+	if !fought {
+		t.Fatal("the battle never reached a second round")
+	}
+	check("year's end", st, "battle-0", "city")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/api/art/nothing.svg", nil))
+	if rec.Code != 404 {
+		t.Fatalf("a picture that does not exist should not be found: %d", rec.Code)
 	}
 }

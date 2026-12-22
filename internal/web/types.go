@@ -1,9 +1,16 @@
 package web
 
 import (
+	"kalyria/internal/art"
 	"kalyria/internal/chronicle"
 	"kalyria/internal/game"
 )
+
+// PictureDTO says where a picture is to be had and what it shows, for those who cannot see it.
+type PictureDTO struct {
+	Src string `json:"src"`
+	Alt string `json:"alt"`
+}
 
 // Feedback holds the result message of the most recent user action.
 type Feedback struct {
@@ -13,11 +20,13 @@ type Feedback struct {
 
 // UIState is the complete snapshot returned by /api/state and action endpoints.
 type UIState struct {
-	Phase         string                `json:"phase"` // title, council, field_camp, prompt, summary, gameover
-	WorldMeta     *WorldMeta            `json:"world_meta,omitempty"`
-	Player        *PlayerSnapshot       `json:"player,omitempty"`
-	Nations       []NationReport        `json:"nations,omitempty"`
-	Chronicle     []string              `json:"chronicle,omitempty"`
+	Phase     string          `json:"phase"` // title, council, field_camp, prompt, summary, gameover
+	WorldMeta *WorldMeta      `json:"world_meta,omitempty"`
+	Player    *PlayerSnapshot `json:"player,omitempty"`
+	Nations   []NationReport  `json:"nations,omitempty"`
+	Chronicle []string        `json:"chronicle,omitempty"`
+	// Pictures are the scenes that may be shown now, by name: "city", "muster" and so on.
+	Pictures      map[string]PictureDTO `json:"pictures,omitempty"`
 	Briefing      []chronicle.BriefItem `json:"briefing,omitempty"`
 	Epitaph       *chronicle.Epitaph    `json:"epitaph,omitempty"`
 	DeputyReport  []string              `json:"deputy_report,omitempty"`
@@ -423,9 +432,10 @@ type NationReport struct {
 
 // PromptPayload describes an interactive mid-year prompt awaiting player input.
 type PromptPayload struct {
-	Kind        string `json:"kind"` // transit, militia, visit, tactic, post_visit, envoy
-	Title       string `json:"title"`
-	Description string `json:"description"`
+	picture     art.Picture // the scene to show with it
+	Kind        string      `json:"kind"` // transit, militia, visit, tactic, post_visit, envoy
+	Title       string      `json:"title"`
+	Description string      `json:"description"`
 	// Envoy proposals (kind "envoy"): what is proposed, and what accepting and refusing are called.
 	EnvoyKind   string   `json:"envoy_kind,omitempty"` // peace, trade, alliance, ransom
 	AcceptLabel string   `json:"accept_label,omitempty"`

@@ -114,6 +114,14 @@ window.K = (() => {
     return `<section class="page ${cls}"${role}><div class="page-head">${head}</div><div class="page-body">${body}</div>${foot ? `<div class="page-foot">${foot}</div>` : "<span></span>"}</section>`;
   }
 
+  // A picture in the manner of an ancient tradition, with its description for those who cannot see
+  // it. By default it takes only the room a page has left over, and gives way when there is none.
+  function frieze(name, cls = "") {
+    const pic = state.ui?.pictures?.[name];
+    if (!pic) return "";
+    return `<figure class="frieze ${cls}"><img src="${esc(pic.src)}" alt="${esc(pic.alt)}" /></figure>`;
+  }
+
   function resultLine(ui) {
     const f = ui.feedback;
     return f ? `<div class="result ${f.ok ? "" : "err"}">${esc(f.message)}</div>` : "";
@@ -492,6 +500,6 @@ window.K = (() => {
 
   return {
     state, screens, actions, esc, int, kilo, signed, list, cap, words, terrainWords,
-    keys, uid, say, titled, choice, sure, page, resultLine, post, call, render, openRealm,
+    keys, uid, say, titled, choice, sure, page, frieze, resultLine, post, call, render, openRealm,
   };
 })();

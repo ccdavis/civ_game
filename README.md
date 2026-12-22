@@ -56,12 +56,14 @@ go test -bench=. -benchmem ./internal/game
 - **Public Works & the Steward's Advice**: The steward says in words how your roads and buildings stand, which way they are going, what weighs on them, what would help most, and what to expect of building more, keeping what you have, or letting some go. Coin can pay for a year's repairs, which buys time but is no cure.
 - **Sickness**: Armies in the field lose a few in a hundred to disease each year, as classical armies are thought to have done. Sieges are far more dangerous, and an epidemic in the camp can kill a quarter of an army. Now and then many more fall sick for a time, on either side, and miss the first round of battle. Medicine and orderly Roman camps save lives. A plague at home strikes the soldiers as hard as the people.
 - **Weather, Climate & Historical Shocks**: Multi-year climate phases, droughts, storms, plagues, locusts, earthquakes, soil-enriching river floods, slave uprisings, and ore discoveries.
+- **Pictures in Ancient Manners**: Each realm makes its pictures in a tradition of its own: Athenian red-figure and Aegean fresco, Laconian black-figure, Roman mosaic and Pompeian painting, Persian glazed brick, Phoenician gilded relief, Celtic silver and enamel, and Egyptian wall painting. Battles show the ground, both armies' arms and what each side's tactics led to. Cities show the works, temples, walls, ships and fields as they stand that year. Every picture is drawn by the game and described in words, for screen readers and for the terminal.
 - **Reference Maps**: View an annotated ASCII map anytime in-game and an automatically generated parchment SVG reference map in `maps/kalyria_map.svg`.
 
 ## Project Structure & Go 1.27 Highlights
 
 - `cmd/kalyria/` — CLI entry point
 - `internal/game/` — Core simulation engine, models, Greer economy, weather/events, military tactics & transit, covert espionage, AI realms, save/load, and ASCII/SVG map rendering
+- `internal/art/` — The pictures, drawn as SVG, and their descriptions (`ART_SHEET=<folder> go test -run Sheet ./internal/art` draws contact sheets)
 - `internal/chronicle/` — The storytelling both interfaces share: the spring briefing, the year-end chronicle, and the closing epitaph
 - `internal/cli/` — Interactive terminal interface and scripted CLI tests
 - `internal/web/` — Browser interface: a small JSON API over the same engine, plus the static pages in `internal/web/static/`

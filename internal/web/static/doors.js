@@ -1,6 +1,6 @@
 /* Kalyria web interface — the five council doors and the screens behind them. */
 (() => {
-  const { state, screens, actions, esc, int, kilo, list, words, terrainWords, choice, sure, page, keys, resultLine, post, render } = K;
+  const { state, screens, actions, esc, int, kilo, list, words, terrainWords, choice, sure, page, frieze, keys, resultLine, post, render } = K;
 
   const parents = {
     pickGeneral: "officers", pickDeputy: "officers", pickReform: "officers",
@@ -12,6 +12,10 @@
   const used = (p, tag) => (p.turn_actions_used || []).includes(tag);
   const plainDesc = (s) => String(s || "").replace(/\s*\([^)]*\)/g, "");
 
+  // What hangs on the wall behind each door: our own city for the steward and the temple, the army
+  // on parade for the marshal, and the other realm's city when its envoys are here.
+  const pictureFor = { steward: "city", temple: "city", scholars: "scholars", marshal: "muster" };
+
   function doorPage(ui, o) {
     const back = state.sub ? "Back" : "Back to the council";
     return {
@@ -20,7 +24,7 @@
       mapClick: o.mapClick || null,
       html: page({
         head: `<h1>${esc(o.title)}</h1>${o.who ? `<p class="who">${esc(o.who)}</p>` : ""}${o.status ? `<p class="status">${o.status}</p>` : ""}`,
-        body: `${resultLine(ui)}${o.body}`,
+        body: `${resultLine(ui)}${o.body}${o.mode === "beside" ? "" : frieze(o.picture || pictureFor[state.door] || "city")}`,
         foot: `<button type="button" class="btn" data-act="back">${back}<kbd aria-hidden="true">Esc</kbd></button><span class="spacer"></span>${o.foot || ""}`,
       }),
     };
@@ -571,7 +575,7 @@
 
     if (state.sub === "audience" && t) {
       if (!t.alive) {
-        return doorPage(ui, { title: t.name, body: `<p class="sentence">This realm has collapsed. There is no one left to receive an envoy.</p>` });
+        return doorPage(ui, { picture: "none", title: t.name, body: `<p class="sentence">This realm has collapsed. There is no one left to receive an envoy.</p>` });
       }
       const faith = { "Same Faith": "our own faith", "Sister Branch": "a sister of our faith", "Rival Faith": "a rival faith" }[t.faith_relation] || "";
       const repute = [
@@ -616,7 +620,7 @@
       if (t.target_holds_mil > 0) captives.push(`they hold ${int(t.target_holds_mil)} of our soldiers`);
       if (t.player_holds_mil > 0 || t.player_holds_priests > 0 || t.player_holds_civ >= 0.05) captives.push("we hold captives of theirs");
       return doorPage(ui, {
-        title: t.name, who: `${t.capital}. ${t.faith_short_name}${faith ? `, ${faith}` : ""}.`, status,
+        picture: `city-${t.id}`, title: t.name, who: `${t.capital}. ${t.faith_short_name}${faith ? `, ${faith}` : ""}.`, status,
         body: `<div role="list" class="choices">
           ${rows.join("")}
           ${t.has_captives ? choice({ key: key(), label: "Ransom and exchange captives", note: K.cap(captives.join("; ")) || "Captives are held", act: "sub", a: "ransom", cls: "opt" }) : ""}
@@ -640,7 +644,7 @@
         return K.cap(s.join(", "));
       };
       return doorPage(ui, {
-        title: `Captives: ${t.short_name}`,
+        picture: `city-${t.id}`, title: `Captives: ${t.short_name}`,
         status: `We hold ${int(t.player_holds_mil)} of their soldiers, ${kilo(t.player_holds_civ)} civilians and ${t.player_holds_priests} priests. They hold ${int(t.target_holds_mil)} of our soldiers, ${kilo(t.target_holds_civ)} civilians and ${t.target_holds_priests} of our priests.${t.exchange_used ? " An offer has already been made this year." : ""}`,
         body: modes.length ? `<div role="list" class="choices">${modes.map((m) => choice({
           key: key(), label: m.name, stacked: true,
@@ -664,7 +668,7 @@
         status += ` ${Math.round(t.our_faith_there)} in every hundred of their people follow our faith.`;
       }
       return doorPage(ui, {
-        title: `${onFaith ? "Missionaries and temples" : "Spies and sabotage"}: ${t.short_name}`,
+        picture: `city-${t.id}`, title: `${onFaith ? "Missionaries and temples" : "Spies and sabotage"}: ${t.short_name}`,
         status,
         body: `
           ${thirds.length > 1 ? segment("Turn them against", thirds.map((x) => ({ label: x.nation_name, a: x.nation_id, act: "covertThird", on: x.nation_id === third.nation_id }))) : ""}

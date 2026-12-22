@@ -380,6 +380,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 
 		change := worksChange(*g, p.CapitalStance, surplus, maint)
 		g.Capital = Clamp(g.Capital+change, 12.0, 160.0)
+		g.Peak = math.Max(g.Peak, g.Capital)
 		switch {
 		case p.CapitalStance == "expand" && change > 0:
 			nation.Prestige = Clamp(nation.Prestige+0.8, 0.0, 100.0)

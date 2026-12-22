@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"kalyria/internal/art"
 	"kalyria/internal/chronicle"
 	"kalyria/internal/game"
 )
@@ -382,6 +383,11 @@ func (c *CLI) printBriefing(w *game.WorldState, p *game.Nation) {
 	}
 }
 
+// describe tells in words what the browser shows as a picture.
+func (c *CLI) describe(pic art.Picture) {
+	c.println("  " + c.Style.Cyan(pic.Words()))
+}
+
 // toned colours a line by its tone: good, warn, bad or none.
 func (c *CLI) toned(tone, line string) string {
 	switch tone {
@@ -642,6 +648,7 @@ func (c *CLI) capitalCouncilMenu(w *game.WorldState, p *game.Nation) string {
 				"  [8] Religion, Temples & Priesthood" + relTag + "\n" +
 				"  [9] Read the Chronicle\n" +
 				"  [b] Hear the Spring Briefing Again\n" +
+				"  [c] Look Out Over the City\n" +
 				"  [0] End Year & Play Out Consequences\n" +
 				"  [t] Return to the Title Screen\n" +
 				"  [q] Quit Game",
@@ -676,6 +683,8 @@ func (c *CLI) capitalCouncilMenu(w *game.WorldState, p *game.Nation) string {
 			c.showChronicle(w)
 		case "b":
 			c.printBriefing(w, p)
+		case "c":
+			c.describe(art.OfCity(w, p))
 		case "q", "t":
 			return c.leave(w, choice)
 		}
@@ -1646,7 +1655,7 @@ func (c *CLI) menuDiplomacy(w *game.WorldState, p *game.Nation) {
 				}
 				opts = append(opts, c.Style.Green(fmt.Sprintf("  [9] Demand Victor's Peace (extract %s)", demandDesc)))
 			}
-			opts = append(opts, "  [m] March Against Them", "  [0] Back")
+			opts = append(opts, "  [m] March Against Them", "  [c] Hear of Their City", "  [0] Back")
 			c.println(strings.Join(opts, "\n"))
 		} else {
 			opts := []string{fmt.Sprintf("  [1] Send Diplomatic Gifts (40 coin, 1/yr)%s", giftDone)}
@@ -1665,13 +1674,17 @@ func (c *CLI) menuDiplomacy(w *game.WorldState, p *game.Nation) {
 			if hasPrisoners {
 				opts = append(opts, fmt.Sprintf("  [8] Prisoner Exchange / Ransom (military, civilian & priest captives)%s", exchDone))
 			}
-			opts = append(opts, "  [m] March Against Them", "  [0] Back")
+			opts = append(opts, "  [m] March Against Them", "  [c] Hear of Their City", "  [0] Back")
 			c.println(strings.Join(opts, "\n"))
 		}
 
 		act := strings.ToLower(c.Ask("Diplomatic action: "))
 		if act == "7" {
 			c.covertOpsFlow(w, p, target, game.ActionRNG(w, "covert"))
+			continue
+		}
+		if act == "c" {
+			c.describe(art.OfCity(w, target))
 			continue
 		}
 		if act == "m" {
@@ -2165,6 +2178,9 @@ func (c *CLI) printYearSummary(s game.YearSummary, story *chronicle.Story) {
 				c.println("   " + rr.Narrative)
 			}
 			c.println("   " + c.Style.Gold(br.Summary))
+			if pic, ok := art.OfResult(c.World, br); ok {
+				c.describe(pic)
+			}
 		}
 	}
 	if len(s.BattleNotes) > 0 {

@@ -101,8 +101,9 @@ type GreerState struct {
 	MineReserves  float64 `json:"mine_reserves"`  // 0..120
 	VirginLand    float64 `json:"virgin_land"`    // 0..100
 
-	Capital float64 `json:"capital"` // 10..160
-	Waste   float64 `json:"waste"`   // Cumulative abandoned/decayed capital
+	Capital float64 `json:"capital"`                // 10..160
+	Waste   float64 `json:"waste"`                  // Cumulative abandoned/decayed capital
+	Peak    float64 `json:"peak_capital,omitempty"` // the most Capital has ever been
 
 	LastCapital     float64 `json:"last_capital,omitempty"` // Capital as last year began
 	LastProduction  float64 `json:"last_production"`
@@ -1079,6 +1080,9 @@ func (w *WorldState) Normalize() {
 	})
 	for id, n := range w.Nations {
 		n.Greer.CollapseStage = max(0, n.Greer.CollapseStage)
+		if n.Greer.Peak == 0 { // a save from before it was remembered
+			n.Greer.Peak = n.Greer.Capital
+		}
 		t := &n.Tech
 		t.Agronomy, t.Mechanics, t.Civic, t.Philosophy = max(0, t.Agronomy), max(0, t.Mechanics), max(0, t.Civic), max(0, t.Philosophy)
 		if n.Guile == 0 { // saves made before the trait existed

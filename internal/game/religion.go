@@ -203,6 +203,7 @@ type TempleState struct {
 	PriesthoodSatisfaction float64            `json:"priesthood_satisfaction"` // 0..100
 	TempleWealth           float64            `json:"temple_wealth"`           // accumulated offerings & endowments
 	TempleNetwork          float64            `json:"temple_network"`          // 5..100 scale of sanctuaries/temples
+	GreatTemples           int                `json:"great_temples,omitempty"` // founded by the throne
 	Policy                 string             `json:"policy"`                  // "patronize", "balanced", "restrain"
 	RitesHeldThisYear      bool               `json:"rites_held_this_year,omitempty"`
 	LastPopularOfferings   float64            `json:"last_popular_offerings,omitempty"`
@@ -990,6 +991,7 @@ func SponsorTempleProjectAction(nation *Nation, world *WorldState) (bool, string
 	nation.Treasury -= costCoin
 	nation.Greer.Forests = math.Max(12.0, nation.Greer.Forests-timber)
 	nation.Religion.TempleNetwork = Clamp(nation.Religion.TempleNetwork+10.0, 5.0, 100.0)
+	nation.Religion.GreatTemples++
 	nation.Religion.PriesthoodSatisfaction = Clamp(nation.Religion.PriesthoodSatisfaction+12.0, 0.0, 100.0)
 	nation.Religion.PriesthoodInfluence = Clamp(nation.Religion.PriesthoodInfluence+2.5, 5.0, 100.0)
 	nation.Stability = Clamp(nation.Stability+4.0, 0.0, 100.0)
@@ -1086,6 +1088,7 @@ func AnswerReligiousRequestAction(nation *Nation, world *WorldState, accept bool
 		nation.Treasury -= req.CoinCost
 		nation.Greer.Forests = math.Max(12.0, nation.Greer.Forests-req.TimberCost)
 		nation.Religion.TempleNetwork = Clamp(nation.Religion.TempleNetwork+10.0, 5.0, 100.0)
+		nation.Religion.GreatTemples++
 		nation.Religion.PriesthoodSatisfaction = Clamp(nation.Religion.PriesthoodSatisfaction+14.0, 0.0, 100.0)
 		nation.Religion.PriesthoodInfluence = Clamp(nation.Religion.PriesthoodInfluence+2.5, 5.0, 100.0)
 		nation.Stability = Clamp(nation.Stability+4.0, 0.0, 100.0)

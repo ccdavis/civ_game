@@ -1344,6 +1344,7 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 	for _, n := range world.AllNations() {
 		n.BattleDeathsThisYearK = 0.0
 		n.Greer.LastCapital = n.Greer.Capital
+		n.Greer.Peak = math.Max(n.Greer.Peak, n.Greer.Capital)
 	}
 
 	// 1. Deputy turn if ruler is away

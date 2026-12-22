@@ -407,6 +407,7 @@ func CreateInitialNations() map[string]*Nation {
 	nations := initialNations()
 	for id, n := range nations {
 		n.Guile = defaultGuile[id]
+		n.Greer.Peak = n.Greer.Capital
 	}
 	return nations
 }

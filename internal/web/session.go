@@ -2,6 +2,7 @@ package web
 
 import (
 	"fmt"
+	"hash/fnv"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"kalyria/internal/art"
 	"kalyria/internal/chronicle"
 	"kalyria/internal/game"
 )
@@ -42,6 +44,7 @@ type GameSession struct {
 	MapVersion   int
 
 	yearStart *chronicle.YearStart
+	pictures  map[string]art.Picture // what buildStateLocked last offered, by name
 	sim       *activeSim
 }
 
@@ -207,6 +210,7 @@ func (s *GameSession) buildStateLocked(includeCatalogs bool) UIState {
 	st.Player = buildPlayerSnapshot(w, p)
 	st.Nations = buildNationReports(w, p)
 	st.Chronicle = chronicle.CleanEntries(w.Chronicle)
+	st.Pictures = s.hangPictures(w, p)
 	if st.Feedback != nil {
 		st.Feedback = &Feedback{OK: st.Feedback.OK, Message: chronicle.ScrubMenuRefs(st.Feedback.Message)}
 	}
@@ -217,6 +221,72 @@ func (s *GameSession) buildStateLocked(includeCatalogs bool) UIState {
 		st.Epitaph = chronicle.BuildEpitaph(w, p)
 	}
 	return st
+}
+
+// lastRound returns the latest round fought, or nil before the first.
+func lastRound(reports []game.BattleRoundReport) *game.BattleRoundReport {
+	if len(reports) == 0 {
+		return nil
+	}
+	return &reports[len(reports)-1]
+}
+
+// hangPictures chooses the scenes that go with the present state of the game. They are only described
+// here; each is drawn when the browser asks for it.
+func (s *GameSession) hangPictures(w *game.WorldState, p *game.Nation) map[string]PictureDTO {
+	s.pictures = map[string]art.Picture{
+		"city":     art.OfCity(w, p),
+		"muster":   art.OfMuster(w, p),
+		"scholars": art.OfScholars(p),
+	}
+	for id, n := range w.AliveNations() {
+		if id != p.ID {
+			s.pictures["city-"+id] = art.OfCity(w, n)
+		}
+	}
+	for _, c := range w.Campaigns {
+		if c.ID == p.RulerLocation {
+			s.pictures["camp"] = art.OfCamp(w, c)
+		}
+	}
+	if s.Pending != nil && s.Pending.picture != nil {
+		s.pictures["prompt"] = s.Pending.picture
+	}
+	if s.LastSummary != nil {
+		told := 0
+		for _, r := range s.LastSummary.BattleResults {
+			if r.AttackerID != p.ID && r.DefenderID != p.ID {
+				continue
+			}
+			if b, ok := art.OfResult(w, r); ok {
+				s.pictures[fmt.Sprintf("battle-%d", told)] = b
+			}
+			told++
+		}
+	}
+	out := make(map[string]PictureDTO, len(s.pictures))
+	for name, pic := range s.pictures {
+		out[name] = PictureDTO{Src: fmt.Sprintf("/api/art/%s.svg?v=%s", name, pictureVersion(pic)), Alt: pic.Words()}
+	}
+	return out
+}
+
+// pictureVersion marks everything a picture shows, so that its address changes when the scene does.
+func pictureVersion(pic art.Picture) string {
+	h := fnv.New32a()
+	fmt.Fprintf(h, "%T%+v", pic, pic)
+	return fmt.Sprintf("%08x", h.Sum32())
+}
+
+// Picture draws one of the scenes now on offer and gives its version; false if there is none of that name.
+func (s *GameSession) Picture(name string) (svg, version string, ok bool) {
+	s.mu.Lock()
+	pic, ok := s.pictures[name]
+	s.mu.Unlock()
+	if !ok {
+		return "", "", false
+	}
+	return pic.SVG(), pictureVersion(pic), true
 }
 
 // StartNewGame creates a fresh Kalyria world with the chosen nation and doctrine.
@@ -739,6 +809,7 @@ func (s *GameSession) endYearLocked() UIState {
 				atk.ShortName, tgt.ShortName, atk.ShortName, consequence,
 			)
 			rep := askPrompt(&PromptPayload{
+				picture:      art.OfMarch(w, attackerID),
 				Kind:         "transit",
 				Title:        "A request for passage",
 				Description:  desc,
@@ -756,6 +827,7 @@ func (s *GameSession) endYearLocked() UIState {
 		// browser ask exactly the same question.
 		EnvoyPrompt: func(pr game.EnvoyProposal) bool {
 			rep := askPrompt(&PromptPayload{
+				picture:      art.OfEnvoys(w, pr.FromID),
 				Kind:         "envoy",
 				EnvoyKind:    pr.Kind,
 				Title:        pr.Title,
@@ -819,6 +891,7 @@ func (s *GameSession) endYearLocked() UIState {
 				desc += fmt.Sprintf(" %s is all we have left. If they win here, the realm falls.", p.Capital)
 			}
 			rep := askPrompt(&PromptPayload{
+				picture:         art.OfThreat(w, ev),
 				Kind:            "militia",
 				Title:           "Call out the militia?",
 				Description:     desc,
@@ -867,6 +940,7 @@ func (s *GameSession) endYearLocked() UIState {
 			desc := fmt.Sprintf("%s You are in %s. If you ride out now, Gen. %s fights the first round and you take command from the second.",
 				meeting, p.Capital, p.General.Name)
 			rep := askPrompt(&PromptPayload{
+				picture:        art.OfThreat(w, ev),
 				Kind:           "visit",
 				Title:          title,
 				Description:    desc,
@@ -901,6 +975,7 @@ func (s *GameSession) endYearLocked() UIState {
 				away = awayTroops()
 			}
 			rep := askPrompt(&PromptPayload{
+				picture:        art.OfRound(w, me, enemy, terrain, lastRound(prevReports), !me.IsDefender, me.Fortifications == 0 && enemy.Fortifications == 0),
 				Kind:           "tactic",
 				AwayTroops:     away,
 				Title:          fmt.Sprintf("Battle %s, round %d", chronicle.TerrainPhrase(terrain), roundNum),
@@ -923,6 +998,7 @@ func (s *GameSession) endYearLocked() UIState {
 		PostVisitStay: func(camp *game.Campaign) bool {
 			dfn := w.Nations[camp.DefenderID]
 			rep := askPrompt(&PromptPayload{
+				picture:     art.OfCamp(w, camp),
 				Kind:        "post_visit",
 				Title:       "The battle is over",
 				Description: fmt.Sprintf("The fighting against %s is done for this year. You may stay with the army into next season, leaving %s to govern %s, or ride home.", dfn.ShortName, p.Deputy.Titled(), p.Capital),
