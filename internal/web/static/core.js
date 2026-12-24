@@ -356,7 +356,7 @@ window.K = (() => {
     uidCount = 0;
 
     // Keep the reader's place when the same screen is redrawn after an order.
-    const key = `${ui.phase}|${state.door}|${state.sub}|${state.setup.view}|${state.login.view}|${state.chapter}|${state.envoy}`;
+    const key = `${ui.phase}|${state.door}|${state.sub}|${state.setup.view}|${state.login.view}|${state.chapter}|${state.envoy}|${ui.pending_prompt ? `${ui.pending_prompt.kind} ${ui.pending_prompt.title}` : ""}`;
     const oldBody = pageRoot.querySelector(".page-body");
     const keep = key === lastKey && oldBody ? oldBody.scrollTop : 0;
     pageRoot.innerHTML = view.html;

@@ -35,7 +35,9 @@ type SimulateOptions struct {
 	BattleAnnounce   func(ev BattleEvent, camp *Campaign)
 	// BattleStart is called once for every battle the player has a side in, before anything
 	// else is said or asked about it.
-	BattleStart    func(ev BattleEvent)
+	BattleStart func(ev BattleEvent)
+	// BattleEnd is called when a battle the player has a side in is over.
+	BattleEnd      func(result BattleResult)
 	PreBattleBrief PreBattleBriefFn
 	TransitPrompt  TransitPromptFn
 	MilitiaPrompt  MilitiaPromptFn
@@ -1494,6 +1496,9 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 		}
 		result := ResolveBattle(world, ev, rng, playerVisits, tc, pbb)
 		summary.BattleResults = append(summary.BattleResults, result)
+		if opts.BattleEnd != nil && ev.IsPlayerInvolved {
+			opts.BattleEnd(result)
+		}
 		if counterCamp != nil { // a meeting on the road: the garrisons at home had no part in it
 			camp.unfit, counterCamp.unfit = 0, 0
 		} else {

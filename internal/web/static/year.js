@@ -56,6 +56,7 @@
     return single(page({
       head: `<h1>${esc(pr.title)}</h1>`,
       body: `
+        ${pr.kind === "post_visit" ? battleChart(pr.chart) : ""}
         ${pr.kind === "militia" ? "" : (pr.alerts || []).map((a) => `<div class="said bad">${esc(a)}</div>`).join("")}
         <p class="sentence">${esc(pr.description)}</p>
         ${pr.distant_warning ? `<p class="sentence t-warn">${esc(pr.distant_warning)}</p>` : ""}
@@ -64,27 +65,72 @@
     }));
   }
 
-  function host(side, title, cls, maxTroops, away = 0) {
-    const doc = (state.catalogs?.doctrines || []).find((d) => d.id === side.DoctrineID);
-    // Say plainly who is in the host: regular soldiers and, separately, any militia.
-    const makeup = side.MilitiaTroops > 0
-      ? `${int(Math.max(0, side.Troops - side.MilitiaTroops))} regular soldiers and ${int(side.MilitiaTroops)} militia. `
-      : "";
+  // What the chart says about one army, in words. These are the figures themselves, so the bars are
+  // only for the eye and are hidden from screen readers.
+  function hostCounts(h, c) {
+    const key = (cls, text) => `<span class="${cls ? `key-of ${cls}` : ""}">${text}</span>`;
+    return [
+      c.fought ? key("fallen", `${int(h.fallen)} fallen`) : "",
+      c.fought ? key("captured", `${int(h.captured)} captured`) : "",
+      h.sick > 0 ? key("sick", `${int(h.sick)} sick, and missing this round`) : "",
+      h.rejoined > 0 ? key("", `${int(h.rejoined)} back from their sickbeds`) : "",
+      c.has_morale ? key("", `morale ${Math.round(h.morale)}${c.fought && Math.round(h.morale) !== Math.round(h.morale_was) ? `, was ${Math.round(h.morale_was)}` : ""}`) : "",
+    ].filter(Boolean).join(`<span class="sr-only">, </span>`);
+  }
+
+  // Two armies face to face, drawn to one scale: those still in the ranks at the middle, those just
+  // captured and fallen behind them, and in outline those lost before.
+  function battleChart(c, { title = true, caption = "" } = {}) {
+    if (!c || !(c.ours.began > 0 || c.theirs.began > 0)) return "";
+    const scale = Math.max(c.ours.began, c.theirs.began);
+    const side = (h, cls) => {
+      const now = h.now || 0;
+      const fallen = h.fallen || 0;
+      const captured = h.captured || 0;
+      const sick = h.sick || 0;
+      const part = (kind, n) => (n > 0 ? `<i class="${kind}" style="flex-grow:${n}"></i>` : "");
+      const before = Math.max(0, h.began - now - fallen - captured - sick);
+      const rest = Math.max(0, scale - Math.max(h.began, now + fallen + captured + sick));
+      return `
+        <div class="clash-name ${cls}"><b>${esc(h.name)}</b><span class="sr-only">: </span><span><strong>${int(now)}</strong> ${c.fought ? `of ${int(h.began)} still standing` : "ready to fight"}</span></div>
+        <div class="clash-bar ${cls}" aria-hidden="true">${part("standing", now)}${part("captured", captured)}${part("fallen", fallen)}${part("sick", sick)}${part("before", before)}${part("rest", rest)}</div>
+        ${c.has_morale ? `<div class="clash-morale ${cls}" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, h.morale)).toFixed(1)}%"></i></div>` : ""}
+        <p class="clash-counts ${cls}">${hostCounts(h, c)}</p>`;
+    };
     return `
-      <div class="host">
-        <h3>${esc(title)}</h3>
-        <div class="row"><span>Soldiers</span><div class="measure ${cls}" aria-hidden="true"><i style="width:${Math.min(100, (side.Troops / maxTroops) * 100).toFixed(1)}%"></i></div><span>${int(side.Troops)}</span></div>
-        <div class="row"><span>Morale</span><div class="measure ${cls}" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, side.Morale)).toFixed(1)}%"></i></div><span>${Math.round(side.Morale)}</span></div>
-        <p class="soft">${makeup}${K.cap(words.drill(side.Training))}. ${esc(doc ? doc.name : "")}${side.Fortifications > 0 ? `. Behind ${words.forts(side.Fortifications)} walls` : ""}.${side.Sick > 0 ? ` Another ${int(side.Sick)} lie sick and miss this round.` : ""}${away > 0 ? ` Another ${int(away)} of our soldiers are away on campaign or on the homeward march, unable to reach this field.` : ""}</p>
-      </div>`;
+      <figure class="clash${c.fought ? " fought" : ""}${c.has_morale ? "" : " no-morale"}">
+        ${title && c.title ? `<h2 class="clash-title">${esc(c.title)}</h2>` : ""}
+        <div class="clash-grid">
+          <span class="clash-label soldiers" aria-hidden="true">Soldiers</span>
+          ${c.has_morale ? `<span class="clash-label morale" aria-hidden="true">Morale</span>` : ""}
+          ${side(c.ours, "own")}${side(c.theirs, "foe")}
+        </div>
+        ${caption || c.caption ? `<figcaption>${esc(caption || c.caption)}</figcaption>` : ""}
+      </figure>`;
+  }
+
+  // The outcome in a breath, spoken as soon as a round is over.
+  function chartWords(c) {
+    const lost = (h, who) => `${who} lost ${int((h.fallen || 0) + (h.captured || 0))}${h.captured ? `, ${int(h.captured)} of them captured` : ""}, and ${int(h.now)} still stand.`;
+    return `${c.title}. ${lost(c.ours, "We")} ${lost(c.theirs, c.theirs.name)}`;
+  }
+
+  // Who makes up an army, when that is worth saying.
+  function makeup(side, name, first, away = 0) {
+    const doc = (state.catalogs?.doctrines || []).find((d) => d.id === side.DoctrineID);
+    const bits = [];
+    if (side.MilitiaTroops > 0) bits.push(`${int(Math.max(0, side.Troops - side.MilitiaTroops))} regular soldiers and ${int(side.MilitiaTroops)} militia`);
+    if (first) bits.push(`${words.drill(side.Training)}${doc ? `, ${doc.name}` : ""}`);
+    if (first && side.Fortifications > 0) bits.push(`behind ${words.forts(side.Fortifications)} walls`);
+    const awayText = away > 0 ? ` Another ${int(away)} of our soldiers are away on campaign or on the homeward march, unable to reach this field.` : "";
+    return bits.length || awayText ? `<p class="soft">${bits.length ? `${esc(name)}: ${esc(bits.join("; "))}.` : ""}${awayText}</p>` : "";
   }
 
   function battle(ui, pr) {
     const key = keys();
     const me = pr.me;
     const foe = pr.enemy;
-    const maxTroops = Math.max(1000, me.InitialTroops || me.Troops, foe.InitialTroops || foe.Troops);
-    const prev = (pr.prev_reports || []).slice(-1)[0];
+    const first = pr.round_num === 1;
     const brief = pr.briefing || [];
     const odds = brief.find((b) => b.startsWith("Battle Factors"));
     const sea = brief.find((b) => b.startsWith("NAVAL"));
@@ -93,15 +139,13 @@
       body: `
         ${pr.round_num === 1 ? (pr.alerts || []).map((a) => `<div class="said bad">${esc(a)}</div>`).join("") : ""}
         ${pr.round_num === 1 && sea ? `<div class="said warn">${esc(sea.replace(/^NAVAL CLASH:\s*/, "At sea: "))}</div>` : ""}
-        ${prev ? `<div class="said">${esc(prev.Narrative)}</div>` : ""}
-        <div class="hosts">
-          ${host(me, "Our host", "own", maxTroops, pr.away_troops || 0)}
-          ${host(foe, foe.Name, "foe", maxTroops)}
-        </div>
+        ${battleChart(pr.chart, { title: !first })}
+        ${makeup(me, "Our army", first, first ? pr.away_troops || 0 : 0)}
+        ${makeup(foe, foe.Name, first)}
         ${pr.is_militia_force ? `<p class="soft">Irregular citizen militia form the bulk of our host; close-order maneuvers are beyond them.</p>` : ""}
         <div class="said good"><span class="by">${esc(pr.advice_header)}</span> ${esc(pr.advice_text)}</div>
         <h2 class="sr-only">Choose a tactic</h2>
-        <div role="list" class="choices tactics">
+        <div role="list" class="choices tactics${first ? "" : " later"}">
           ${(pr.tactics || []).map((t) => choice({
             key: key(), label: t.name, stacked: true, flag: t.advised ? "advised" : "",
             noteHTML: `<span class="desc">${esc(t.desc)} </span>${t.hint ? `<span class="hint">${esc(t.hint.replace(/\s*\|\s*/g, ". "))}.</span>` : ""}`,
@@ -118,9 +162,11 @@
     if (!pr) return "";
     return pr.kind === "tactic" ? battle(ui, pr) : decision(ui, pr);
   };
-  actions.answer = (d) => {
+  actions.answer = async (d) => {
     const body = d.a === "bool" ? { bool_val: Boolean(d.b) } : d.a === "int" ? { int_val: Number(d.b) } : { string_val: d.b };
-    post("prompt/respond", body);
+    await post("prompt/respond", body);
+    const chart = state.ui.pending_prompt?.chart;
+    if (chart && chart.fought) K.say(chartWords(chart));
   };
 
   // ---------- The year-end chronicle ----------
@@ -132,7 +178,7 @@
     const battles = (st.battles || []).map((b) => `
       <div class="battle ${esc(b.outcome)}">
         ${b.title === st.headline ? "" : `<h3>${esc(b.title)}</h3>`}
-        <p>${esc(b.text)}</p>
+        ${battleChart(b.chart, { title: false, caption: b.text }) || `<p>${esc(b.text)}</p>`}
         ${fold("How the battle went", b.details)}
       </div>`);
     const deputy = (st.deputy || []).length ? `<h2 class="group-title">From the capital</h2>${lines(st.deputy.map((t) => ({ text: t })))}` : "";
@@ -170,7 +216,7 @@
           head: `<p class="chron-year">The chronicle of year ${s ? s.year : ""}</p><h1 class="headline">${esc(st.headline)}</h1>${st.climate ? `<p class="soft">${esc(st.climate)}</p>` : ""}`,
           body: `${at === 0 ? deltas : ""}${pages[at].html}`,
           foot: `
-            ${at > 0 ? `<button type="button" class="btn" data-act="chapter" data-a="${at - 1}">Back</button>` : ""}
+            ${at > 0 ? `<button type="button" class="btn back" data-act="chapter" data-a="${at - 1}">Back</button>` : ""}
             <span class="spacer"></span>
             ${last
               ? `<button type="button" class="btn primary" data-act="nextYear" data-primary>${over ? "See how it ends" : `Begin year ${ui.world_meta.year}`}<kbd aria-hidden="true">Enter</kbd></button>`

@@ -42,6 +42,8 @@ type BattleStory struct {
 	Outcome string   `json:"outcome"` // won, lost, draw
 	Text    string   `json:"text"`
 	Details []string `json:"details,omitempty"`
+	// Chart is absent from battles recorded before there were charts.
+	Chart *BattleChart `json:"chart,omitempty"`
 }
 
 // Story is the year-end chronicle told as a story rather than a log.
@@ -507,7 +509,7 @@ func battleStory(w *game.WorldState, pid string, br game.BattleResult) BattleSto
 	foe := w.Nations[foeID].ShortName
 	won := (br.WinnerSide == "attacker") == playerAttacks && br.WinnerSide != "draw"
 
-	st := BattleStory{}
+	st := BattleStory{Chart: wholeBattle(foe, playerAttacks, br)}
 	var turn string
 	switch {
 	case br.WinnerSide == "draw":

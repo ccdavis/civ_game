@@ -489,6 +489,7 @@ type PromptPayload struct {
 	Me             *game.BattleSideState    `json:"me,omitempty"`
 	Enemy          *game.BattleSideState    `json:"enemy,omitempty"`
 	IsMilitiaForce bool                     `json:"is_militia_force,omitempty"`
+	Chart          *chronicle.BattleChart   `json:"chart,omitempty"`       // also on "post_visit", for the battle just over
 	AwayTroops     int                      `json:"away_troops,omitempty"` // player's soldiers who cannot reach a home-defence battle
 	PrevReports    []game.BattleRoundReport `json:"prev_reports,omitempty"`
 	AdviceHeader   string                   `json:"advice_header,omitempty"`

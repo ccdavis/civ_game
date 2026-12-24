@@ -140,7 +140,7 @@
       body: lines.length
         ? `<ul class="chronicle-list">${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>`
         : `<p class="soft">Nothing is yet inscribed; the chronicle receives its first entry when Year 1 closes.</p>`,
-      foot: `<button type="button" class="btn" data-act="overlay" data-a="overview">Back to the overview</button><span class="spacer"></span>
+      foot: `<button type="button" class="btn back" data-act="overlay" data-a="overview">Back to the overview</button><span class="spacer"></span>
         ${closeBtn}`,
     });
   }
@@ -148,7 +148,7 @@
   // ---------- The menu: the player's games, keyboard help, leave ----------
   const closeBtn = `<button type="button" class="btn primary" data-act="closeOverlay" data-primary>Close<kbd aria-hidden="true">Esc</kbd></button>`;
   const backToMenu = (ui) => (ui.phase !== "title" && state.overlayParent === "menu"
-    ? `<button type="button" class="btn" data-act="overlay" data-a="menu">Back to the menu</button>` : "");
+    ? `<button type="button" class="btn back" data-act="overlay" data-a="menu">Back to the menu</button>` : "");
 
   function menu(ui) {
     const key = keys();

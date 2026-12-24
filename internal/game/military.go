@@ -185,6 +185,13 @@ type BattleRoundReport struct {
 	Narrative                 string
 	AttackerCaptured          int
 	DefenderCaptured          int
+
+	// The round as a count of heads. Ready is who stood in the ranks when it began. Lost is everyone
+	// gone from them by its end, whether fallen, captured, surrendered or scattered in a rout.
+	AttackerReady, DefenderReady         int
+	AttackerLost, DefenderLost           int
+	AttackerMoraleWas, DefenderMoraleWas float64
+	Edge                                 string // who had the better of it: "attacker", "defender" or ""
 }
 
 // BattleResult summarizes the full outcome of a battle.
@@ -1227,6 +1234,13 @@ func ResolveBattle(
 				}
 			}
 
+			atkWas, dfnWas := atk, dfn
+			count := func(r *BattleRoundReport) { // before the sick return to the ranks
+				r.AttackerReady, r.DefenderReady = atkWas.Troops, dfnWas.Troops
+				r.AttackerLost, r.DefenderLost = atkWas.Troops-atk.Troops, dfnWas.Troops-dfn.Troops
+				r.AttackerMoraleWas, r.DefenderMoraleWas = RoundTo(atkWas.Morale, 1), RoundTo(dfnWas.Morale, 1)
+			}
+
 			var atkTac, defTac string
 			if playerCommandsThisRound && event.PlayerSide == "attacker" {
 				atkTac = tacticChooser(atk, dfn, event.Terrain, rnd, reports)
@@ -1273,7 +1287,6 @@ func ResolveBattle(
 					winnerSide = "draw"
 					narr = fmt.Sprintf("Round %d: Both armies broke off contact simultaneously after an indecisive standoff.", rnd)
 				}
-				recoverSick()
 				reports = append(reports, BattleRoundReport{
 					RoundNum:                  rnd,
 					AttackerTactic:            atkTac,
@@ -1285,6 +1298,11 @@ func ResolveBattle(
 					CommanderControlledPlayer: playerCommandsThisRound,
 					Narrative:                 narr,
 				})
+				count(&reports[len(reports)-1])
+				if winnerSide != "draw" {
+					reports[len(reports)-1].Edge = winnerSide
+				}
+				recoverSick()
 				brokeEarly = true
 				break
 			}
@@ -1416,10 +1434,13 @@ func ResolveBattle(
 
 			atkLabel := Tactics[atkTac].Name
 			defLabel := Tactics[defTac].Name
+			edge := ""
 			edgeText := "Shield clashed on shield in a brutal, swaying struggle."
 			if ratio > 1.15 {
+				edge = "attacker"
 				edgeText = fmt.Sprintf("%s seized the initiative and drove %s back!", atk.Name, dfn.Name)
 			} else if ratio < 0.85 {
+				edge = "defender"
 				edgeText = fmt.Sprintf("%s held the upper hand and bloodied %s's ranks!", dfn.Name, atk.Name)
 			}
 
@@ -1464,7 +1485,9 @@ func ResolveBattle(
 				Narrative:                 narr,
 				AttackerCaptured:          atkCapRnd,
 				DefenderCaptured:          defCapRnd,
+				Edge:                      edge,
 			})
+			count(&reports[len(reports)-1])
 
 			recoverSick() // back in the ranks for the next round, or caught up in the rout
 
@@ -1487,6 +1510,7 @@ func ResolveBattle(
 				routCaptured := min(routExtra, int(float64(routExtra)*routCapShare))
 				defTotalCaptured += routCaptured
 				reports[len(reports)-1].DefenderCaptured += routCaptured
+				reports[len(reports)-1].DefenderLost += routExtra
 				if routSeverity >= 2.8 {
 					overwhelmingVictory = true
 					routCapTxt := ""
@@ -1522,6 +1546,7 @@ func ResolveBattle(
 				routCaptured := min(routExtra, int(float64(routExtra)*routCapShare))
 				atkTotalCaptured += routCaptured
 				reports[len(reports)-1].AttackerCaptured += routCaptured
+				reports[len(reports)-1].AttackerLost += routExtra
 				if routSeverity >= 2.8 {
 					overwhelmingVictory = true
 					routCapTxt := ""

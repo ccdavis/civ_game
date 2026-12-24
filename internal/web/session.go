@@ -810,6 +810,7 @@ func (s *GameSession) endYearLocked() UIState {
 	// Track per-battle announcements and pre-battle briefings to attach to upcoming prompts.
 	var battleAlerts []string
 	var battleBrief []string
+	var lastBattle *chronicle.BattleChart
 
 	askPrompt := func(payload *PromptPayload) promptReply {
 		if len(battleAlerts) > 0 {
@@ -893,6 +894,7 @@ func (s *GameSession) endYearLocked() UIState {
 			battleAlerts = nil
 			battleBrief = nil
 		},
+		BattleEnd: func(br game.BattleResult) { lastBattle = chronicle.ResultChart(w, p.ID, br) },
 		BattleAnnounce: func(ev game.BattleEvent, camp *game.Campaign) {
 			if ev.FifthColumn != "" {
 				// Called a second time, just before the battle, when traitors inside the walls have acted.
@@ -1024,6 +1026,7 @@ func (s *GameSession) endYearLocked() UIState {
 			rep := askPrompt(&PromptPayload{
 				picture:        art.OfRound(w, me, enemy, terrain, lastRound(prevReports), !me.IsDefender, me.Fortifications == 0 && enemy.Fortifications == 0),
 				Kind:           "tactic",
+				Chart:          chronicle.RoundChart(me, enemy, prevReports),
 				AwayTroops:     away,
 				Title:          fmt.Sprintf("Battle %s, round %d", chronicle.TerrainPhrase(terrain), roundNum),
 				RoundNum:       roundNum,
@@ -1047,6 +1050,7 @@ func (s *GameSession) endYearLocked() UIState {
 			rep := askPrompt(&PromptPayload{
 				picture:     art.OfCamp(w, camp),
 				Kind:        "post_visit",
+				Chart:       lastBattle,
 				Title:       "The battle is over",
 				Description: fmt.Sprintf("The season's fighting against %s is over. You may winter in camp with the army, leaving %s to govern %s, or take the road home.", dfn.ShortName, p.Deputy.Titled(), p.Capital),
 			})

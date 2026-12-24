@@ -25,7 +25,7 @@
       html: page({
         head: `<h1>${esc(o.title)}</h1>${o.who ? `<p class="who">${esc(o.who)}</p>` : ""}${o.status ? `<p class="status">${o.status}</p>` : ""}`,
         body: `${resultLine(ui)}${o.body}${o.mode === "beside" ? "" : frieze(o.picture || pictureFor[state.door] || "city")}`,
-        foot: `<button type="button" class="btn" data-act="back">${back}<kbd aria-hidden="true">Esc</kbd></button><span class="spacer"></span>${o.foot || ""}`,
+        foot: `<button type="button" class="btn back" data-act="back">${back}<kbd aria-hidden="true">Esc</kbd></button><span class="spacer"></span>${o.foot || ""}`,
       }),
     };
   }

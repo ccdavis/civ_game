@@ -74,7 +74,7 @@
         <input class="field wide" id="ruler-name" data-model="rulerName" value="${esc(name)}" maxlength="40" autocomplete="off" spellcheck="false" aria-describedby="ruler-hint" />
         <p class="soft" id="ruler-hint">Any name or title you like, such as Empress Livia or simply Alex. You may choose another for your next game.</p>`,
       foot: `
-        <button type="button" class="btn" data-act="setupView" data-a="realm">Back</button>
+        <button type="button" class="btn back" data-act="setupView" data-a="realm">Back</button>
         <span class="spacer"></span>
         <button type="button" class="btn primary" data-act="beginChronicle" data-primary data-enter>Begin your rule</button>`,
     });
@@ -102,7 +102,7 @@
           <p>Its army fights in the ${esc(d.name)} tradition${changed ? ", by your choice" : ""}.</p>
         </div>`,
       foot: `
-        <button type="button" class="btn" data-act="setupView" data-a="title">Back</button>
+        <button type="button" class="btn back" data-act="setupView" data-a="title">Back</button>
         <button type="button" class="btn" data-act="setupView" data-a="tradition">Change military tradition</button>
         <span class="spacer"></span>
         <button type="button" class="btn primary" data-act="setupView" data-a="ruler" data-primary>Rule ${esc(n.short_name)}</button>`,
