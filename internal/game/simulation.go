@@ -1631,6 +1631,11 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 	// year turn for home, and those marching home arrive (see marches.go).
 	summary.PlayerNotes = append(summary.PlayerNotes, world.advanceMarches(campaignsAtStart)...)
 
+	// A reign without end must not make a save without end.
+	if extra := len(world.Chronicle) - maxChronicle; extra > 0 {
+		world.Chronicle = slices.Delete(world.Chronicle, 0, extra)
+	}
+
 	world.Year++
 	if !world.EndlessMode && world.Year > world.MaxYears {
 		world.GameOver = true
@@ -1642,7 +1647,15 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 // Save / Load JSON using Go 1.27's encoding/json/v2 & encoding/json/jsontext
 // ---------------------------------------------------------------------------
 
-// SaveWorld serializes WorldState to deterministic, indented JSON using Go 1.27's encoding/json/v2.
+// maxChronicle is the most lines the chronicle keeps, many times what a reign of fifty years writes.
+const maxChronicle = 2000
+
+// EncodeWorld turns a world into deterministic, indented JSON using Go 1.27's encoding/json/v2.
+func EncodeWorld(world *WorldState) ([]byte, error) {
+	return json.Marshal(world, json.Deterministic(true), jsontext.WithIndent("  "))
+}
+
+// SaveWorld writes a world to a JSON file.
 func SaveWorld(world *WorldState, path string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
@@ -1653,7 +1666,10 @@ func SaveWorld(world *WorldState, path string) (string, error) {
 		return "", err
 	}
 	defer os.Remove(f.Name()) // does nothing once the file has been moved
-	err = json.MarshalWrite(f, world, json.Deterministic(true), jsontext.WithIndent("  "))
+	data, err := EncodeWorld(world)
+	if err == nil {
+		_, err = f.Write(data)
+	}
 	closeErr := f.Close()
 	if err != nil {
 		return "", err
@@ -1670,16 +1686,19 @@ func SaveWorld(world *WorldState, path string) (string, error) {
 	return path, nil
 }
 
-// LoadWorld deserializes a WorldState JSON file (including legacy Python saves) using encoding/json/v2.
+// LoadWorld reads a world from a JSON file (including legacy Python saves).
 func LoadWorld(path string) (*WorldState, error) {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	return DecodeWorld(data)
+}
 
+// DecodeWorld turns saved JSON back into a world, ready to play.
+func DecodeWorld(data []byte) (*WorldState, error) {
 	var world WorldState
-	if err := json.UnmarshalRead(f, &world); err != nil {
+	if err := json.Unmarshal(data, &world); err != nil {
 		return nil, err
 	}
 	if world.PlayerID == "" || len(world.Nations) == 0 {

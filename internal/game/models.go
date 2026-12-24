@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // NationOrder defines the canonical display and simulation order of Kalyria's seven realms.
@@ -953,6 +954,7 @@ type WorldState struct {
 	Year                int                           `json:"year"`
 	MaxYears            int                           `json:"max_years"`
 	PlayerID            string                        `json:"player_id"`
+	RulerName           string                        `json:"ruler_name,omitempty"` // as the player wishes to be called; may be empty
 	ClimatePhase        string                        `json:"climate_phase"`
 	ClimateYearsLeft    int                           `json:"climate_years_left"`
 	Nations             map[string]*Nation            `json:"nations"`
@@ -996,6 +998,25 @@ type WorldState struct {
 	// unfitAtHome is the share of each invaded realm's garrison sick this season; never saved.
 	unfitAtHome map[string]float64
 	tributeYear int
+}
+
+// maxRulerName is the most characters a ruler's name may have.
+const maxRulerName = 40
+
+// CleanRulerName makes a name typed by the player fit to print: one line, no unprintable characters,
+// and not too long. Anything else is the player's own affair.
+func CleanRulerName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case r == unicode.ReplacementChar || !unicode.IsGraphic(r):
+			return -1
+		}
+		return r
+	}, name)
+	runes := []rune(strings.Join(strings.Fields(name), " "))
+	return strings.TrimSpace(string(runes[:min(len(runes), maxRulerName)]))
 }
 
 // BeginCampaignSeason fixes who is at home for the season's battles.

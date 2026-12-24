@@ -1752,3 +1752,23 @@ func TestNeighbourCampaignFightsTheSameYear(t *testing.T) {
 		t.Fatal("an army returning from a neighbour is home by spring, not a year on the road")
 	}
 }
+
+// A plan that goes by way of a realm that does not exist is refused, whoever it is aimed at.
+func TestMarchingThroughNowhereIsRefused(t *testing.T) {
+	refused := 0
+	for _, from := range NationOrder {
+		for _, to := range NationOrder {
+			w, err := CreateNewWorld(from, "", 5, 50)
+			if err != nil {
+				t.Fatal(err)
+			}
+			CampaignCounsel(w, to, "raid", "nowhere", 1000, 0, false)
+			if ok, why := LaunchPlayerCampaign(w, to, "raid", 1000, 0, false, "nowhere", false); !ok && strings.Contains(why, "no such realm") {
+				refused++
+			}
+		}
+	}
+	if refused == 0 {
+		t.Fatal("no plan came to the point of choosing a road")
+	}
+}

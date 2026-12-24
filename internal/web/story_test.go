@@ -355,13 +355,21 @@ func TestWarshipsOnTheWayHomeAreNotAtHome(t *testing.T) {
 // tactics of the round just fought.
 func TestPicturesAreOfferedAndDrawn(t *testing.T) {
 	tmp := t.TempDir()
-	srv, err := NewServer(tmp, tmp, "", nil)
+	srv, err := NewServer(tmp, "", nil, Hosting{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := srv.Session
+	defer srv.Close()
 	seed := int64(5)
-	st := s.StartNewGame("orestia", "roman", &seed)
+	st, err := srv.newGame(srv.local, "orestia", "roman", "", &seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lg, err := srv.openGame(srv.local, st.GameID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := lg.session
 	check := func(where string, st UIState, want ...string) {
 		t.Helper()
 		for _, name := range want {
@@ -371,7 +379,7 @@ func TestPicturesAreOfferedAndDrawn(t *testing.T) {
 		}
 		for name, pic := range st.Pictures {
 			rec := httptest.NewRecorder()
-			srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", pic.Src, nil))
+			srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/"+pic.Src, nil))
 			if rec.Code != 200 || !strings.HasPrefix(rec.Body.String(), "<svg") || len(pic.Alt) < 60 {
 				t.Fatalf("%s: %s: status %d, described as %q", where, name, rec.Code, pic.Alt)
 			}
@@ -402,7 +410,7 @@ func TestPicturesAreOfferedAndDrawn(t *testing.T) {
 	}
 	check("year's end", st, "battle-0", "city")
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/api/art/nothing.svg", nil))
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/api/games/"+st.GameID+"/art/nothing.svg", nil))
 	if rec.Code != 404 {
 		t.Fatalf("a picture that does not exist should not be found: %d", rec.Code)
 	}

@@ -1,6 +1,6 @@
 /* Kalyria web interface — title and the two steps before a chronicle begins. */
 (() => {
-  const { state, screens, actions, esc, choice, page, keys, words, post, render, list } = K;
+  const { state, screens, actions, esc, choice, page, keys, words, resultLine, render, list } = K;
 
   const nations = () => state.catalogs?.setup_nations || [];
   const doctrines = () => state.catalogs?.doctrines || [];
@@ -20,20 +20,63 @@
     return t.length ? list(t) : "even-tempered";
   }
 
+  // One saved game: who rules where, and how far they have come.
+  function gameRow(g, key) {
+    const when = new Date(g.updated * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+    const year = g.over ? `${g.outcome}. Ended in year ${g.year}` : g.max_years ? `Year ${g.year} of ${g.max_years}` : `Year ${g.year}`;
+    const now = g.id === state.game;
+    return choice({
+      key: key(), label: g.ruler_name ? `${g.ruler_name} of ${g.realm}` : g.realm,
+      note: `${year}. ${now ? (g.over ? "You are viewing this one now" : "You are playing this one now") : `Last played ${when}`}`,
+      act: now ? "closeOverlay" : "openGame", a: g.id,
+    });
+  }
+  // The player's games: those to continue, then those to look back on. Used by the title and the menu.
+  K.gameLists = (key) => {
+    const group = (title, games) => (games.length
+      ? `<h2 class="group-title">${title}</h2><div role="list" class="choices">${games.map((g) => gameRow(g, key)).join("")}</div>` : "");
+    return group("Continue a game", state.games.filter((g) => !g.over)) + group("View a completed game", state.games.filter((g) => g.over));
+  };
+  actions.openGame = (d) => K.openGame(d.a);
+
   function titleView(ui) {
-    const saves = ui.save_files || [];
     const key = keys();
+    const played = state.games.length > 0;
+    const start = choice({ key: key(), label: "Start a new game", act: "setupView", a: "realm" });
+    const games = K.gameLists(key);
+    const help = choice({ key: key(), label: "Keyboard shortcuts", note: "Every key the game answers to", act: "overlay", a: "help" });
+    const email = ui.account?.email;
     return page({
       head: `<h1 class="title-mark">KALYRIA</h1><p class="title-sub">Chronicles of the long descent</p>`,
       body: `
+        ${resultLine(ui)}
+        ${played ? "" : `
         <p class="premise">Seven classical powers contend around the Gulf of Saron, each raising roads, fleets, temples, and cities whose yearly upkeep presses ever harder upon soil, forest, and mine.</p>
-        <p class="premise">Guide your state through fifty years of growth, war, and retrenchment; the chronicle will record how it stood when your rule was done.</p>
-        ${ui.feedback && !ui.feedback.ok ? `<div class="result err">${esc(ui.feedback.message)}</div>` : ""}
-        <div role="list" class="choices" style="margin-top:auto">
-          ${choice({ key: key(), label: "Begin a new chronicle", act: "setupView", a: "realm" })}
-          ${choice({ key: key(), label: "Load a saved chronicle", note: saves.length ? `${saves.length} saved` : "None saved yet", act: "setupView", a: "load", disabled: !saves.length })}
-          ${choice({ key: key(), label: "Keyboard shortcuts", note: "Every key the game answers to", act: "overlay", a: "help" })}
-        </div>`,
+        <p class="premise">Guide your state through fifty years of growth, war, and retrenchment; the chronicle will record how it stood when your rule was done.</p>`}
+        <div role="list" class="choices"${played ? "" : ` style="margin-top:auto"`}>
+          ${start}
+          ${played ? "" : help}
+        </div>
+        ${games}
+        ${played ? `<h2 class="group-title">Help</h2><div role="list" class="choices">${help}</div>` : ""}`,
+      foot: email ? `<span class="soft">Signed in as ${esc(email)}</span><span class="spacer"></span><button type="button" class="btn" data-act="signOut">Sign out</button>` : "",
+    });
+  }
+
+  function rulerView(ui) {
+    const n = picked();
+    const name = state.form.rulerName ?? ui.account?.ruler_name ?? "";
+    return page({
+      head: `<h1>What will you be called?</h1><p class="status">You are about to take up the rule of ${esc(n.short_name)}.</p>`,
+      body: `
+        ${resultLine(ui)}
+        <label for="ruler-name">Your name as ruler</label>
+        <input class="field wide" id="ruler-name" data-model="rulerName" value="${esc(name)}" maxlength="40" autocomplete="off" spellcheck="false" aria-describedby="ruler-hint" />
+        <p class="soft" id="ruler-hint">Any name or title you like, such as Empress Livia or simply Alex. You may choose another for your next game.</p>`,
+      foot: `
+        <button type="button" class="btn" data-act="setupView" data-a="realm">Back</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn primary" data-act="beginChronicle" data-primary data-enter>Begin your rule</button>`,
     });
   }
 
@@ -62,7 +105,7 @@
         <button type="button" class="btn" data-act="setupView" data-a="title">Back</button>
         <button type="button" class="btn" data-act="setupView" data-a="tradition">Change military tradition</button>
         <span class="spacer"></span>
-        <button type="button" class="btn primary" data-act="beginChronicle" data-primary>Rule ${esc(n.short_name)}</button>`,
+        <button type="button" class="btn primary" data-act="setupView" data-a="ruler" data-primary>Rule ${esc(n.short_name)}</button>`,
     });
   }
 
@@ -89,21 +132,9 @@
     });
   }
 
-  function loadView(ui) {
-    const saves = ui.save_files || [];
-    const key = keys();
-    return page({
-      head: `<h1>Load a saved chronicle</h1>`,
-      body: saves.length
-        ? `<div role="list" class="choices">${saves.map((f) => choice({ key: key(), label: f.replace(/\.json$/, ""), act: "loadSave", a: f })).join("")}</div>`
-        : `<p class="soft">No saved chronicles were found. Begin a new chronicle, then record your progress from the menu.</p>`,
-      foot: `<button type="button" class="btn" data-act="setupView" data-a="title">Back</button>`,
-    });
-  }
-
   screens.setup = (ui) => {
     const v = state.setup.view;
-    const pageHTML = v === "realm" ? realmView() : v === "tradition" ? traditionView() : v === "load" ? loadView(ui) : titleView(ui);
+    const pageHTML = v === "realm" ? realmView() : v === "tradition" ? traditionView() : v === "ruler" ? rulerView(ui) : titleView(ui);
     const caption = v === "realm" ? "Click a realm on the map to choose it." : "The continent of Kalyria";
     return {
       mode: "beside", caption, html: pageHTML,
@@ -111,9 +142,9 @@
     };
   };
 
-  screens.setupBack = () => (state.setup.view === "tradition" ? "realm" : "title");
+  screens.setupBack = () => (["tradition", "ruler"].includes(state.setup.view) ? "realm" : "title");
 
-  actions.setupView = (d) => { state.setup.view = d.a; render(); };
+  actions.setupView = (d) => { state.setup.view = d.a; state.ui.feedback = null; render(); };
   actions.pickNation = (d) => {
     state.setup.nation = d.a;
     state.setup.doctrine = "";
@@ -127,11 +158,11 @@
   };
   actions.beginChronicle = () => {
     const n = picked();
-    post("/api/new-game", {
+    K.call("POST", "api/games", {
       nation_id: n.id,
       doctrine_id: state.setup.doctrine || n.native_doctrine,
+      ruler_name: state.form.rulerName ?? state.ui.account?.ruler_name ?? "",
       seed: state.catalogs?.default_seed ?? null,
     });
   };
-  actions.loadSave = (d) => { state.overlay = null; post("/api/load-game", { filename: d.a }); };
 })();

@@ -170,9 +170,9 @@
     });
   }
 
-  actions.policy = (d) => post("/api/domestic/policy", { field: d.a, value: d.b });
-  actions.buyGrain = (d) => post("/api/domestic/buy-grain", { amount_k: Number(d.a) });
-  actions.domestic = (d) => post("/api/domestic/action", { action: d.a });
+  actions.policy = (d) => post("domestic/policy", { field: d.a, value: d.b });
+  actions.buyGrain = (d) => post("domestic/buy-grain", { amount_k: Number(d.a) });
+  actions.domestic = (d) => post("domestic/action", { action: d.a });
 
   // ======================================================================
   // The scholars
@@ -212,7 +212,7 @@
     });
   }
 
-  actions.tech = (d) => post("/api/tech", d.a === "focus" ? { focus: d.b } : { patronage: d.b });
+  actions.tech = (d) => post("tech", d.a === "focus" ? { focus: d.b } : { patronage: d.b });
 
   // ======================================================================
   // The marshal
@@ -292,7 +292,7 @@
     const key = counselKey(c);
     if (!state.counsel || state.counsel.key !== key) {
       try {
-        const res = await fetch("/api/military/counsel", {
+        const res = await fetch(K.gamePath("military/counsel"), {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ target_id: c.target, objective: c.objective, transit_id: c.transit, troops: c.troops, fleet: c.fleet, ruler_leads: c.leads }),
         });
@@ -494,14 +494,14 @@
     const body = { action: d.a };
     if (d.a === "service_term" || d.a === "reform") body.value = d.b;
     else if (d.b !== undefined) body.amount = Number(d.b);
-    const done = post("/api/military/action", body);
+    const done = post("military/action", body);
     if (d.a === "appoint_general" || d.a === "appoint_deputy" || d.a === "reform") {
       done.then(() => { if (state.ui.feedback?.ok) { state.sub = "officers"; render(); } });
     }
   };
-  actions.militia = (d) => post("/api/military/action", { action: "raise_militia", amount: Number(d.a), value: state.ui.player.militia_threat_obj })
+  actions.militia = (d) => post("military/action", { action: "raise_militia", amount: Number(d.a), value: state.ui.player.militia_threat_obj })
     .then(() => { if (state.ui.feedback?.ok) { state.sub = null; render(); } });
-  actions.recall = (d) => post("/api/military/action", { action: "recall_campaign", value: d.a });
+  actions.recall = (d) => post("military/action", { action: "recall_campaign", value: d.a });
 
   function startCampaign(targetID) {
     const t = (state.ui.nations || []).find((n) => n.id === targetID);
@@ -548,7 +548,7 @@
   actions.campLeads = (d) => { state.camp.leads = Boolean(d.a); replan(); };
   actions.dispatch = (d) => {
     const c = state.camp;
-    post("/api/military/campaign", {
+    post("military/campaign", {
       target_id: c.target, objective: c.objective, troops: c.troops, fleet: c.fleet,
       ruler_leads: c.leads, transit_id: c.transit, force_transit: d.a === "force",
     }).then(() => { if (state.ui.feedback?.ok) { state.sub = null; render(); } });
@@ -693,9 +693,9 @@
     });
   }
 
-  actions.diplomacy = (d) => post("/api/diplomacy/action", { target_id: state.envoy, action: d.a });
-  actions.ransom = (d) => post("/api/diplomacy/prisoners", { target_id: state.envoy, mode_id: d.a });
-  actions.covert = (d) => post("/api/diplomacy/covert", { target_id: state.envoy, op_id: d.a, third_party_id: d.b || "" });
+  actions.diplomacy = (d) => post("diplomacy/action", { target_id: state.envoy, action: d.a });
+  actions.ransom = (d) => post("diplomacy/prisoners", { target_id: state.envoy, mode_id: d.a });
+  actions.covert = (d) => post("diplomacy/covert", { target_id: state.envoy, op_id: d.a, third_party_id: d.b || "" });
   actions.covertThird = (d) => { state.form.covertThird = d.a; render(); };
 
   // ======================================================================
@@ -743,8 +743,8 @@
     });
   }
 
-  actions.religion = (d) => post("/api/religion/action", d.a === "policy" || d.a === "adopt" ? { action: d.a, value: d.b } : { action: d.a });
-  actions.answerPriests = (d) => post("/api/religion/action", { action: "answer_request", accept: Boolean(d.a) });
+  actions.religion = (d) => post("religion/action", d.a === "policy" || d.a === "adopt" ? { action: d.a, value: d.b } : { action: d.a });
+  actions.answerPriests = (d) => post("religion/action", { action: "answer_request", accept: Boolean(d.a) });
 
   // The temple's captive-priests line jumps straight to the right audience.
   const openDoor = actions.door;

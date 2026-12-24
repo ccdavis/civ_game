@@ -1,22 +1,28 @@
 /* Kalyria web interface — core: state, server calls, rendering, keyboard and the map. */
 window.K = (() => {
+  function noCamp() {
+    return { target: "", transit: "", objective: "", troops: 0, fleet: 0, leads: false };
+  }
   const state = {
     ui: null,
+    game: "", // id of the game being played, "" on the title
     catalogs: null,
     door: null, // null (council hall) | steward | scholars | marshal | envoys | temple
     sub: null, // sub-screen inside a door
     envoy: null, // realm id shown in the envoys' audience
-    overlay: null, // null | overview | chronicle | menu | save | load | help
+    overlay: null, // null | overview | chronicle | menu | games | save | help
     overlayParent: null, // "menu" when a dialog was opened from the menu, so that going back returns there
     armed: null, // key of a two-step button waiting for its second press
     chapter: 0, // page of the year-end chronicle
     briefAll: false,
+    games: [], // the player's saved games, as last heard from the server
+    login: { view: "form", token: "" }, // form | sent | confirm
     setup: { view: "title", nation: "orestia", doctrine: "" },
-    camp: { target: "", transit: "", objective: "", troops: 0, fleet: 0, leads: false },
+    camp: noCamp(),
     counsel: null, // the general's advice on the current plan of campaign, fetched from the engine
     form: {}, // values of text inputs, kept across re-renders
     mapSVG: "",
-    mapVer: -1,
+    mapVer: "",
     startMapSVG: "",
     mapOpen: false, // small windows only: the map shown full-screen on request
     caption: "", // resting text under the map
@@ -128,6 +134,9 @@ window.K = (() => {
   }
 
   // ---------- Server ----------
+  // Every address is relative to the page, so that the game can be served from any path.
+  const gamePath = (path) => `api/games/${state.game}/${path}`;
+
   async function call(method, path, body) {
     if (state.busy && method !== "GET") return;
     state.busy = true;
@@ -139,26 +148,77 @@ window.K = (() => {
       }
       const res = await fetch(path, opts);
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `The server answered ${res.status}`);
       state.busy = false;
+      if (res.status === 401 || res.status === 404) return goTitle(data.error); // signed out, or not a game of ours
+      if (!res.ok) {
+        const message = data.error || `The server answered ${res.status}.`;
+        if (state.ui) {
+          state.ui.feedback = { ok: false, message };
+          render();
+        } else if (path !== "api/state") {
+          await goTitle(message); // the page was opened on a game that cannot be had just now
+        } else {
+          document.getElementById("page-root").innerHTML = `<div class="loading" role="alert">${esc(message)}</div>`;
+        }
+        return;
+      }
       applyUI(data);
     } catch (err) {
+      console.error(err);
       state.busy = false;
+      const message = "Unable to reach the server. It may be restarting, or your connection may be down. Please try again in a moment.";
       if (state.ui) {
-        state.ui.feedback = { ok: false, message: `Unable to reach the server (${err.message}). Verify that the game process is still running, then try again.` };
+        state.ui.feedback = { ok: false, message };
         render();
+      } else {
+        document.getElementById("page-root").innerHTML = `<div class="loading" role="alert">${esc(message)}</div>`;
       }
     }
   }
-  const post = (path, body = {}) => call("POST", path, body);
+  // An order in the game being played.
+  const post = (path, body = {}) => call("POST", gamePath(path), body);
+
+  // To the title, or to the sign-in page if the player is not signed in.
+  async function goTitle(trouble) {
+    state.overlay = null;
+    await call("GET", "api/state");
+    if (trouble && state.ui) {
+      state.ui.feedback = { ok: false, message: trouble };
+      render();
+    }
+  }
+  const openGame = (id) => { state.overlay = null; return call("GET", `api/games/${encodeURIComponent(id)}/state?catalogs=1`); };
+
+  // The game being played is named in the page's address, so that reloading the page, or going back
+  // in the browser, returns to it.
+  const addressed = () => (/^#game=([a-z0-9]+)$/.exec(location.hash) || [])[1] || "";
+  const goToAddress = () => (addressed() ? openGame(addressed()) : goTitle());
+  window.addEventListener("popstate", () => { if (addressed() !== state.game || !state.ui) goToAddress(); });
 
   function applyUI(data) {
     const prev = state.ui;
     state.ui = data;
     state.armed = null;
     if (data.catalogs) state.catalogs = data.catalogs;
+    if (data.phase === "title") state.games = data.games || [];
 
-    const newTurn = !prev || prev.phase !== data.phase || prev.world_meta?.year !== data.world_meta?.year
+    const otherGame = (data.game_id || "") !== state.game;
+    if (otherGame) {
+      state.game = data.game_id || "";
+      state.door = null;
+      state.sub = null;
+      state.envoy = null;
+      state.overlay = null;
+      state.counsel = null;
+      state.camp = noCamp();
+      state.form = {};
+      state.startMapSVG = "";
+    }
+    if (addressed() !== state.game) {
+      history.pushState(null, "", state.game ? `#game=${state.game}` : location.pathname);
+    }
+
+    const newTurn = otherGame || !prev || prev.phase !== data.phase || prev.world_meta?.year !== data.world_meta?.year
       || prev.world_meta?.player_id !== data.world_meta?.player_id;
     if (newTurn) {
       state.chapter = 0;
@@ -167,14 +227,15 @@ window.K = (() => {
         state.door = null;
         state.sub = null;
       }
-      if (["menu", "save", "load"].includes(state.overlay)) state.overlay = null;
+      if (["menu", "save", "games"].includes(state.overlay)) state.overlay = null;
     }
     if (data.phase === "title" && (!prev || prev.phase !== "title")) {
       state.setup.view = "title";
       state.overlay = null;
     }
+    if (data.phase === "login") screens.loginArrive(data);
 
-    const ver = data.world_meta ? data.world_meta.map_version : 0;
+    const ver = `${state.game}:${data.world_meta ? data.world_meta.map_version : 0}`;
     if (ver !== state.mapVer) loadMap(ver);
     if (data.phase === "gameover" && !state.startMapSVG) loadStartMap();
     if (data.phase !== "gameover") state.startMapSVG = "";
@@ -183,17 +244,19 @@ window.K = (() => {
 
   async function loadMap(ver) {
     try {
-      const res = await fetch(`/api/map.svg?v=${ver}&t=${Date.now()}`);
-      if (!res.ok) return;
-      state.mapSVG = await res.text();
       state.mapVer = ver;
+      const res = await fetch(`${state.game ? gamePath("map.svg") : "api/map.svg"}?t=${Date.now()}`);
+      if (!res.ok) throw new Error(res.status);
+      const svg = await res.text();
+      if (state.mapVer !== ver) return; // the map has changed again meanwhile
+      state.mapSVG = svg;
       placeMaps();
-    } catch (_) { /* the map is decoration; the game goes on without it */ }
+    } catch (_) { state.mapVer = ""; /* the map is decoration; ask for it again after the next order */ }
   }
 
   async function loadStartMap() {
     try {
-      const res = await fetch(`/api/map.svg?start=1&t=${Date.now()}`);
+      const res = await fetch(`${gamePath("map.svg")}?start=1&t=${Date.now()}`);
       if (!res.ok) return;
       state.startMapSVG = await res.text();
       placeMaps();
@@ -276,14 +339,15 @@ window.K = (() => {
     const pageRoot = document.getElementById("page-root");
 
     let view;
-    if (ui.phase === "title") view = screens.setup(ui);
+    if (ui.phase === "login") view = screens.login(ui);
+    else if (ui.phase === "title") view = screens.setup(ui);
     else if (ui.phase === "prompt") view = screens.prompt(ui);
     else if (ui.phase === "summary") view = screens.summary(ui);
     else if (ui.phase === "gameover") view = screens.epitaph(ui);
     else if (ui.phase === "field_camp") view = screens.fieldCamp(ui);
     else view = state.door ? screens.door(ui) : screens.hall(ui);
 
-    const inGame = ui.phase !== "title";
+    const inGame = Boolean(ui.world_meta);
     app.className = `app-shell${inGame ? "" : " no-bar"}${state.mapOpen ? " map-open" : ""}`;
     document.body.classList.toggle("no-bar", !inGame);
     bar.innerHTML = inGame ? topBar(ui) : "";
@@ -292,7 +356,7 @@ window.K = (() => {
     uidCount = 0;
 
     // Keep the reader's place when the same screen is redrawn after an order.
-    const key = `${ui.phase}|${state.door}|${state.sub}|${state.setup.view}|${state.chapter}|${state.envoy}`;
+    const key = `${ui.phase}|${state.door}|${state.sub}|${state.setup.view}|${state.login.view}|${state.chapter}|${state.envoy}`;
     const oldBody = pageRoot.querySelector(".page-body");
     const keep = key === lastKey && oldBody ? oldBody.scrollTop : 0;
     pageRoot.innerHTML = view.html;
@@ -332,7 +396,7 @@ window.K = (() => {
     } else if (!showOverlay && lastOverlay && key === lastKey) {
       target = find(openerSig); // a dialog just closed
     } else if (showOverlay && state.overlay === "menu" && lastOverlay) {
-      target = find(`overlay|${lastOverlayName}|`); // back from one of the menu's own dialogs
+      target = find(lastOverlayName === "games" ? "showGames||" : `overlay|${lastOverlayName}|`); // back from one of the menu's own dialogs
     }
     if (showOverlay && !lastOverlay) openerSig = hadFocus;
     lastOverlayName = showOverlay ? state.overlay : "";
@@ -438,7 +502,7 @@ window.K = (() => {
       return;
     }
     // Keep these in step with the list of keys shown in the menu's keyboard help (hall.js).
-    const inGame = state.ui.phase !== "title";
+    const inGame = Boolean(state.ui.world_meta);
     if ((e.key === "o" || e.key === "O") && inGame) actions.overlay({ a: "overview" });
     else if ((e.key === "m" || e.key === "M") && inGame) actions.overlay({ a: "menu" });
     else if (e.key === "?") actions.overlay({ a: "help" });
@@ -492,6 +556,7 @@ window.K = (() => {
     if (state.overlay && state.overlayParent === "menu" && state.overlay !== "menu") return actions.overlay({ a: "menu" });
     if (state.overlay) return actions.closeOverlay();
     const ui = state.ui;
+    if (ui.phase === "login") return undefined;
     if (ui.phase === "title") return actions.setupView({ a: screens.setupBack() });
     if (ui.phase !== "council" || !state.door) return undefined;
     if (state.sub) return actions.sub({ a: screens.subParent(state.sub) });
@@ -501,5 +566,6 @@ window.K = (() => {
   return {
     state, screens, actions, esc, int, kilo, signed, list, cap, words, terrainWords,
     keys, uid, say, titled, choice, sure, page, frieze, resultLine, post, call, render, openRealm,
+    gamePath, goTitle, goToAddress, openGame,
   };
 })();

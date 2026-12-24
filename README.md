@@ -1,6 +1,6 @@
 # Kalyria: Chronicles of the Long Descent
 
-A high-level ancient civilization strategy and simulation game with a text interface and a browser interface, rewritten in **Go 1.27** with zero external dependencies, set on the invented continent of **Kalyria** at a Peloponnesian-War / late Republican level of technology and society.
+A high-level ancient civilization strategy and simulation game with a text interface and a browser interface, rewritten in **Go 1.27** as a single program with one dependency (a pure-Go SQLite driver, for the browser version's saved games), set on the invented continent of **Kalyria** at a Peloponnesian-War / late Republican level of technology and society.
 
 Societies accumulate **Civic Capital** (roads, canals, granaries, fleets, walls, administration) that demands rising annual **Maintenance**. When depleted **Resources** (soil fertility, forests, non-renewable mines) or shocks cause **Production** to fall below **Maintenance**, civilizations suffer a **Maintenance Crisis** or a stair-step **Imperial Decline**—converting neglected infrastructure into ruin unless rulers retrench, invest in productivity and technology, restore the land, trade, or expand.
 
@@ -30,6 +30,10 @@ go run ./cmd/kalyria --web
 Then open http://127.0.0.1:8080 (change the address with `--addr`).
 
 The two are faces of one game: every order, report and decision is in both, and the same choices from the same seed lead to the same history. Saves can be carried from one to the other.
+
+In the browser, every game is saved as you play. The title page and the menu list your games, to continue or, once completed, to look back on. They are kept in `saves/kalyria.db`. Files the terminal version has saved in `saves/` join the list when the server starts, and "Save a copy to a file" in the menu makes one the terminal version can load. You can give your ruler a name at the start of each game.
+
+The game can also be hosted for others, who sign in with a link sent by email and see only their own games. See [deploy/DEPLOY.md](deploy/DEPLOY.md).
 
 Optional flags:
 - `--no-color` — plain text without ANSI colors
@@ -66,7 +70,9 @@ go test -bench=. -benchmem ./internal/game
 - `internal/art/` — The pictures, drawn as SVG, and their descriptions (`ART_SHEET=<folder> go test -run Sheet ./internal/art` draws contact sheets)
 - `internal/chronicle/` — The storytelling both interfaces share: the spring briefing, the year-end chronicle, and the closing epitaph
 - `internal/cli/` — Interactive terminal interface and scripted CLI tests
-- `internal/web/` — Browser interface: a small JSON API over the same engine, plus the static pages in `internal/web/static/`
+- `internal/web/` — Browser interface: a small JSON API over the same engine, signing in, plus the static pages in `internal/web/static/`
+- `internal/store/` — Players, sign-ins and the browser version's saved games, in SQLite
+- `deploy/` — Hosting the game on a server
 
 Go 1.27 features leveraged:
 - **Generic Methods**: Type-safe sampling methods on `*game.RNG` (`Range[Int]`, `Pick[T]`, `WeightedPick[T]`, backed by `math/rand/v2`'s generic `(*Rand).N`) and interactive menu selection on `*cli.CLI` (`PickIndexed[T]`).

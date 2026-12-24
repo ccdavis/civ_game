@@ -2743,7 +2743,11 @@ func LaunchPlayerCampaign(
 				}
 			}
 			if selectedRoute == nil {
-				return false, fmt.Sprintf("%s does not lie on a route to %s.", world.Nations[transitID].ShortName, target.ShortName)
+				mid := world.Nations[transitID]
+				if mid == nil {
+					return false, "There is no such realm to march through."
+				}
+				return false, fmt.Sprintf("%s does not lie on a route to %s.", mid.ShortName, target.ShortName)
 			}
 		} else {
 			var feasible []RouteInfo

@@ -337,3 +337,19 @@ func TestRansomCaptivesForCoinFullAndPartial(t *testing.T) {
 		t.Fatalf("partial ransom should leave remaining captives held")
 	}
 }
+
+func TestCleanRulerName(t *testing.T) {
+	for in, want := range map[string]string{
+		"Emperor Alex":             "Emperor Alex",
+		"  Queen \t of\nCats ":     "Queen of Cats",
+		"Zoë Ὀδυσσεύς 王":           "Zoë Ὀδυσσεύς 王",
+		"a\x00b\u202Ec\xff":        "abc",
+		"":                         "",
+		strings.Repeat("é", 60):    strings.Repeat("é", 40),
+		strings.Repeat("abc ", 20): strings.TrimSpace(strings.Repeat("abc ", 10)),
+	} {
+		if got := CleanRulerName(in); got != want {
+			t.Errorf("%q became %q, want %q", in, got, want)
+		}
+	}
+}

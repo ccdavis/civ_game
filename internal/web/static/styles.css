@@ -361,6 +361,8 @@ h1[tabindex="-1"]:focus, .page:focus { outline: none; }
   width: 110px;
 }
 
+.field.wide { width: min(100%, 34ch); }
+
 /* ---------- Lines of speech and report ---------- */
 
 .said {

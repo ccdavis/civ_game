@@ -1,13 +1,27 @@
 package web
 
 import (
+	"context"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime/debug"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
+
+	"kalyria/internal/game"
+	"kalyria/internal/store"
 )
 
 //go:embed static/*
@@ -15,65 +29,173 @@ var staticFiles embed.FS
 
 // Server serves the Kalyria web interface and JSON API.
 type Server struct {
-	Session *GameSession
-	mux     *http.ServeMux
+	store   *store.Store
+	saveDir string
+	seed    *int64
+	hosting Hosting
+	public  *url.URL   // where players find the game; nil when it is played without signing in
+	base    string     // the path of public, such as "/kalyria", or ""
+	local   store.User // the one player, when the game is played without signing in
+	opened  string     // the game made of the file named on the command line, if any
+	table   table
+	opening sync.Mutex
+	handler http.Handler
+
+	senders, players, starts *limiter
+	seats                    seats
 }
 
-// NewServer constructs a configured Kalyria HTTP server.
-func NewServer(saveDir, mapDir, loadPath string, seed *int64) (*Server, error) {
-	sess, err := NewGameSession(saveDir, mapDir, loadPath, seed)
-	if err != nil {
-		return nil, err
+// NewServer constructs a configured Kalyria HTTP server, whose games are kept in saveDir. loadPath, if
+// any, is a save file to begin with, and seed is used for every new game.
+func NewServer(saveDir, loadPath string, seed *int64, hosting Hosting) (*Server, error) {
+	if saveDir == "" {
+		saveDir = "saves"
+	}
+	if hosting.MaxPlayers <= 0 {
+		hosting.MaxPlayers = defaultMaxPlayers
 	}
 	s := &Server{
-		Session: sess,
-		mux:     http.NewServeMux(),
+		saveDir: saveDir, seed: seed, hosting: hosting,
+		table:   table{max: 2 * hosting.MaxPlayers, live: map[string]*liveGame{}},
+		seats:   seats{max: hosting.MaxPlayers, last: map[string]time.Time{}},
+		senders: newLimiter(senderRate, senderBurst),
+		players: newLimiter(playerRate, playerBurst),
+		starts:  newLimiter(1/newGameWait.Seconds(), newGameSave),
 	}
-	if err := s.registerRoutes(); err != nil {
+	if hosting.PublicURL != "" {
+		if loadPath != "" {
+			return nil, errors.New("a save file cannot be loaded into a game that players sign in to")
+		}
+		var err error
+		if s.public, err = s.hosting.prepare(); err != nil {
+			return nil, err
+		}
+		s.base = s.public.Path
+	}
+	var err error
+	if s.store, err = store.Open(filepath.Join(saveDir, "kalyria.db")); err != nil {
+		return nil, err
+	}
+	if !s.hosted() {
+		if s.local, err = s.store.LocalUser(); err != nil {
+			return nil, err
+		}
+		s.importSaves(s.local)
+		if loadPath != "" {
+			if s.opened, err = s.importFile(s.local, loadPath); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if s.handler, err = s.routes(); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
 // Handler returns the root http.Handler for the web interface.
-func (s *Server) Handler() http.Handler {
-	return s.mux
-}
+func (s *Server) Handler() http.Handler { return s.handler }
 
-func (s *Server) registerRoutes() error {
+// Close closes the store. Every game is saved there already.
+func (s *Server) Close() error { return s.store.Close() }
+
+func (s *Server) routes() (http.Handler, error) {
 	sub, err := fs.Sub(staticFiles, "static")
 	if err != nil {
-		return fmt.Errorf("embedded static assets: %w", err)
+		return nil, fmt.Errorf("embedded static assets: %w", err)
 	}
-	fileServer := http.FileServer(http.FS(sub))
+	mux := http.NewServeMux()
+	files, version := http.FileServer(http.FS(sub)), filesVersion(sub)
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		// A browser asks each time whether the page has changed, and is sent it again only if so.
+		w.Header().Set("ETag", version)
+		w.Header().Set("Cache-Control", "no-cache")
+		files.ServeHTTP(w, r)
+	})
+	mux.HandleFunc("GET /api/state", s.handleTitle)
+	mux.HandleFunc("GET /api/map.svg", handleBlankMap)
+	mux.HandleFunc("POST /api/games", s.handleNewGame)
+	if s.hosted() {
+		mux.HandleFunc("POST /api/login/check", s.handleLoginCheck)
+		mux.HandleFunc("POST /api/login/finish", s.handleLoginFinish)
+		mux.HandleFunc("POST /api/logout", s.handleLogout)
+	}
 
-	s.mux.HandleFunc("GET /api/state", s.handleState)
-	s.mux.HandleFunc("GET /api/map.svg", s.handleMapSVG)
-	s.mux.HandleFunc("GET /api/art/{name}", s.handleArt)
-	s.mux.HandleFunc("POST /api/new-game", s.handleNewGame)
-	s.mux.HandleFunc("POST /api/title", s.handleTitle)
-	s.mux.HandleFunc("POST /api/load-game", s.handleLoadGame)
-	s.mux.HandleFunc("POST /api/save-game", s.handleSaveGame)
-	s.mux.HandleFunc("POST /api/domestic/policy", s.handleDomesticPolicy)
-	s.mux.HandleFunc("POST /api/domestic/buy-grain", s.handleBuyGrain)
-	s.mux.HandleFunc("POST /api/domestic/action", s.handleDomesticAction)
-	s.mux.HandleFunc("POST /api/tech", s.handleTech)
-	s.mux.HandleFunc("POST /api/military/action", s.handleMilitaryAction)
-	s.mux.HandleFunc("POST /api/military/campaign", s.handleLaunchCampaign)
-	s.mux.HandleFunc("POST /api/military/counsel", s.handleCampaignCounsel)
-	s.mux.HandleFunc("POST /api/diplomacy/action", s.handleDiplomacyAction)
-	s.mux.HandleFunc("POST /api/diplomacy/covert", s.handleCovertAction)
-	s.mux.HandleFunc("POST /api/diplomacy/prisoners", s.handlePrisonerExchange)
-	s.mux.HandleFunc("POST /api/religion/action", s.handleReligionAction)
-	s.mux.HandleFunc("POST /api/field-camp", s.handleFieldCamp)
-	s.mux.HandleFunc("POST /api/end-year", s.handleEndYear)
-	s.mux.HandleFunc("POST /api/prompt/respond", s.handlePromptRespond)
-	s.mux.HandleFunc("POST /api/summary/continue", s.handleSummaryContinue)
-	s.mux.HandleFunc("POST /api/endless", s.handleEndless)
+	const one = "/api/games/{game}/"
+	mux.HandleFunc("GET "+one+"state", s.inGame(handleState))
+	mux.HandleFunc("GET "+one+"map.svg", s.inGame(handleMapSVG))
+	mux.HandleFunc("GET "+one+"art/{name}", s.inGame(handleArt))
+	mux.HandleFunc("POST "+one+"military/counsel", s.inGame(handleCampaignCounsel))
+	if !s.hosted() {
+		mux.HandleFunc("POST "+one+"save-file", s.inGame(s.handleSaveFile))
+	}
+	for path, h := range orders {
+		mux.HandleFunc("POST "+one+path, s.inGame(s.order(h)))
+	}
 
-	s.mux.Handle("/", fileServer)
-	return nil
+	cross := http.NewCrossOriginProtection()
+	h := inTurn(mux)
+	if s.hosted() {
+		outer := http.NewServeMux()
+		outer.HandleFunc("POST /api/login", s.handleLogin) // waits on the mail service, so not in turn
+		outer.Handle("/", h)
+		h = outer
+		if err := cross.AddTrustedOrigin(s.public.Scheme + "://" + s.public.Host); err != nil {
+			return nil, err
+		}
+		if s.base != "" {
+			inside := http.StripPrefix(s.base, outer)
+			h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == s.base { // the page's own addresses are relative, and need the slash
+					target := s.base + "/"
+					if r.URL.RawQuery != "" {
+						target += "?" + r.URL.RawQuery
+					}
+					http.Redirect(w, r, target, http.StatusMovedPermanently)
+					return
+				}
+				if !strings.HasPrefix(r.URL.Path, s.base+"/") {
+					http.NotFound(w, r)
+					return
+				}
+				inside.ServeHTTP(w, r)
+			})
+		}
+	}
+	h = cross.Handler(h)
+	if s.hosted() {
+		h = eachSender(s.senders, h)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		head := w.Header()
+		head.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		head.Set("Referrer-Policy", "same-origin")
+		head.Set("X-Content-Type-Options", "nosniff")
+		head.Set("X-Robots-Tag", "noindex, nofollow") // search engines have no business here
+		h.ServeHTTP(w, r)
+	}), nil
 }
+
+// filesVersion marks the state of the page's own files.
+func filesVersion(files fs.FS) string {
+	sum := sha256.New()
+	_ = fs.WalkDir(files, ".", func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			content, _ := fs.ReadFile(files, path)
+			fmt.Fprintf(sum, "%s %d ", path, len(content))
+			sum.Write(content)
+		}
+		return nil
+	})
+	return fmt.Sprintf(`W/"%x"`, sum.Sum(nil)[:8])
+}
+
+// ---------- Answers ----------
+
+// errBadRequest is a mistake in what was asked, whose text may be shown.
+type errBadRequest struct{ message string }
+
+func (e errBadRequest) Error() string { return e.message }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -82,272 +204,349 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func decodeJSON(r *http.Request, dst any) error {
-	defer r.Body.Close()
-	dec := json.NewDecoder(r.Body)
-	return dec.Decode(dst)
-}
-
-func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
-	includeCatalogs := r.URL.Query().Get("catalogs") == "1"
-	writeJSON(w, http.StatusOK, s.Session.State(includeCatalogs))
-}
-
-func (s *Server) handleMapSVG(w http.ResponseWriter, r *http.Request) {
-	var svg string
-	if r.URL.Query().Get("start") == "1" {
-		svg = s.Session.RenderStartMapSVG()
-	} else {
-		svg = s.Session.RenderMapSVG()
-	}
+func writeSVG(w http.ResponseWriter, svg, keep string) {
 	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(svg))
-}
-
-// handleArt draws a picture. Its address changes whenever the scene does, so it may be kept.
-func (s *Server) handleArt(w http.ResponseWriter, r *http.Request) {
-	svg, version, ok := s.Session.Picture(strings.TrimSuffix(r.PathValue("name"), ".svg"))
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
-	keep := "private, max-age=3600"
-	if r.URL.Query().Get("v") != version {
-		keep = "no-store" // the scene has changed since it was asked for
-	}
 	w.Header().Set("Cache-Control", keep)
 	_, _ = w.Write([]byte(svg))
 }
 
+// fail answers with what went wrong; the details of our own faults go to the log only.
+func (s *Server) fail(w http.ResponseWriter, err error) {
+	status, message := http.StatusInternalServerError, "Something went wrong on the server."
+	var bad errBadRequest
+	switch {
+	case errors.As(err, &bad):
+		status, message = http.StatusBadRequest, bad.message
+	case errors.Is(err, store.ErrNotFound):
+		status, message = http.StatusNotFound, "There is no such game among yours."
+	case errors.Is(err, store.ErrFull):
+		log.Print("the store of games is full; no new games can be begun")
+		status, message = http.StatusServiceUnavailable, "There is no room for new games just now. You can still play the ones you have."
+	case errors.Is(err, store.ErrTooMany):
+		status, message = http.StatusConflict, fmt.Sprintf("You have %d games already, which is the most one player may keep.", store.MaxGames)
+	default:
+		log.Printf("error: %v", err)
+	}
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+// decodeJSON reads what was sent. If it cannot, it answers for itself and returns false.
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(dst); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return false
+	}
+	return true
+}
+
+// ---------- The title ----------
+
+func (s *Server) handleTitle(w http.ResponseWriter, r *http.Request) {
+	u, err := s.user(r)
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusOK, UIState{Phase: "login"})
+		return
+	}
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.writeTitle(w, u)
+}
+
+func (s *Server) writeTitle(w http.ResponseWriter, u store.User) {
+	if !s.hosted() { // the name last ruled under may have changed since the server began
+		if fresh, err := s.store.LocalUser(); err == nil {
+			u = fresh
+		}
+	}
+	saved, err := s.store.ListGames(u.ID)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	st := UIState{Phase: "title", Account: &AccountDTO{Email: u.Email, RulerName: u.RulerName}, Games: []GameDTO{}, Catalogs: buildCatalogs()}
+	st.Catalogs.DefaultSeed = s.seed
+	for _, g := range saved {
+		st.Games = append(st.Games, GameDTO{
+			ID: g.ID, RulerName: g.RulerName, Realm: g.Realm, Year: g.Year, MaxYears: g.MaxYears,
+			Over: g.Over, Outcome: g.Outcome, Updated: g.Updated.Unix(),
+		})
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+var blankMap = sync.OnceValue(func() string { return game.RenderSVGMap(nil) })
+
+func handleBlankMap(w http.ResponseWriter, _ *http.Request) { writeSVG(w, blankMap(), "no-store") }
+
 func (s *Server) handleNewGame(w http.ResponseWriter, r *http.Request) {
+	u, ok := s.signedIn(w, r)
+	if !ok {
+		return
+	}
 	var req struct {
 		NationID   string `json:"nation_id"`
 		DoctrineID string `json:"doctrine_id"`
+		RulerName  string `json:"ruler_name"`
 		Seed       *int64 `json:"seed,omitempty"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	if !decodeJSON(w, r, &req) {
 		return
 	}
-	writeJSON(w, http.StatusOK, s.Session.StartNewGame(req.NationID, req.DoctrineID, req.Seed))
-}
-
-func (s *Server) handleTitle(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.Session.ReturnToTitle())
-}
-
-func (s *Server) handleLoadGame(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Filename string `json:"filename"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	if s.hosted() && !s.starts.allow(u.ID) {
+		refuse(w, http.StatusTooManyRequests, "You have started many games in a short time. Please continue one of them, or wait a few minutes.")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.Session.LoadSave(req.Filename))
-}
-
-func (s *Server) handleSaveGame(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Filename string `json:"filename"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	st, err := s.newGame(u, req.NationID, req.DoctrineID, req.RulerName, req.Seed)
+	if err != nil {
+		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.Session.SaveGame(req.Filename))
+	writeJSON(w, http.StatusOK, st)
 }
 
-func (s *Server) handleDomesticPolicy(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Field string `json:"field"`
-		Value string `json:"value"`
+// ---------- In a game ----------
+
+// signedIn returns the player a request comes from. If there is none, or they must wait, it answers for
+// itself and returns false.
+func (s *Server) signedIn(w http.ResponseWriter, r *http.Request) (store.User, bool) {
+	u, err := s.user(r)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Please sign in again."})
+	case err != nil:
+		s.fail(w, err)
+	case !s.hosted():
+		return u, true
+	case !s.players.allow(u.ID):
+		refuse(w, http.StatusTooManyRequests, tooFast)
+	case !s.seats.take(u.ID):
+		refuse(w, http.StatusServiceUnavailable, "As many people are playing as Kalyria has room for. Your games are safe. Please try again in a few minutes.")
+	default:
+		return u, true
 	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.Session.SetDomesticPolicy(req.Field, req.Value))
+	return u, false
 }
 
-func (s *Server) handleBuyGrain(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		AmountK float64 `json:"amount_k"`
+type gameHandler func(http.ResponseWriter, *http.Request, *GameSession)
+
+// inGame finds the game a request is about, among those of the player who asks.
+func (s *Server) inGame(h gameHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		u, ok := s.signedIn(w, r)
+		if !ok {
+			return
+		}
+		lg, err := s.openGame(u, r.PathValue("game"))
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		defer s.table.release(lg)
+		h(w, r, lg.session)
 	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.Session.BuyGrain(req.AmountK))
 }
 
-func (s *Server) handleDomesticAction(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Action string `json:"action"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.Session.DomesticAction(req.Action))
+func handleState(w http.ResponseWriter, r *http.Request, g *GameSession) {
+	writeJSON(w, http.StatusOK, g.State(r.URL.Query().Get("catalogs") == "1"))
 }
 
-func (s *Server) handleTech(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Focus     string `json:"focus"`
-		Patronage string `json:"patronage"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+func handleMapSVG(w http.ResponseWriter, r *http.Request, g *GameSession) {
+	if r.URL.Query().Get("start") == "1" {
+		writeSVG(w, g.RenderStartMapSVG(), "no-store")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.Session.SetTech(req.Focus, req.Patronage))
+	writeSVG(w, g.RenderMapSVG(), "no-store")
 }
 
-func (s *Server) handleMilitaryAction(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Action string `json:"action"`
-		Amount int    `json:"amount"`
-		Value  string `json:"value"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+// handleArt draws a picture. Its address changes whenever the scene does, so it may be kept.
+func handleArt(w http.ResponseWriter, r *http.Request, g *GameSession) {
+	svg, version, ok := g.Picture(strings.TrimSuffix(r.PathValue("name"), ".svg"))
+	if !ok {
+		http.NotFound(w, r)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.Session.MilitaryAction(req.Action, req.Amount, req.Value))
-}
-
-func (s *Server) handleLaunchCampaign(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		TargetID     string `json:"target_id"`
-		Objective    string `json:"objective"`
-		Troops       int    `json:"troops"`
-		Fleet        int    `json:"fleet"`
-		RulerLeads   bool   `json:"ruler_leads"`
-		TransitID    string `json:"transit_id"`
-		ForceTransit bool   `json:"force_transit"`
+	keep := "private, max-age=3600"
+	if r.URL.Query().Get("v") != version {
+		keep = "no-store" // the scene has changed since it was asked for
 	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.Session.LaunchCampaign(req.TargetID, req.Objective, req.Troops, req.Fleet, req.RulerLeads, req.TransitID, req.ForceTransit))
+	writeSVG(w, svg, keep)
 }
 
 // handleCampaignCounsel returns the general's advice on a plan of campaign without changing anything.
-func (s *Server) handleCampaignCounsel(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		TargetID   string `json:"target_id"`
-		Objective  string `json:"objective"`
-		TransitID  string `json:"transit_id"`
-		Troops     int    `json:"troops"`
-		Fleet      int    `json:"fleet"`
-		RulerLeads bool   `json:"ruler_leads"`
+func handleCampaignCounsel(w http.ResponseWriter, r *http.Request, g *GameSession) {
+	var q campaignPlan
+	if decodeJSON(w, r, &q) {
+		writeJSON(w, http.StatusOK, g.CampaignCounsel(q.TargetID, q.Objective, q.TransitID, q.Troops, q.Fleet, q.RulerLeads))
 	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.Session.CampaignCounsel(req.TargetID, req.Objective, req.TransitID, req.Troops, req.Fleet, req.RulerLeads))
 }
 
-func (s *Server) handleDiplomacyAction(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		TargetID string `json:"target_id"`
-		Action   string `json:"action"`
+func (s *Server) handleSaveFile(w http.ResponseWriter, r *http.Request, g *GameSession) {
+	var q struct {
+		Filename string `json:"filename"`
 	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
+	if decodeJSON(w, r, &q) {
+		writeJSON(w, http.StatusOK, s.exportFile(g, q.Filename))
 	}
-	writeJSON(w, http.StatusOK, s.Session.DiplomacyAction(req.TargetID, req.Action))
 }
 
-func (s *Server) handleCovertAction(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		TargetID     string `json:"target_id"`
-		OpID         string `json:"op_id"`
-		ThirdPartyID string `json:"third_party_id"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.Session.CovertAction(req.TargetID, req.OpID, req.ThirdPartyID))
+type campaignPlan struct {
+	TargetID     string `json:"target_id"`
+	Objective    string `json:"objective"`
+	Troops       int    `json:"troops"`
+	Fleet        int    `json:"fleet"`
+	RulerLeads   bool   `json:"ruler_leads"`
+	TransitID    string `json:"transit_id"`
+	ForceTransit bool   `json:"force_transit"`
 }
 
-func (s *Server) handlePrisonerExchange(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		TargetID string `json:"target_id"`
-		ModeID   string `json:"mode_id"`
+// orderHandler reads an order and carries it out. If it cannot be read it answers for itself and
+// returns false.
+type orderHandler func(http.ResponseWriter, *http.Request, *GameSession) (UIState, bool)
+
+// as makes a handler of an order that is given as a T.
+func as[T any](carryOut func(*GameSession, T) UIState) orderHandler {
+	return func(w http.ResponseWriter, r *http.Request, g *GameSession) (UIState, bool) {
+		var q T
+		if !decodeJSON(w, r, &q) {
+			return UIState{}, false
+		}
+		return carryOut(g, q), true
 	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.Session.PrisonerExchange(req.TargetID, req.ModeID))
 }
 
-func (s *Server) handleReligionAction(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Action string `json:"action"`
-		Value  string `json:"value"`
-		Accept bool   `json:"accept"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.Session.ReligionAction(req.Action, req.Value, req.Accept))
+// plain makes a handler of an order that needs nothing more said.
+func plain(carryOut func(*GameSession) UIState) orderHandler {
+	return func(_ http.ResponseWriter, _ *http.Request, g *GameSession) (UIState, bool) { return carryOut(g), true }
 }
 
-func (s *Server) handleFieldCamp(w http.ResponseWriter, r *http.Request) {
-	var req struct {
+type targetOrder struct {
+	TargetID     string `json:"target_id"`
+	Action       string `json:"action"`
+	OpID         string `json:"op_id"`
+	ThirdPartyID string `json:"third_party_id"`
+	ModeID       string `json:"mode_id"`
+}
+
+type valueOrder struct {
+	Action string `json:"action"`
+	Field  string `json:"field"`
+	Value  string `json:"value"`
+	Amount int    `json:"amount"`
+	Accept bool   `json:"accept"`
+}
+
+// orders are everything that can change a game, by address.
+var orders = map[string]orderHandler{
+	"domestic/policy": as(func(g *GameSession, q valueOrder) UIState { return g.SetDomesticPolicy(q.Field, q.Value) }),
+	"domestic/action": as(func(g *GameSession, q valueOrder) UIState { return g.DomesticAction(q.Action) }),
+	"domestic/buy-grain": as(func(g *GameSession, q struct {
+		AmountK float64 `json:"amount_k"`
+	}) UIState {
+		return g.BuyGrain(q.AmountK)
+	}),
+	"tech": as(func(g *GameSession, q struct {
+		Focus     string `json:"focus"`
+		Patronage string `json:"patronage"`
+	}) UIState {
+		return g.SetTech(q.Focus, q.Patronage)
+	}),
+	"military/action": as(func(g *GameSession, q valueOrder) UIState { return g.MilitaryAction(q.Action, q.Amount, q.Value) }),
+	"military/campaign": as(func(g *GameSession, q campaignPlan) UIState {
+		return g.LaunchCampaign(q.TargetID, q.Objective, q.Troops, q.Fleet, q.RulerLeads, q.TransitID, q.ForceTransit)
+	}),
+	"diplomacy/action":    as(func(g *GameSession, q targetOrder) UIState { return g.DiplomacyAction(q.TargetID, q.Action) }),
+	"diplomacy/covert":    as(func(g *GameSession, q targetOrder) UIState { return g.CovertAction(q.TargetID, q.OpID, q.ThirdPartyID) }),
+	"diplomacy/prisoners": as(func(g *GameSession, q targetOrder) UIState { return g.PrisonerExchange(q.TargetID, q.ModeID) }),
+	"religion/action":     as(func(g *GameSession, q valueOrder) UIState { return g.ReligionAction(q.Action, q.Value, q.Accept) }),
+	"field-camp": as(func(g *GameSession, q struct {
 		Choice string `json:"choice"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.Session.FieldCampChoice(req.Choice))
-}
-
-func (s *Server) handleEndYear(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.Session.EndYear())
-}
-
-func (s *Server) handlePromptRespond(w http.ResponseWriter, r *http.Request) {
-	var req struct {
+	}) UIState {
+		return g.FieldCampChoice(q.Choice)
+	}),
+	"prompt/respond": as(func(g *GameSession, q struct {
 		BoolVal   bool   `json:"bool_val"`
 		IntVal    int    `json:"int_val"`
 		StringVal string `json:"string_val"`
+	}) UIState {
+		return g.RespondPrompt(q.BoolVal, q.IntVal, q.StringVal)
+	}),
+	"end-year":         plain((*GameSession).EndYear),
+	"summary/continue": plain((*GameSession).ContinueAfterSummary),
+	"endless":          plain((*GameSession).EnableEndlessMode),
+}
+
+// attempt carries out an order, and reports a fault in the engine rather than failing with it.
+func attempt(h orderHandler, w http.ResponseWriter, r *http.Request, g *GameSession) (st UIState, ok, fault bool) {
+	defer func() {
+		if why := recover(); why != nil {
+			log.Printf("game %s: %s failed: %v\n%s", g.ID, r.URL.Path, why, debug.Stack())
+			fault = true
+		}
+	}()
+	st, ok = h(w, r, g)
+	return st, ok, false
+}
+
+// order carries out an order and saves the game before answering.
+func (s *Server) order(h orderHandler) gameHandler {
+	return func(w http.ResponseWriter, r *http.Request, g *GameSession) {
+		st, ok, fault := attempt(h, w, r, g)
+		if !ok && !fault {
+			return
+		}
+		u, err := s.user(r)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		if fault || g.Broken() {
+			s.table.drop(g.ID)
+			lg, err := s.openGame(u, r.PathValue("game"))
+			if err != nil {
+				s.fail(w, err)
+				return
+			}
+			defer s.table.release(lg)
+			st = lg.session.State(false)
+			st.Feedback = &Feedback{Message: "That could not be carried out because of a fault in the game. You are back where it was last saved."}
+		} else if err := g.Record(func(rec store.Game) error { return s.store.SaveGame(u.ID, rec) }); err != nil {
+			log.Printf("saving game %s: %v", g.ID, err)
+			st.Feedback = &Feedback{Message: "The order was carried out, but the game could not be saved. Please try again in a little while before you leave."}
+		}
+		writeJSON(w, http.StatusOK, st)
 	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, s.Session.RespondPrompt(req.BoolVal, req.IntVal, req.StringVal))
 }
 
-func (s *Server) handleSummaryContinue(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.Session.ContinueAfterSummary())
-}
-
-func (s *Server) handleEndless(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.Session.EnableEndlessMode())
-}
-
-// ListenAndServe starts the web server on addr (e.g. "127.0.0.1:8080").
+// ListenAndServe serves the game on addr (e.g. "127.0.0.1:8080") until the process is told to stop.
 func (s *Server) ListenAndServe(addr string) error {
-	fmt.Printf("Kalyria Web Interface listening at http://%s\n", addr)
-	fmt.Println("Press Ctrl+C to stop.")
-	httpSrv := &http.Server{
-		Addr:              addr,
-		Handler:           s.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
+	where := "http://" + addr
+	if s.hosted() {
+		where = fmt.Sprintf("%s, for %s", where, s.public)
 	}
-	return httpSrv.ListenAndServe()
+	fmt.Printf("Kalyria is listening at %s\n", where)
+	if s.opened != "" {
+		fmt.Printf("The game you loaded is at http://%s/#game=%s\n", addr, s.opened)
+	}
+	fmt.Println("Press Ctrl+C to stop.")
+	srv := &http.Server{Addr: addr, Handler: s.Handler(), MaxHeaderBytes: 32 << 10,
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute}
+
+	stop, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	failed := make(chan error, 1)
+	go func() { failed <- srv.ListenAndServe() }()
+	select {
+	case err := <-failed:
+		return err
+	case <-stop.Done():
+	}
+	// Let the orders already given be carried out and saved.
+	grace, done := context.WithTimeout(context.Background(), 5*time.Second)
+	defer done()
+	if err := srv.Shutdown(grace); err != nil {
+		return err
+	}
+	return s.Close()
 }

@@ -1,6 +1,6 @@
 /* Kalyria web interface — the council hall, and the read-only overview, chronicle and menu. */
 (() => {
-  const { state, screens, actions, esc, int, kilo, signed, list, cap, words, choice, sure, page, frieze, keys, resultLine, post, render } = K;
+  const { state, screens, actions, esc, int, kilo, signed, list, cap, words, choice, page, frieze, keys, resultLine, post, render } = K;
 
   const taxWords = { low: "Low taxes", moderate: "Moderate taxes", heavy: "Heavy taxes", punitive: "Punitive taxes" };
   const coinWords = { sound_coin: "sound coin", mild_debase: "coin mildly debased", heavy_debase: "coin heavily debased" };
@@ -45,7 +45,7 @@
 
     const html = page({
           cls: "hall",
-          head: `<h1 class="hall-year">Spring, year ${m.year}</h1><p class="who">${esc(K.titled(p.deputy))} reports to the council in ${esc(p.capital)}</p>`,
+          head: `<h1 class="hall-year">Spring, year ${m.year}</h1><p class="who">${esc(K.titled(p.deputy))} reports to ${esc(m.ruler_name || "the council")} in ${esc(p.capital)}</p>`,
           body: `
             ${resultLine(ui)}
             <ul class="briefing" aria-label="The steward's report">
@@ -67,7 +67,7 @@
   };
 
   actions.briefAll = () => { state.briefAll = true; render(); };
-  actions.endYear = () => post("/api/end-year");
+  actions.endYear = () => post("end-year");
 
   // ---------- Overview ----------
   const land = (v) => words.soil(v);
@@ -145,53 +145,65 @@
     });
   }
 
-  // ---------- The menu: save, load, keyboard help, leave ----------
+  // ---------- The menu: the player's games, keyboard help, leave ----------
   const closeBtn = `<button type="button" class="btn primary" data-act="closeOverlay" data-primary>Close<kbd aria-hidden="true">Esc</kbd></button>`;
   const backToMenu = (ui) => (ui.phase !== "title" && state.overlayParent === "menu"
     ? `<button type="button" class="btn" data-act="overlay" data-a="menu">Back to the menu</button>` : "");
 
   function menu(ui) {
     const key = keys();
-    const saves = ui.save_files || [];
-    const canSave = ui.phase !== "prompt" && ui.phase !== "gameover";
+    const midYear = ui.phase === "prompt";
     return page({
       cls: "narrow", dialog: "Menu",
-      head: `<h1>Menu</h1>`,
+      head: `<h1>Menu</h1><p class="who">${midYear ? "The game is saved as you play. This year will be saved once it ends." : "The game is saved as you play. You can leave at any time."}</p>`,
       body: `
+        ${resultLine(ui)}
         <div role="list" class="choices">
-          ${choice({ key: key(), label: "Save the chronicle", note: canSave ? "" : "Not in the middle of a year", act: "overlay", a: "save", disabled: !canSave })}
-          ${choice({ key: key(), label: "Load a saved chronicle", note: saves.length ? `${saves.length} saved` : "None saved yet", act: "overlay", a: "load", disabled: !saves.length })}
+          ${choice({ key: key(), label: "Your games", note: "Continue another game, or view a completed one", act: "showGames" })}
+          ${ui.can_save_file ? choice({ key: key(), label: "Save a copy to a file", note: midYear ? "Not in the middle of a year" : "For the terminal version", act: "overlay", a: "save", disabled: midYear }) : ""}
           ${choice({ key: key(), label: "Keyboard shortcuts", note: "Every key the game answers to", act: "overlay", a: "help" })}
         </div>${frieze("city", "set")}`,
-      foot: `${sure("title", "Leave for the title screen", "toTitle", "")}<span class="spacer"></span>${closeBtn}`,
+      foot: `<button type="button" class="btn" data-act="toTitle">Leave for the title screen</button><span class="spacer"></span>${closeBtn}`,
     });
   }
+
+  function gamesScreen(ui) {
+    return page({
+      cls: "narrow", dialog: "Your games",
+      head: `<h1>Your games</h1>`,
+      body: K.gameLists(keys()),
+      foot: `${backToMenu(ui)}<span class="spacer"></span>${closeBtn}`,
+    });
+  }
+  actions.showGames = async () => {
+    try {
+      const res = await fetch("api/state");
+      const data = await res.json();
+      if (!res.ok) {
+        state.ui.feedback = { ok: false, message: data.error };
+        return render();
+      }
+      if (data.phase !== "title") return K.goTitle("Please sign in again.");
+      state.games = data.games || [];
+      return actions.overlay({ a: "games" });
+    } catch (_) {
+      state.ui.feedback = { ok: false, message: "Unable to reach the server. Check your connection, then try again." };
+      return render();
+    }
+  };
 
   function saveScreen(ui) {
     const defName = `${ui.player.id}_year${ui.world_meta.year}`;
     return page({
-      cls: "narrow", dialog: "Save the chronicle",
-      head: `<h1>Save the chronicle</h1>`,
+      cls: "narrow", dialog: "Save a copy to a file",
+      head: `<h1>Save a copy to a file</h1>`,
       body: `
         ${resultLine(ui)}
         <div class="btn-row">
-          <input class="field" style="flex:1" data-model="saveName" value="${esc(state.form.saveName ?? defName)}" aria-label="Name for this save" />
+          <input class="field" style="flex:1" data-model="saveName" value="${esc(state.form.saveName ?? defName)}" aria-label="Name for the file" />
           <button type="button" class="btn" data-act="saveGame" data-enter>Save</button>
         </div>
-        <p class="soft">Saving under a name that already exists replaces that save.</p>`,
-      foot: `${backToMenu(ui)}<span class="spacer"></span>${closeBtn}`,
-    });
-  }
-
-  function loadScreen(ui) {
-    const key = keys();
-    const saves = ui.save_files || [];
-    return page({
-      cls: "narrow", dialog: "Load a saved chronicle",
-      head: `<h1>Load a saved chronicle</h1><p class="who">Loading replaces the chronicle you are playing now.</p>`,
-      body: saves.length
-        ? `<div role="list" class="choices">${saves.map((f) => choice({ key: key(), label: f.replace(/\.json$/, ""), act: "loadSave", a: f })).join("")}</div>`
-        : `<p class="soft">Nothing has been saved yet.</p>`,
+        <p class="soft">The terminal version can load the file. A file that already has this name is replaced.</p>`,
       foot: `${backToMenu(ui)}<span class="spacer"></span>${closeBtn}`,
     });
   }
@@ -226,7 +238,7 @@
 
   screens.overlay = (ui) => {
     const inner = {
-      chronicle, menu, save: saveScreen, load: loadScreen, help: helpScreen,
+      chronicle, menu, games: gamesScreen, save: saveScreen, help: helpScreen,
     }[state.overlay] || overview;
     return `<div class="overlay" data-act="overlayBackdrop">${inner(ui)}</div>`;
   };
@@ -238,7 +250,7 @@
   actions.saveGame = () => {
     const ui = state.ui;
     const name = (state.form.saveName ?? `${ui.player.id}_year${ui.world_meta.year}`).trim();
-    post("/api/save-game", { filename: name });
+    post("save-file", { filename: name });
   };
-  actions.toTitle = () => { state.overlay = null; post("/api/title"); };
+  actions.toTitle = () => K.goTitle();
 })();

@@ -23,11 +23,11 @@
       <p class="sentence">You are on the road back to ${esc(p.capital)}. ${esc(K.titled(p.deputy))} governs until you arrive.</p>
       <div role="list" class="choices">${choice({ key: key(), label: "Ride on", note: "The year passes on the road.", act: "fieldCamp", a: "continue_return", cls: "opt" })}</div>`;
     return single(page({
-      head: `<h1>Spring, year ${ui.world_meta.year}, ${camp ? "in the field" : "on the road home"}</h1><p class="who">A letter has come from ${esc(K.titled(p.deputy))} in ${esc(p.capital)}</p>`,
+      head: `<h1>Spring, year ${ui.world_meta.year}, ${camp ? "in the field" : "on the road home"}</h1><p class="who">A letter has come${ui.world_meta.ruler_name ? ` to ${esc(ui.world_meta.ruler_name)}` : ""} from ${esc(K.titled(p.deputy))} in ${esc(p.capital)}</p>`,
       body: resultLine(ui) + body + frieze(camp ? "camp" : "city", "set"),
     }));
   };
-  actions.fieldCamp = (d) => post("/api/field-camp", { choice: d.a });
+  actions.fieldCamp = (d) => post("field-camp", { choice: d.a });
 
   // ---------- Decisions in the middle of the year ----------
   function decision(ui, pr) {
@@ -120,7 +120,7 @@
   };
   actions.answer = (d) => {
     const body = d.a === "bool" ? { bool_val: Boolean(d.b) } : d.a === "int" ? { int_val: Number(d.b) } : { string_val: d.b };
-    post("/api/prompt/respond", body);
+    post("prompt/respond", body);
   };
 
   // ---------- The year-end chronicle ----------
@@ -179,14 +179,14 @@
     return { mode: "beside", html, caption: `Kalyria at the end of year ${s ? s.year : ""}` };
   };
   actions.chapter = (d) => { state.chapter = Number(d.a); render(); };
-  actions.nextYear = () => post("/api/summary/continue");
+  actions.nextYear = () => post("summary/continue");
 
   // ---------- The ending ----------
   screens.epitaph = (ui) => {
     const p = ui.player;
     const ep = ui.epitaph || { title: "The end", verdict: "", rows: [], moments: [], year: ui.world_meta.year };
     const html = page({
-          head: `<p class="chron-year">${esc(p.name)}, year ${ep.year}</p><h1 class="headline">${esc(ep.title)}</h1>`,
+          head: `<p class="chron-year">${esc(ui.world_meta.ruler_name ? `${ui.world_meta.ruler_name} of ${p.short_name}` : p.name)}, year ${ep.year}</p><h1 class="headline">${esc(ep.title)}</h1>`,
           body: `
             ${resultLine(ui)}
             <p class="sentence">${esc(ep.verdict)}</p>
@@ -202,8 +202,8 @@
     });
     return { mode: "epitaph", html };
   };
-  actions.endless = () => post("/api/endless");
+  actions.endless = () => post("endless");
 
   // Boot.
-  K.call("GET", "/api/state?catalogs=1");
+  if (!screens.loginFromLink()) K.goToAddress();
 })();

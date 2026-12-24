@@ -1,19 +1,22 @@
 package web
 
 import (
+	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"log"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 
 	"kalyria/internal/art"
 	"kalyria/internal/chronicle"
 	"kalyria/internal/game"
+	"kalyria/internal/store"
 )
 
 type promptReply struct {
@@ -27,11 +30,15 @@ type activeSim struct {
 	promptCh chan *PromptPayload
 	replyCh  chan promptReply
 	doneCh   chan game.YearSummary
+	failed   bool // the engine broke down; set before doneCh is sent on
 }
 
 // GameSession manages a single interactive Kalyria web game session safely across HTTP calls.
 type GameSession struct {
 	mu           sync.Mutex
+	ID           string // the game's name in the store
+	RulerName    string // given to the next game started
+	CanSaveFile  bool   // whether the player may save copies to files
 	SaveDir      string
 	MapDir       string
 	DefaultSeed  *int64
@@ -46,6 +53,7 @@ type GameSession struct {
 	yearStart *chronicle.YearStart
 	pictures  map[string]art.Picture // what buildStateLocked last offered, by name
 	sim       *activeSim
+	broken    bool // the engine broke down in mid-year, so the world can no longer be trusted
 }
 
 // NewGameSession initializes a web game session, optionally pre-loading a save file.
@@ -131,21 +139,6 @@ func (s *GameSession) setFeedbackLocked(ok bool, msg string) {
 	s.Feedback = &Feedback{OK: ok, Message: msg}
 }
 
-func (s *GameSession) listSaveFilesLocked() []string {
-	entries, err := os.ReadDir(s.SaveDir)
-	if err != nil {
-		return []string{}
-	}
-	var out []string
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
-			out = append(out, e.Name())
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
 // RenderMapSVG renders the live province-shaded SVG map for the current world (or baseline map on title).
 func (s *GameSession) RenderMapSVG() string {
 	// Held while drawing: an order given meanwhile would change the world under the map.
@@ -184,7 +177,8 @@ func (s *GameSession) buildStateLocked(includeCatalogs bool) UIState {
 		PendingPrompt: s.Pending,
 		LastSummary:   s.LastSummary,
 		Feedback:      s.Feedback,
-		SaveFiles:     s.listSaveFilesLocked(),
+		GameID:        s.ID,
+		CanSaveFile:   s.CanSaveFile,
 	}
 	if includeCatalogs || s.World == nil {
 		cat := buildCatalogs()
@@ -201,6 +195,7 @@ func (s *GameSession) buildStateLocked(includeCatalogs bool) UIState {
 		Year:          w.Year,
 		MaxYears:      w.MaxYears,
 		PlayerID:      w.PlayerID,
+		RulerName:     w.RulerName,
 		ClimatePhase:  w.ClimatePhase,
 		RulerLocation: p.RulerLocation,
 		GameOver:      w.GameOver,
@@ -266,7 +261,7 @@ func (s *GameSession) hangPictures(w *game.WorldState, p *game.Nation) map[strin
 	}
 	out := make(map[string]PictureDTO, len(s.pictures))
 	for name, pic := range s.pictures {
-		out[name] = PictureDTO{Src: fmt.Sprintf("/api/art/%s.svg?v=%s", name, pictureVersion(pic)), Alt: pic.Words()}
+		out[name] = PictureDTO{Src: fmt.Sprintf("api/games/%s/art/%s.svg?v=%s", s.ID, name, pictureVersion(pic)), Alt: pic.Words()}
 	}
 	return out
 }
@@ -307,59 +302,111 @@ func (s *GameSession) StartNewGame(nationID, doctrineID string, seed *int64) UIS
 		s.setFeedbackLocked(false, err.Error())
 		return s.buildStateLocked(true)
 	}
+	w.RulerName = game.CleanRulerName(s.RulerName)
 	msg := fmt.Sprintf("You have taken up the rule in %s; the council awaits your word.", w.Nations[nationID].Capital)
 	s.attachWorld(w, msg)
 	return s.buildStateLocked(true)
 }
 
-// ReturnToTitle clears the active world view and returns to the title/setup menu.
-func (s *GameSession) ReturnToTitle() UIState {
+// Close gives up a game that is no longer being played. A year half played is lost; the store still
+// has the spring it began in.
+func (s *GameSession) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.abortActiveSimLocked()
 	s.World = nil
-	s.LastSummary = nil
-	s.DeputyReport = nil
 	s.Phase = "title"
-	s.Feedback = nil
-	s.MapVersion++
-	return s.buildStateLocked(true)
 }
 
-// LoadSave loads a JSON save file from SaveDir.
-func (s *GameSession) LoadSave(filename string) UIState {
+// Broken reports whether the engine broke down, so that the game must be opened afresh from the store.
+func (s *GameSession) Broken() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	clean := filepath.Base(strings.TrimSpace(filename))
-	if clean == "" || clean == "." || clean == ".." {
-		s.setFeedbackLocked(false, "Please select a valid save file.")
-		return s.buildStateLocked(true)
-	}
-	if !strings.HasSuffix(clean, ".json") {
-		clean += ".json"
-	}
-	fullPath := filepath.Join(s.SaveDir, clean)
-	w, err := game.LoadWorld(fullPath)
-	if err != nil {
-		s.setFeedbackLocked(false, fmt.Sprintf("Failed to load '%s': %v", clean, err))
-		return s.buildStateLocked(true)
-	}
-	s.attachWorld(w, fmt.Sprintf("Loaded chronicle '%s' (Year %d — %s).", clean, w.Year, w.Nations[w.PlayerID].Name))
-	return s.buildStateLocked(true)
+	return s.broken
 }
 
-// SaveGame writes the current world state to SaveDir.
+// recordLocked sums up the game for the store.
+func (s *GameSession) recordLocked() (store.Game, error) {
+	w := s.World
+	p := w.Nations[w.PlayerID]
+	g := store.Game{ID: s.ID, RulerName: w.RulerName, Realm: p.ShortName, Year: w.Year, MaxYears: w.MaxYears, Over: w.GameOver, Phase: s.Phase}
+	if w.EndlessMode || w.Year > w.MaxYears {
+		g.MaxYears = 0
+	}
+	if g.Over {
+		ep := chronicle.BuildEpitaph(w, p)
+		g.Year, g.Outcome = ep.Year, ep.Title
+	}
+	var err error
+	if g.World, err = game.EncodeWorld(w); err != nil {
+		return g, err
+	}
+	if s.Phase == "summary" && s.LastSummary != nil {
+		g.Summary, err = json.Marshal(s.LastSummary)
+	}
+	return g, err
+}
+
+// Record hands the game as it stands to save. In the middle of a year there is nothing whole to
+// keep, and nothing is done: the store still has the spring the year began in.
+func (s *GameSession) Record(save func(store.Game) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.World == nil || s.broken || s.Phase == "prompt" {
+		return nil
+	}
+	g, err := s.recordLocked()
+	if err != nil {
+		return err
+	}
+	return save(g) // while the lock is held, so that games are stored in the order they were played
+}
+
+// restore takes up a stored game where it was left.
+func (s *GameSession) restore(g store.Game) error {
+	w, err := game.DecodeWorld(g.World)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ID = g.ID
+	if len(g.Summary) > 0 {
+		var sum SummaryDTO
+		if err := json.Unmarshal(g.Summary, &sum); err == nil {
+			s.World, s.LastSummary, s.Phase = w, &sum, "summary"
+			s.MapVersion++
+			return nil
+		}
+	}
+	if g.Phase == "council" && !w.GameOver {
+		// The ruler may have set out with the army and still be giving orders before the year ends.
+		// attachWorld would take that for a spring in the field.
+		s.World, s.Phase = w, "council"
+		s.MapVersion++
+		return nil
+	}
+	s.attachWorld(w, "")
+	return nil
+}
+
+// SaveGame writes a copy of the game to a file in SaveDir, which the terminal game can load.
 func (s *GameSession) SaveGame(filename string) UIState {
+	st, _ := s.saveFile(filename)
+	return st
+}
+
+// saveFile is SaveGame, and also returns the path of the file, or "" if none was written.
+func (s *GameSession) saveFile(filename string) (UIState, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.World == nil {
 		s.setFeedbackLocked(false, "No active chronicle to save.")
-		return s.buildStateLocked(false)
+		return s.buildStateLocked(false), ""
 	}
 	if s.Phase == "prompt" {
 		s.setFeedbackLocked(false, "The campaigning season is still under way; see the year to its close before saving.")
-		return s.buildStateLocked(false)
+		return s.buildStateLocked(false), ""
 	}
 	clean := filepath.Base(strings.TrimSpace(filename))
 	if clean == "" || clean == "." || clean == ".." {
@@ -370,15 +417,15 @@ func (s *GameSession) SaveGame(filename string) UIState {
 	}
 	if err := os.MkdirAll(s.SaveDir, 0o755); err != nil {
 		s.setFeedbackLocked(false, fmt.Sprintf("Failed to create save directory: %v", err))
-		return s.buildStateLocked(false)
+		return s.buildStateLocked(false), ""
 	}
 	path := filepath.Join(s.SaveDir, clean)
 	if _, err := game.SaveWorld(s.World, path); err != nil {
 		s.setFeedbackLocked(false, fmt.Sprintf("Save failed: %v", err))
-		return s.buildStateLocked(false)
+		return s.buildStateLocked(false), ""
 	}
-	s.setFeedbackLocked(true, fmt.Sprintf("Chronicle saved to %s.", clean))
-	return s.buildStateLocked(false)
+	s.setFeedbackLocked(true, fmt.Sprintf("A copy has been saved to %s.", path))
+	return s.buildStateLocked(false), path
 }
 
 // SetDomesticPolicy updates a domestic or captive policy setting.
@@ -1011,6 +1058,14 @@ func (s *GameSession) endYearLocked() UIState {
 	}
 
 	go func() {
+		// Other people's games are played in the same process, so a fault here must not end it.
+		defer func() {
+			if fault := recover(); fault != nil {
+				log.Printf("game %s: the engine failed in year %d: %v\n%s", s.ID, w.Year, fault, debug.Stack())
+				sim.failed = true
+				sim.doneCh <- game.YearSummary{}
+			}
+		}()
 		summary := game.SimulateYear(w, opts)
 		if len(deputyLinesCopy) > 0 && len(summary.DeputyReport) == 0 {
 			summary.DeputyReport = deputyLinesCopy
@@ -1049,6 +1104,10 @@ func (s *GameSession) waitForSimStepLocked(sim *activeSim) UIState {
 	case summary := <-sim.doneCh:
 		s.sim = nil
 		s.Pending = nil
+		if sim.failed {
+			s.broken = true
+			return UIState{}
+		}
 		s.MapVersion++
 		s.LastSummary = &SummaryDTO{
 			Year:                summary.Year,

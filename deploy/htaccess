@@ -1,0 +1,16 @@
+# Pass https://sfworthreading.com/kalyria/ on to the Kalyria server on this machine.
+ExpiresActive Off
+RewriteEngine On
+RewriteBase /kalyria/
+
+# Orders to the game are short.
+LimitRequestBody 65536
+
+# Signing in works only over HTTPS.
+RewriteCond %{HTTPS} !=on
+RewriteRule ^(.*)$ https://sfworthreading.com/kalyria/$1 [R=301,L]
+
+# DirectoryIndex would otherwise turn /kalyria/ into /kalyria/index.html before
+# the rewrite runs, so send the bare directory to the application root.
+RewriteRule ^index\.html$ http://127.0.0.1:3001/kalyria/ [P,L]
+RewriteRule ^(.*)$ http://127.0.0.1:3001/kalyria/$1 [P,L]

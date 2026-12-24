@@ -20,11 +20,17 @@ type Feedback struct {
 
 // UIState is the complete snapshot returned by /api/state and action endpoints.
 type UIState struct {
-	Phase     string          `json:"phase"` // title, council, field_camp, prompt, summary, gameover
-	WorldMeta *WorldMeta      `json:"world_meta,omitempty"`
-	Player    *PlayerSnapshot `json:"player,omitempty"`
-	Nations   []NationReport  `json:"nations,omitempty"`
-	Chronicle []string        `json:"chronicle,omitempty"`
+	Phase     string      `json:"phase"`                // login, title, council, field_camp, prompt, summary, gameover
+	GameID    string      `json:"game_id,omitempty"`    // of the game this is the state of
+	Account   *AccountDTO `json:"account,omitempty"`    // on the title only
+	Games     []GameDTO   `json:"games,omitempty"`      // on the title only: the player's saved games
+	LinkEmail string      `json:"link_email,omitempty"` // on the login: whom the sign-in link just opened is for
+	// CanSaveFile is whether a copy may be saved for the terminal game, which it may only at home.
+	CanSaveFile bool            `json:"can_save_file,omitempty"`
+	WorldMeta   *WorldMeta      `json:"world_meta,omitempty"`
+	Player      *PlayerSnapshot `json:"player,omitempty"`
+	Nations     []NationReport  `json:"nations,omitempty"`
+	Chronicle   []string        `json:"chronicle,omitempty"`
 	// Pictures are the scenes that may be shown now, by name: "city", "muster" and so on.
 	Pictures      map[string]PictureDTO `json:"pictures,omitempty"`
 	Briefing      []chronicle.BriefItem `json:"briefing,omitempty"`
@@ -33,8 +39,25 @@ type UIState struct {
 	PendingPrompt *PromptPayload        `json:"pending_prompt,omitempty"`
 	LastSummary   *SummaryDTO           `json:"last_summary,omitempty"`
 	Feedback      *Feedback             `json:"feedback,omitempty"`
-	SaveFiles     []string              `json:"save_files"`
 	Catalogs      *CatalogsDTO          `json:"catalogs,omitempty"`
+}
+
+// AccountDTO is the player whose games these are.
+type AccountDTO struct {
+	Email     string `json:"email"` // empty when the game is played without signing in
+	RulerName string `json:"ruler_name"`
+}
+
+// GameDTO is one line of the list of saved games.
+type GameDTO struct {
+	ID        string `json:"id"`
+	RulerName string `json:"ruler_name"`
+	Realm     string `json:"realm"`
+	Year      int    `json:"year"`
+	MaxYears  int    `json:"max_years"` // 0 when the player rules on without end
+	Over      bool   `json:"over"`
+	Outcome   string `json:"outcome,omitempty"`
+	Updated   int64  `json:"updated"` // seconds since 1970
 }
 
 // WorldMeta holds top-level world state metadata.
@@ -42,6 +65,7 @@ type WorldMeta struct {
 	Year          int    `json:"year"`
 	MaxYears      int    `json:"max_years"`
 	PlayerID      string `json:"player_id"`
+	RulerName     string `json:"ruler_name,omitempty"`
 	ClimatePhase  string `json:"climate_phase"`
 	RulerLocation string `json:"ruler_location"`
 	GameOver      bool   `json:"game_over"`
