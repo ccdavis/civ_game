@@ -40,6 +40,20 @@ func GetNationMapColor(nationID string) NationMapColor {
 	return NationMapColor{Fill: "#8c8377", Stroke: "#4e473f", Badge: "#6e665c", Name: "Neutral"}
 }
 
+// MapPoint is an exported cartographic coordinate in the 1200x800 Kalyria map frame.
+type MapPoint struct {
+	X, Y float64
+}
+
+// ProvincePolygon returns a copy of p's polygon vertices in 1200x800 map coordinates.
+func (p ProvinceSpec) ProvincePolygon() []MapPoint {
+	out := make([]MapPoint, len(p.Polygon))
+	for i, v := range p.Polygon {
+		out[i] = MapPoint{X: v.x, Y: v.y}
+	}
+	return out
+}
+
 // ProvinceSpec defines one of the 31 canonical map provinces of Kalyria.
 type ProvinceSpec struct {
 	ID           string

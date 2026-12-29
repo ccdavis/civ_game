@@ -40,6 +40,23 @@ Optional flags:
 - `--load saves/<file>.json` — resume a saved chronicle (compatible with existing Python JSON saves)
 - `--seed 42` — start a new game with a deterministic seed
 
+## Native Desktop Edition (Windows & macOS)
+
+Kalyria also ships as a self-contained native desktop application (`cmd/kalyria-desktop/`) with all art and assets embedded via Go's `embed.FS` and pure-Go SVG/map rasterization (`CGO_ENABLED=0` cross-compilation from Linux):
+
+- **Windows (`kalyria-win64.exe`)**: Classic 1990s Windows 95/98 native Win32 UI (`windigo`) using real Win32 controls (push buttons, radio buttons in group boxes, checkboxes, text inputs, menu bar, status bar) and dialog keyboard navigation (`Tab`, arrow keys, `Alt` mnemonics, `Escape`), fully accessible to **NVDA, JAWS, and Windows Narrator**.
+- **macOS (`Kalyria-arm64.app` / `Kalyria-amd64.app`)**: Native AppKit/Cocoa UI (`purego/objc`) using real Cocoa controls (`NSWindow`, `NSMenu`, `NSBox`, `NSButton`, `NSTextField`, `NSScrollView`, `NSImageView`) with `NSAccessibility` labels and descriptions for **VoiceOver**.
+
+Build all platform targets with `make`:
+
+```bash
+make linux    # dist/kalyria-linux-amd64 (CLI + Web)
+make windows  # dist/kalyria-win64.exe (Win32 desktop) + dist/kalyria-cli-win64.exe
+make macos    # dist/Kalyria-arm64.app & dist/Kalyria-amd64.app (AppKit desktop)
+make all      # build every target
+make test     # run full test suite and cross-platform go vet
+```
+
 Run the test suite and benchmarks:
 
 ```bash
@@ -66,7 +83,9 @@ go test -bench=. -benchmem ./internal/game
 
 ## Project Structure & Go 1.27 Highlights
 
-- `cmd/kalyria/` — CLI entry point
+- `cmd/kalyria/` — CLI and Web entry point
+- `cmd/kalyria-desktop/` — Native desktop GUI entry point (Windows Win32 & macOS AppKit)
+- `internal/desktop/` — Shared desktop presenter, embedded assets (`embed.FS`), pure-Go SVG art & map rasterizer, Win32 1990s UI (`ui_windows.go`), and macOS AppKit UI (`ui_darwin.go`)
 - `internal/game/` — Core simulation engine, models, Greer economy, weather/events, military tactics & transit, covert espionage, AI realms, save/load, and ASCII/SVG map rendering
 - `internal/art/` — The pictures, drawn as SVG, and their descriptions (`ART_SHEET=<folder> go test -run Sheet ./internal/art` draws contact sheets)
 - `internal/chronicle/` — The storytelling both interfaces share: the spring briefing, the year-end chronicle, and the closing epitaph
