@@ -956,3 +956,45 @@ func TestGrainSurplusDrivesPopulationGrowthAndLaterWorksStrain(t *testing.T) {
 		t.Fatalf("growing population should put rising maintenance strain on public works: %.2f -> %.2f", strainStart, strainEnd)
 	}
 }
+
+func TestTighterFoodEconomyAndUrbanCraftsRebalance(t *testing.T) {
+	// 1. Maritime/urban realms (Thalassos, Qart-Melqart) have real domestic grain deficits while agrarian realms (Orestia, Veldria) have modest surpluses.
+	w := mustNewWorld(t, "orestia", "", 94, 50)
+	w.TradePacts = nil
+	gbTh := EstimateGrainBalance(w.Nations["thalassos"], w, 1.0, 0.0)
+	gbQm := EstimateGrainBalance(w.Nations["qart_melqart"], w, 1.0, 0.0)
+	gbOr := EstimateGrainBalance(w.Nations["orestia"], w, 1.0, 0.0)
+	if !(gbTh.Net < -15.0) {
+		t.Fatalf("expected Thalassos to run a genuine domestic grain deficit, got %.1f", gbTh.Net)
+	}
+	if !(gbQm.Net < 5.0) {
+		t.Fatalf("expected Qart-Melqart to have a tight/deficit domestic grain balance, got %.1f", gbQm.Net)
+	}
+	if !(gbOr.Net > 15.0 && gbOr.Net < 90.0) {
+		t.Fatalf("expected Orestia to run a realistic modest grain surplus (15..90), got %.1f", gbOr.Net)
+	}
+
+	// 2. Chartering towns & workshops (urban_crafts) shifts rural labor into urban crafts, lifts coin, and trims grain glut.
+	wBal := mustNewWorld(t, "orestia", "", 95, 50)
+	wUrb := mustNewWorld(t, "orestia", "", 95, 50)
+	wBal.TradePacts, wUrb.TradePacts = nil, nil
+	nBal, nUrb := wBal.Nations["orestia"], wUrb.Nations["orestia"]
+	nBal.Policy.LandPolicy = "balanced"
+	nUrb.Policy.LandPolicy = "urban_crafts"
+	nBal.Policy.CapitalStance, nUrb.Policy.CapitalStance = "maintain", "maintain"
+	for yr := 1; yr <= 5; yr++ {
+		RunAnnualEconomy(nBal, wBal, NewRNG(int64(95+yr)), 1.0, "Normal")
+		RunAnnualEconomy(nUrb, wUrb, NewRNG(int64(95+yr)), 1.0, "Normal")
+	}
+	if !(nUrb.UrbanFree > nBal.UrbanFree+40.0) {
+		t.Fatalf("urban_crafts should shift farmers into townsfolk: urban=%.1fk vs balanced=%.1fk", nUrb.UrbanFree, nBal.UrbanFree)
+	}
+	if !(nUrb.Treasury > nBal.Treasury+20.0) {
+		t.Fatalf("urban_crafts should raise coin revenue: treas=%.1f vs balanced=%.1f", nUrb.Treasury, nBal.Treasury)
+	}
+	gbBal := EstimateGrainBalance(nBal, wBal, 1.0, 0.0)
+	gbUrb := EstimateGrainBalance(nUrb, wUrb, 1.0, 0.0)
+	if !(gbUrb.Net < gbBal.Net-5.0) {
+		t.Fatalf("urban_crafts should absorb surplus grain production: urban net=%.1f vs balanced net=%.1f", gbUrb.Net, gbBal.Net)
+	}
+}

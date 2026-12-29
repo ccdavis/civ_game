@@ -537,8 +537,8 @@ func ReportOnWorks(world *WorldState, nation *Nation) WorksReport {
 	switch {
 	case n.UrbanFree > 350.0 && cov < 0.55:
 		r.Highlight = "Crowded quarters are outgrowing our aqueducts and sewers; squalor invites pestilence."
-	case n.GrainStores >= n.GranaryCapacity()*0.90 && gb.Net >= 20.0:
-		r.Highlight = "Public granaries are nearly full; build more granaries, sell excess grain on the market, or trade with grain-hungry realms to prevent spoilage."
+	case n.GrainStores >= n.GranaryCapacity()*0.90 && gb.Net >= 15.0:
+		r.Highlight = "Public granaries are nearly full; sell excess grain, trade with grain-hungry realms, rest the fields, or charter towns and workshops to move labor out of farming."
 	case n.Greer.Canals >= 14.0 && world != nil && world.ClimatePhase == "Arid Drift":
 		r.Highlight = "Our irrigation canals and dikes are cushioning the dry years."
 	case n.Greer.Aqueducts >= 14.0 && m < safeMargin:

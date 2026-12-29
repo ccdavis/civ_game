@@ -754,7 +754,7 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 		if gb.Net < 0 || p.GrainStores < 30.0 {
 			c.println(c.Style.Dim("    Food levers: Buy Grain [6], Invest in Farmlands [7], sign Trade Pacts with surplus realms, research Agronomy, end wars, or disband excess troops."))
 		} else if p.GrainStores >= p.GranaryCapacity()*0.88 && gb.Net >= 15.0 {
-			c.println(c.Style.Dim("    Surplus levers: Sell Excess Grain [10], Build Public Granaries [11], or sign Trade Pacts with grain-hungry realms."))
+			c.println(c.Style.Dim("    Surplus levers: Sell Excess Grain [10], Build Public Granaries [11], trade with hungry realms, or shift labor in Land & Farms [2] (fallow_restoration / urban_crafts)."))
 		}
 		agDone := ""
 		if slices.Contains(w.TurnActionsUsed, "ag_invest") {
@@ -780,7 +780,7 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 			focusTag = ", focus: " + pol.WorksFocus
 		}
 		c.printf("  [1] Tax Level:        %s  (low / moderate / heavy / punitive)\n", c.Style.Bold(pol.TaxLevel))
-		c.printf("  [2] Land & Farms:     %s  (favor_smallholders / balanced / favor_estates / fallow_restoration)\n", c.Style.Bold(pol.LandPolicy))
+		c.printf("  [2] Land & Farms:     %s  (favor_smallholders / balanced / favor_estates / fallow_restoration / urban_crafts)\n", c.Style.Bold(pol.LandPolicy))
 		c.printf("  [3] Roads & Works:    %s  (%s%s; Stance, Focus, Repairs & Major Works)\n", c.Style.Bold(pol.CapitalStance), worksNote, focusTag)
 		c.printf("  [4] Slavery Policy:   %s  (expand_slavery / status_quo / restrict_manumit)\n", c.Style.Bold(pol.SlaveryPolicy))
 		c.printf("  [5] Coinage Standard: %s  (sound_coin / mild_debase / heavy_debase)\n", c.Style.Bold(pol.CoinPolicy))
@@ -808,7 +808,8 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 				{"favor_smallholders", "Favor Smallholders — shields freeholding farmers, the citizen levy, and the topsoil."},
 				{"balanced", "Balanced — allows freeholding villages and senatorial estates to stand side by side."},
 				{"favor_estates", "Favor Large Estates — yields more grain and tax in the short run, while wearing down the soil and swallowing small farms."},
-				{"fallow_restoration", "Fallow & Soil Restoration — reduces this year's harvest by 12%, while restoring tired soil and sparing the woodlands."},
+				{"fallow_restoration", "Fallow & Soil Restoration — reduces this year's harvest by 15%, while restoring tired soil and sparing the woodlands."},
+				{"urban_crafts", "Charter Towns & Workshops — shifts surplus farmers into urban crafts, lifting coin and scholarship while trimming excess harvests."},
 			}, pol.LandPolicy)
 		case "3":
 			c.menuWorks(w, p)

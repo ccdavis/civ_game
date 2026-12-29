@@ -190,24 +190,27 @@ func computeDomesticGrain(nation *Nation, world *WorldState, weatherMult, warDis
 
 	fallowMult := 1.0
 	if p.LandPolicy == "fallow_restoration" {
-		fallowMult = 0.88
+		fallowMult = 0.85
+	} else if p.LandPolicy == "urban_crafts" {
+		fallowMult = 0.94
 	}
-	estateYieldMult := 1.0 + nation.EstateShare*0.16
-	canalYield := 1.0 + math.Min(0.22, g.Canals*0.008)
+	estateYieldMult := 1.0 + nation.EstateShare*0.10
+	canalYield := 1.0 + math.Min(0.16, g.Canals*0.0055)
 	effWeather := effectiveWeather(weatherMult, g.Canals)
 
-	// Finite arable land per province: excess rural hands beyond 300k/province till marginal plots
+	// Finite arable land per province: excess rural hands beyond 270k/province till marginal plots
 	ruralWorkers := nation.Smallholders + nation.Slaves
-	arableCap := math.Max(300.0, float64(max(1, nation.Provinces))*300.0)
+	arableCap := math.Max(270.0, float64(max(1, nation.Provinces))*270.0)
 	crowdMult := 1.0
 	if ruralWorkers > arableCap {
-		effWorkers := arableCap + math.Pow(ruralWorkers-arableCap, 0.72)*math.Pow(10.0, 0.28)
+		effWorkers := arableCap + math.Pow(ruralWorkers-arableCap, 0.65)*math.Pow(10.0, 0.35)
 		crowdMult = effWorkers / ruralWorkers
 	}
 
-	grainHarvest := (nation.Smallholders*0.165 + nation.Slaves*(0.145+0.045*nation.EstateShare)) *
-		(g.SoilFertility / 82.0) *
-		(1.0 + float64(t.Agronomy)*0.085) *
+	soilMult := 0.42 + 0.58*(g.SoilFertility/80.0)
+	grainHarvest := (nation.Smallholders*0.143 + nation.Slaves*(0.122+0.030*nation.EstateShare)) *
+		soilMult *
+		(1.0 + float64(t.Agronomy)*0.055) *
 		canalYield *
 		effWeather *
 		fallowMult *
@@ -231,7 +234,7 @@ func computeDomesticGrain(nation *Nation, world *WorldState, weatherMult, warDis
 
 	_, mountedGrain, _ := MountedUpkeep(nation)
 	armyGrain := (float64(nation.StandingTroops)/1000.0)*doc.UpkeepGrainPerK + campGrain + mountedGrain
-	popGrainNeed := nation.TotalPopulation() * 0.088
+	popGrainNeed := nation.Smallholders*0.098 + nation.UrbanFree*0.115 + nation.Slaves*0.090
 	_, prisonerGrain := nation.PrisonerUpkeep()
 	totalNeed := popGrainNeed + armyGrain + prisonerGrain
 
@@ -431,12 +434,12 @@ func ComputeWorldTradeFlows(world *WorldState, weatherOverrides map[string]float
 		// Route transport capacity (harbors carry sea grain, roads carry overland grain)
 		var baseCap float64
 		if nExp.IsCoastal && nImp.IsCoastal {
-			baseCap = 20.0 * (1.0 + math.Min(0.28, (pExp.g.Harbors+pImp.g.Harbors)*0.006))
+			baseCap = 24.0 * (1.0 + math.Min(0.28, (pExp.g.Harbors+pImp.g.Harbors)*0.006))
 			if !nExp.IsIsland && !nImp.IsIsland {
 				baseCap *= 1.0 + math.Min(0.16, (pExp.g.Roads+pImp.g.Roads)*0.004)
 			}
 		} else {
-			baseCap = 15.0 * (1.0 + math.Min(0.32, (pExp.g.Roads+pImp.g.Roads)*0.008))
+			baseCap = 18.0 * (1.0 + math.Min(0.32, (pExp.g.Roads+pImp.g.Roads)*0.008))
 		}
 		if nExp.Greer.SoilFertility >= 82.0 {
 			baseCap *= 1.12
@@ -745,6 +748,9 @@ func EstimateGreerBreakdown(nation *Nation, world *WorldState, weatherMult float
 
 	farmLabor := nation.Smallholders*0.095 + nation.Slaves*(0.078+0.030*nation.EstateShare)
 	urbanLabor := nation.UrbanFree * (0.115 + 0.018*float64(t.Mechanics))
+	if nation.Policy.LandPolicy == "urban_crafts" {
+		urbanLabor *= 1.08
+	}
 	capProductivity := math.Pow(g.Capital, 0.70) * 1.45
 
 	techMult := 1.0 + float64(t.Agronomy)*0.06 + float64(t.Mechanics)*0.055 + float64(t.Civic)*0.04
@@ -893,8 +899,12 @@ func EstimateArmyCoinBudget(nation *Nation, world *WorldState) float64 {
 	harborBonus := math.Min(0.24, g.Harbors*0.008)
 	indMult := 1.0 + float64(nation.Industriousness-6)*0.025
 
+	urbanCraftMult := 1.0
+	if p.LandPolicy == "urban_crafts" {
+		urbanCraftMult = 1.12
+	}
 	ruralCoin := nation.Smallholders * 0.065 * (0.25 + 0.75*nation.Monetization) * (1.0 + roadBonus)
-	urbanCoin := nation.UrbanFree * (0.175 + 0.022*float64(t.Mechanics)) * (0.45 + 0.55*nation.Monetization) * indMult * (1.0 + harborBonus)
+	urbanCoin := nation.UrbanFree * (0.175 + 0.022*float64(t.Mechanics)) * (0.45 + 0.55*nation.Monetization) * indMult * (1.0 + harborBonus) * urbanCraftMult
 	estateCoin := nation.Slaves * nation.EstateShare * 0.115 * (0.35 + 0.65*nation.Monetization)
 	mineCoin := (g.MineReserves/75.0)*42.0*(0.5+0.5*nation.Monetization)*(1.0+roadBonus) +
 		float64(world.ProvinceCountsByKind(nation.ID)["mining"])*3.5
@@ -956,6 +966,17 @@ func (n *Nation) SustainableTroops(world *WorldState) int {
 	if availCoin > 0 && doc.UpkeepCoinPerK > 0 {
 		coinCap = int((availCoin / doc.UpkeepCoinPerK) * 1000.0)
 	}
+	// Coastal and trading realms can spend surplus coin to buy sea/caravan grain for their people and garrisons.
+	if (n.IsCoastal || len(world.TradePartnersOf(n.ID)) > 0) && availCoin > 0 {
+		gPrice := math.Max(1.0, GrainPrice(n, world))
+		effectiveCoin := availCoin + availGrain*gPrice
+		if effectiveCoin > 0 && (doc.UpkeepCoinPerK+doc.UpkeepGrainPerK*gPrice) > 0 {
+			combinedCap := int((effectiveCoin / (doc.UpkeepCoinPerK + doc.UpkeepGrainPerK*gPrice)) * 1000.0)
+			if combinedCap > grainCap {
+				grainCap = combinedCap
+			}
+		}
+	}
 	return max(0, min(maxPool, min(grainCap, coinCap)))
 }
 
@@ -996,6 +1017,8 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 	case "favor_smallholders":
 		soilRegen += 0.6
 		soilDrain *= 0.90
+	case "urban_crafts":
+		soilDrain *= 0.94
 	case "favor_estates":
 		soilDrain *= 1.18
 	}
@@ -1112,8 +1135,12 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 	harborBonus := math.Min(0.24, g.Harbors*0.008)
 	indMult := 1.0 + float64(nation.Industriousness-6)*0.025
 
+	urbanCraftMult := 1.0
+	if p.LandPolicy == "urban_crafts" {
+		urbanCraftMult = 1.12
+	}
 	ruralCoin := nation.Smallholders * 0.065 * (0.25 + 0.75*nation.Monetization) * (1.0 + roadBonus)
-	urbanCoin := nation.UrbanFree * (0.175 + 0.022*float64(t.Mechanics)) * (0.45 + 0.55*nation.Monetization) * indMult * (1.0 + harborBonus)
+	urbanCoin := nation.UrbanFree * (0.175 + 0.022*float64(t.Mechanics)) * (0.45 + 0.55*nation.Monetization) * indMult * (1.0 + harborBonus) * urbanCraftMult
 	estateCoin := nation.Slaves * nation.EstateShare * 0.115 * (0.35 + 0.65*nation.Monetization)
 	mineCoin := (g.MineReserves/75.0)*42.0*(0.5+0.5*nation.Monetization)*(1.0+roadBonus) +
 		float64(world.ProvinceCountsByKind(nation.ID)["mining"])*3.5
@@ -1382,10 +1409,10 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 	if !famine {
 		fillRatio := Clamp(nation.GrainStores/math.Max(1.0, capLimit), 0.0, 1.0)
 		surplusRatio := preOverflowNet / math.Max(20.0, grainEst.PopNeed)
-		if surplusRatio > 0.10 || fillRatio > 0.55 {
-			abundanceBirthBoost = Clamp(math.Max(0.0, surplusRatio-0.10)*0.017, 0.0, 0.011) +
-				Clamp(math.Max(0.0, fillRatio-0.55)*0.014, 0.0, 0.006)
-			abundanceDeathCut := Clamp(math.Max(0.0, surplusRatio-0.10)*0.003+math.Max(0.0, fillRatio-0.60)*0.003, 0.0, 0.0025)
+		if surplusRatio > 0.06 || fillRatio > 0.55 {
+			abundanceBirthBoost = Clamp(math.Max(0.0, surplusRatio-0.06)*0.028, 0.0, 0.012) +
+				Clamp(math.Max(0.0, fillRatio-0.55)*0.015, 0.0, 0.006)
+			abundanceDeathCut := Clamp(math.Max(0.0, surplusRatio-0.06)*0.005+math.Max(0.0, fillRatio-0.60)*0.003, 0.0, 0.0025)
 			freeBirthRate += abundanceBirthBoost
 			freeDeathRate = math.Max(0.012, freeDeathRate-abundanceDeathCut)
 		}
@@ -1433,7 +1460,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		nation.Smallholders = math.Max(40.0, nation.Smallholders+birthsSmall-deathsSmall)
 		nation.UrbanFree = math.Max(20.0, nation.UrbanFree+birthsUrban-deathsUrban)
 		nation.Slaves = math.Max(0.0, nation.Slaves+birthsSlaves-deathsSlaves)
-		// Cheap abundant grain & crowded rural lands draw surplus country folk into the cities
+		// Cheap abundant grain, crowded rural lands, or active town charters draw surplus country folk into the cities
 		ruralDensity := (nation.Smallholders + nation.Slaves) / math.Max(1.0, float64(max(1, nation.Provinces)))
 		migRate := 0.0
 		if abundanceBirthBoost >= 0.005 {
@@ -1442,9 +1469,16 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		if ruralDensity > 240.0 {
 			migRate += math.Min(0.014, (ruralDensity-240.0)*0.00012)
 		}
+		if p.LandPolicy == "urban_crafts" {
+			migRate += 0.022
+		}
 		if migRate > 0 && nation.Smallholders > 120.0 {
 			// Healthy, well-watered towns attract rural migrants; pestilent unsewered slums repel them
-			migRate *= Clamp(cov, 0.15, 1.15)
+			covFloor := 0.15
+			if p.LandPolicy == "urban_crafts" {
+				covFloor = 0.35
+			}
+			migRate *= Clamp(cov, covFloor, 1.15)
 			migrated := math.Min(nation.Smallholders-120.0, nation.Smallholders*migRate)
 			nation.Smallholders -= migrated
 			nation.UrbanFree += migrated
@@ -1573,8 +1607,12 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 	world.SyncCaptiveMaps()
 
 	// Gradual monetization drift
+	craftMonet := 0.0
+	if p.LandPolicy == "urban_crafts" {
+		craftMonet = 0.04
+	}
 	targetMonet := Clamp(
-		0.15+(nation.UrbanFree/math.Max(1.0, nation.TotalPopulation()))*0.65+float64(t.Civic)*0.05+float64(len(world.TradePartnersOf(nation.ID)))*0.04+math.Min(0.09, g.Roads*0.003),
+		0.15+(nation.UrbanFree/math.Max(1.0, nation.TotalPopulation()))*0.65+float64(t.Civic)*0.05+float64(len(world.TradePartnersOf(nation.ID)))*0.04+math.Min(0.09, g.Roads*0.003)+craftMonet,
 		0.12,
 		0.82,
 	)

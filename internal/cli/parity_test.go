@@ -160,6 +160,7 @@ func TestEveryCouncilOrderWorksInBothAlike(t *testing.T) {
 	}{
 		{"tax", func(s *web.GameSession) { s.SetDomesticPolicy("tax_level", "low") }, []string{"1", "1", "1", "0"}},
 		{"land", func(s *web.GameSession) { s.SetDomesticPolicy("land_policy", "fallow_restoration") }, []string{"1", "2", "4", "0"}},
+		{"land urban crafts", func(s *web.GameSession) { s.SetDomesticPolicy("land_policy", "urban_crafts") }, []string{"1", "2", "5", "0"}},
 		{"works", func(s *web.GameSession) { s.SetDomesticPolicy("capital_stance", "maintain") }, []string{"1", "3", "1", "2", "0", "0"}},
 		{"works focus", func(s *web.GameSession) { s.SetDomesticPolicy("works_focus", "aqueducts") }, []string{"1", "3", "2", "4", "0", "0"}},
 		{"commission work", func(s *web.GameSession) { s.DomesticAction("commission_work", "aqueducts") }, []string{"1", "3", "4", "3", "0", "0"}},

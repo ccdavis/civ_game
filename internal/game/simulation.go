@@ -306,6 +306,7 @@ func BuyGrain(nation *Nation, world *WorldState, amountK float64) (bool, string)
 	if !(amountK > 0) { // also refuses NaN, which the terminal would read from "nan"
 		return false, "Grain amount must be positive."
 	}
+	isPlayer := world != nil && nation.ID == world.PlayerID
 	sev, blockaderID := NavalBlockadeSeverity(nation, world)
 	tightIslandBlockade := nation.IsIsland && sev >= 0.55
 	if tightIslandBlockade {
@@ -319,7 +320,7 @@ func BuyGrain(nation *Nation, world *WorldState, amountK float64) (bool, string)
 				bName, sev*100,
 			)
 		}
-		if world != nil && slices.Contains(world.TurnActionsUsed, "blockade_grain") {
+		if isPlayer && slices.Contains(world.TurnActionsUsed, "blockade_grain") {
 			return false, fmt.Sprintf(
 				"Blockade-runners have already slipped one grain cargo past %s this year; no second convoy can get through.",
 				bName,
@@ -341,7 +342,7 @@ func BuyGrain(nation *Nation, world *WorldState, amountK float64) (bool, string)
 	}
 	nation.Treasury -= cost
 	nation.GrainStores += buyAmt
-	if tightIslandBlockade && world != nil {
+	if tightIslandBlockade && isPlayer {
 		world.TurnActionsUsed = append(world.TurnActionsUsed, "blockade_grain")
 	}
 	return true, fmt.Sprintf(

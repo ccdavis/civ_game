@@ -73,19 +73,34 @@ func RunAIDomesticPolicy(nation *Nation, world *WorldState, rng *RNG) []string {
 		}
 	}
 
-	// 1d. Dedicated granaries or market grain sales when granaries are nearly overflowing.
-	if nation.GrainStores >= nation.GranaryCapacity()*0.90 {
+	// 1d. Dedicated granaries, grain purchases, or market sales.
+	gb := EstimateGrainBalance(nation, world, 1.0, -1.0)
+	if gb.Net < 0 && nation.GrainStores+gb.Net < 35.0 && nation.Treasury > 65.0 {
+		buyAmt := 40.0
+		sev, _ := NavalBlockadeSeverity(nation, world)
+		if nation.IsIsland && sev >= 0.55 {
+			buyAmt = 20.0
+		} else if nation.Treasury < 120.0 {
+			buyAmt = 20.0
+		}
+		BuyGrain(nation, world, buyAmt)
+		gb = EstimateGrainBalance(nation, world, 1.0, -1.0)
+	} else if nation.GrainStores >= nation.GranaryCapacity()*0.90 {
 		if nation.Treasury > 140.0 && nation.Granaries < 4 && g.Forests > 30.0 {
 			BuildGranaries(nation, nil)
-		} else if gb := EstimateGrainBalance(nation, world, 1.0, -1.0); gb.Net > 25.0 {
+		} else if gb.Net > 20.0 {
 			excess := math.Min(60.0, math.Max(15.0, (nation.GrainStores+gb.Net)-nation.GranaryCapacity()))
 			SellGrain(nation, world, excess)
 		}
 	}
 
 	// 2. Land & Soil stewardship
-	if g.SoilFertility < 55.0 && nation.GrainStores > 60.0 {
+	if g.SoilFertility < 58.0 && nation.GrainStores > 55.0 {
 		p.LandPolicy = "fallow_restoration"
+	} else if nation.GrainStores >= nation.GranaryCapacity()*0.88 && gb.Net > 18.0 && g.SoilFertility < 95.0 {
+		p.LandPolicy = "fallow_restoration"
+	} else if nation.GrainStores >= nation.GranaryCapacity()*0.88 && gb.Net > 22.0 && cov >= 0.70 && nation.Smallholders > nation.UrbanFree*1.15 {
+		p.LandPolicy = "urban_crafts"
 	} else if (nation.ID == "kratos" || nation.ID == "qart_melqart") && nation.GrainStores < 70.0 {
 		p.LandPolicy = "favor_estates"
 	} else if (nation.ID == "veldria" || nation.ID == "orestia") && nation.EstateShare > 0.42 {

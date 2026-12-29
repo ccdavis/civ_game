@@ -97,7 +97,8 @@
           ["favor_smallholders", "Favour smallholders", "Protects freeholding villages, the citizen levy, and the topsoil."],
           ["balanced", "Balanced", "Smallholdings and senatorial estates side by side."],
           ["favor_estates", "Favour great estates", "Raises near-term grain and tax, while wearing out the soil and swallowing small farms."],
-          ["fallow_restoration", "Rest the fields", "Lighter harvest this year in exchange for strong recovery of the soil."],
+          ["fallow_restoration", "Rest the fields", "Trims this year's harvest (-15%) in exchange for strong recovery of the soil and woodlands."],
+          ["urban_crafts", "Charter towns and workshops", "Draws surplus farmers into urban crafts and markets: lifts coin revenue, coinage, and scholarship while trimming excess harvests, though growing quarters need aqueducts."],
         ], "policy", "land_policy") + `<h2 class="group-title">This year</h2><div role="list" class="choices">
           ${choice({ key: key(), label: "Improve the farmland", note: agNote, act: "domestic", a: "ag_invest", disabled: used(p, "ag_invest") || agMax, cls: "opt" })}
         </div>`,
@@ -204,10 +205,12 @@
           ? `<div class="said warn">Enemy warships off our coast have driven up the cost of imported grain and hurt export prices.</div>` : "");
       const marketBanner = p.grain_market_note
         ? `<div class="said ${p.grain_market_note.includes("glutted") ? "warn" : ""}">${esc(p.grain_market_note)}</div>` : "";
+      const fullGranaryBanner = p.grain_stores >= p.granary_capacity * 0.90 && p.grain_est_net >= 15
+        ? `<div class="said">Granaries are nearly full and surplus grain will spoil. Besides selling grain or building storehouses here, you can trade with grain-hungry realms, hold festivals, field larger forces, or shift labour out of farming under Land and farms (rest the fields or charter towns and workshops).</div>` : "";
       const granStatus = `The granaries hold ${kilo(p.grain_stores)} of ${kilo(p.granary_capacity)} (${p.granaries > 0 ? `${p.granaries} dedicated ${p.granaries === 1 ? "storehouse" : "storehouses"} built` : "no extra storehouses built yet"}), ${p.grain_est_net >= 0 ? "gaining" : "losing"} about ${kilo(Math.abs(p.grain_est_net))} a year.${p.grain_trade_pacts <= -2 ? ` Trade pacts currently carry ${kilo(-p.grain_trade_pacts)} surplus grain abroad for coin.` : p.grain_trade_pacts >= 2 ? ` Trade pacts currently bring in ${kilo(p.grain_trade_pacts)} grain.` : ""}`;
       return doorPage(ui, {
         title: "Granary and festival", who, status: granStatus,
-        body: `${blockadeBanner}${marketBanner}<h2 class="group-title">Storehouses and relief</h2><div role="list" class="choices">
+        body: `${blockadeBanner}${fullGranaryBanner}${marketBanner}<h2 class="group-title">Storehouses and relief</h2><div role="list" class="choices">
           ${choice({ key: key(), label: "Build public granaries", note: builtGran ? "New granaries were already built this year." : maxGran ? "Public granaries have reached their fullest extent." : `${int(p.granary_build_coin || 40)} ${p.currency_name} and 1.5 timber. Adds +${kilo(p.granary_build_gain || 60)} grain storage apart from other public works, with modest upkeep.`, act: "domestic", a: "build_granaries", disabled: builtGran || maxGran, cls: "opt" })}
           ${choice({ key: key(), label: "Hold a festival", note: used(p, "festival") ? "Held this year." : "55 coin and 12k grain. Restores civic spirit and eases servile unrest.", act: "domestic", a: "festival", disabled: used(p, "festival"), cls: "opt" })}
         </div><h2 class="group-title">Sell excess grain</h2><div role="list" class="choices">
@@ -222,7 +225,7 @@
       });
     }
 
-    const landWords = { favor_smallholders: "small farmers favoured", balanced: "land balanced", favor_estates: "great estates favoured", fallow_restoration: "fields resting" };
+    const landWords = { favor_smallholders: "small farmers favoured", balanced: "land balanced", favor_estates: "great estates favoured", fallow_restoration: "fields resting", urban_crafts: "towns and workshops chartered" };
     const worksWords = { expand: "building more", maintain: "keeping what we have", retrench: "letting some go" };
     const slaveWords = { expand_slavery: "Slavery expanding", status_quo: "Old slave laws", restrict_manumit: "Slavery restricted" };
     const taxWords = { low: "Low", moderate: "Moderate", heavy: "Heavy", punitive: "Punitive" };

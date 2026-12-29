@@ -241,7 +241,7 @@ func (g *GreerState) AdjustWork(kind string, delta float64) float64 {
 // PolicyState tracks a realm's domestic policy levers.
 type PolicyState struct {
 	TaxLevel      string `json:"tax_level"`                // low, moderate, heavy, punitive
-	LandPolicy    string `json:"land_policy"`              // favor_smallholders, balanced, favor_estates, fallow_restoration
+	LandPolicy    string `json:"land_policy"`              // favor_smallholders, balanced, favor_estates, fallow_restoration, urban_crafts
 	CapitalStance string `json:"capital_stance"`           // expand, maintain, retrench
 	WorksFocus    string `json:"works_focus,omitempty"`    // balanced, roads, canals, aqueducts, harbors
 	TechPatronage string `json:"tech_patronage"`           // none, modest, generous

@@ -367,12 +367,12 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 			Page: "works",
 			Text: fmt.Sprintf("Crowded quarters in %s are outgrowing our aqueducts and sewers; without fresh waterworks, fever and pestilence threaten.", p.Capital),
 		})
-	} else if p.GrainStores >= p.GranaryCapacity()*0.92 && gb.Net >= 20.0 {
+	} else if p.GrainStores >= p.GranaryCapacity()*0.92 && gb.Net >= 15.0 {
 		out = append(out, BriefItem{
 			Tone: "",
 			Door: "steward",
 			Page: "granary",
-			Text: "Our public granaries stand nearly full; surplus grain will spoil unless we build more granaries, sell excess on the market, or trade with grain-hungry realms.",
+			Text: "Our public granaries stand nearly full; surplus grain will spoil unless we sell excess, trade with grain-hungry realms, build granaries, or shift labor away from farming by resting the fields or chartering towns and workshops.",
 		})
 	}
 

@@ -445,7 +445,7 @@ func (s *GameSession) SetDomesticPolicy(field, value string) UIState {
 			s.setFeedbackLocked(false, "Invalid tax level.")
 		}
 	case "land_policy":
-		if slices.Contains([]string{"favor_smallholders", "balanced", "favor_estates", "fallow_restoration"}, value) {
+		if slices.Contains([]string{"favor_smallholders", "balanced", "favor_estates", "fallow_restoration", "urban_crafts"}, value) {
 			p.Policy.LandPolicy = value
 			s.setFeedbackLocked(true, fmt.Sprintf("Land & Agriculture Policy set to %s.", value))
 		} else {

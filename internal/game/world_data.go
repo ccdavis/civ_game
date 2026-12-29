@@ -821,7 +821,7 @@ func initialNations() map[string]*Nation {
 				CrisisType:      "none",
 			},
 			Tech:          TechState{Agronomy: 1, Mechanics: 1, Civic: 1, Philosophy: 2, Focus: "philosophy"},
-			Policy:        PolicyState{TaxLevel: "moderate", LandPolicy: "fallow_restoration", CapitalStance: "maintain", TechPatronage: "generous", SlaveryPolicy: "status_quo", CoinPolicy: "sound_coin"},
+			Policy:        PolicyState{TaxLevel: "moderate", LandPolicy: "balanced", CapitalStance: "maintain", TechPatronage: "generous", SlaveryPolicy: "status_quo", CoinPolicy: "sound_coin"},
 			RulerLocation: "capital",
 			Alive:         true,
 			LastWeather:   "Normal",

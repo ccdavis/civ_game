@@ -763,6 +763,8 @@ func runPeacefulYear(s *GameSession, st UIState, f *auditFindings) UIState {
 
 	if p.SoilFertility < 82 {
 		st = f.track("policy:land_fallow", s.SetDomesticPolicy("land_policy", "fallow_restoration"))
+	} else if p.GrainStores >= p.GranaryCapacity*0.85 && p.GrainEstNet > 18 && p.AqueductCoveragePct >= 70 && p.Smallholders > p.UrbanFree {
+		st = f.track("policy:land_urban_crafts", s.SetDomesticPolicy("land_policy", "urban_crafts"))
 	} else {
 		st = f.track("policy:land_smallholders", s.SetDomesticPolicy("land_policy", "favor_smallholders"))
 	}
@@ -824,10 +826,12 @@ func runPeacefulYear(s *GameSession, st UIState, f *auditFindings) UIState {
 	p = st.Player
 
 	// Granaries, grain market, festivals
-	if p.GrainStores < 40 && p.GrainEstNet < 0 && p.Treasury > 90 {
+	if p.GrainEstNet < 0 && p.GrainStores+p.GrainEstNet < 45 && p.Treasury > 80 {
 		amt := 40.0
 		if p.IsIsland && p.BlockadeSeverityPct >= 55 {
 			amt = 20.0
+		} else if p.GrainStores+p.GrainEstNet < 15 && p.Treasury > 180 {
+			amt = 80.0
 		}
 		st = f.track("domestic:buy_grain", s.BuyGrain(amt))
 	} else if p.GrainStores >= p.GranaryCapacity*0.85 && p.GrainEstNet > 10 {
