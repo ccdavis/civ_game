@@ -409,6 +409,10 @@ func CreateInitialNations() map[string]*Nation {
 	nations := initialNations()
 	for id, n := range nations {
 		n.Guile = defaultGuile[id]
+		if !ValidWorksFocus(n.Policy.WorksFocus) {
+			n.Policy.WorksFocus = "balanced"
+		}
+		n.Greer.SyncWorks(id)
 		n.Greer.Peak = n.Greer.Capital
 	}
 	return nations
@@ -445,6 +449,8 @@ func initialNations() map[string]*Nation {
 
 			DoctrineID:     "athenian",
 			StandingTroops: 4500,
+			FastCavalry:    200,
+			Chariots:       0,
 			Fleet:          65,
 			ArmyTraining:   70.0,
 			Fortifications: 65.0,
@@ -501,6 +507,8 @@ func initialNations() map[string]*Nation {
 
 			DoctrineID:     "roman",
 			StandingTroops: 6500,
+			FastCavalry:    500,
+			Chariots:       0,
 			Fleet:          22,
 			ArmyTraining:   76.0,
 			Fortifications: 62.0,
@@ -557,6 +565,8 @@ func initialNations() map[string]*Nation {
 
 			DoctrineID:     "spartan",
 			StandingTroops: 8200,
+			FastCavalry:    150,
+			Chariots:       0,
 			Fleet:          10,
 			ArmyTraining:   92.0,
 			Fortifications: 58.0,
@@ -613,6 +623,8 @@ func initialNations() map[string]*Nation {
 
 			DoctrineID:     "persian",
 			StandingTroops: 10500,
+			FastCavalry:    1400,
+			Chariots:       24,
 			Fleet:          30,
 			ArmyTraining:   68.0,
 			Fortifications: 68.0,
@@ -669,6 +681,8 @@ func initialNations() map[string]*Nation {
 
 			DoctrineID:     "carthaginian",
 			StandingTroops: 7000,
+			FastCavalry:    900,
+			Chariots:       0,
 			Fleet:          60,
 			ArmyTraining:   73.0,
 			Fortifications: 72.0,
@@ -725,6 +739,8 @@ func initialNations() map[string]*Nation {
 
 			DoctrineID:     "frontier",
 			StandingTroops: 4200,
+			FastCavalry:    450,
+			Chariots:       14,
 			Fleet:          12,
 			ArmyTraining:   62.0,
 			Fortifications: 48.0,
@@ -781,6 +797,8 @@ func initialNations() map[string]*Nation {
 
 			DoctrineID:     "macedonian",
 			StandingTroops: 5000,
+			FastCavalry:    400,
+			Chariots:       28,
 			Fleet:          18,
 			ArmyTraining:   74.0,
 			Fortifications: 70.0,

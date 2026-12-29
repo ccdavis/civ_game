@@ -11,9 +11,21 @@
     const camp = p.ruler_campaign;
     const key = keys();
     const letter = (ui.deputy_report || []).map((l) => `<div class="said">${esc(l)}</div>`).join("");
+    const mountedBits = camp ? [
+      camp.cavalry_committed > 0 ? `${int(camp.cavalry_committed)} horsemen` : "",
+      camp.chariots_committed > 0 ? `${camp.chariots_committed} ${camp.chariots_committed === 1 ? "chariot" : "chariots"}` : "",
+    ].filter(Boolean).join(" and ") : "";
+    const supLvl = camp && camp.supply_level > 0 ? camp.supply_level : 100;
+    const supMode = camp && camp.supply_mode === "forage" ? "forage" : "depot";
+    const supNote = camp
+      ? (supLvl < 38 ? " Provisions are critically low; soldiers risk starvation unless supply lines are secured or the host forages."
+        : supLvl < 65 ? " Provisions are running thin."
+        : "")
+      : "";
     const body = camp ? `
       ${letter}
-      <p class="sentence">You are with ${int(camp.troops_committed)} soldiers in the field against ${esc(camp.defender_name)}.${camp.progress > 0 ? ` The campaign is ${Math.round(camp.progress)}% won.` : ""}</p>
+      <p class="sentence">You are with ${int(camp.troops_committed)} soldiers${mountedBits ? ` and ${mountedBits}` : ""} in the field against ${esc(camp.defender_name)}.${camp.progress > 0 ? ` The campaign is ${Math.round(camp.progress)}% won.` : ""}${supNote}</p>
+      <div class="form-line"><span aria-hidden="true">Provisions</span><span class="seg" role="group" aria-label="Provisions"><button type="button" class="btn ${supMode === "depot" ? "on" : ""}" aria-pressed="${supMode === "depot" ? "true" : "false"}" data-act="campSupply" data-a="${esc(camp.id)}:depot">Supply from home</button><button type="button" class="btn ${supMode === "forage" ? "on" : ""}" aria-pressed="${supMode === "forage" ? "true" : "false"}" data-act="campSupply" data-a="${esc(camp.id)}:forage">Live off the land</button></span></div>
       <div role="list" class="choices">
         ${choice({ key: key(), label: "Stay with the army", note: "Command it yourself this year.", act: "fieldCamp", a: "stay", cls: "opt" })}
         ${choice({ key: key(), label: "Ride home", note: `Leave the army to Gen. ${camp.general_name}.`, act: "fieldCamp", a: "ride_home", cls: "opt" })}
@@ -48,7 +60,7 @@
     } else if (pr.kind === "envoy") {
       // The engine words these, so the terminal and the browser offer the same two answers.
       rows = choice({ key: key(), label: pr.accept_label || "Accept", act: "answer", a: "bool", b: "1" })
-        + choice({ key: key(), label: pr.refuse_label || "Refuse", note: "They will not ask again for some years.", act: "answer", a: "bool", b: "" });
+        + choice({ key: key(), label: pr.refuse_label || "Refuse", note: pr.envoy_kind === "tribute" ? "" : "They will not ask again for some years.", act: "answer", a: "bool", b: "" });
     } else if (pr.kind === "post_visit") {
       rows = choice({ key: key(), label: "Stay with the army", act: "answer", a: "bool", b: "1" })
         + choice({ key: key(), label: "Ride home", act: "answer", a: "bool", b: "" });
@@ -120,8 +132,20 @@
     const doc = (state.catalogs?.doctrines || []).find((d) => d.id === side.DoctrineID);
     const bits = [];
     if (side.MilitiaTroops > 0) bits.push(`${int(Math.max(0, side.Troops - side.MilitiaTroops))} regular soldiers and ${int(side.MilitiaTroops)} militia`);
+    if (side.FastCavalry > 0) bits.push(`${int(side.FastCavalry)} fast horsemen`);
+    if (side.Chariots > 0) bits.push(`${side.Chariots} ${side.Chariots === 1 ? "war-chariot" : "war-chariots"}`);
     if (first) bits.push(`${words.drill(side.Training)}${doc ? `, ${doc.name}` : ""}`);
     if (first && side.Fortifications > 0) bits.push(`behind ${words.forts(side.Fortifications)} walls`);
+    const coh = side.Cohesion > 0 ? Math.round(side.Cohesion) : 100;
+    const fat = Math.round(side.Fatigue || 0);
+    if (coh < 85) {
+      const orderWord = coh < 50 ? "in severe disorder" : coh < 68 ? "ranks disordered" : "ranks shaken";
+      bits.push(`${orderWord} (cohesion ${coh})`);
+    }
+    if (fat >= 25) {
+      const wearWord = fat >= 55 ? "exhausted" : fat >= 38 ? "growing weary" : "winded";
+      bits.push(`${wearWord} (fatigue ${fat})`);
+    }
     const awayText = away > 0 ? ` Another ${int(away)} of our soldiers are away on campaign or on the homeward march, unable to reach this field.` : "";
     return bits.length || awayText ? `<p class="soft">${bits.length ? `${esc(name)}: ${esc(bits.join("; "))}.` : ""}${awayText}</p>` : "";
   }
@@ -134,8 +158,9 @@
     const brief = pr.briefing || [];
     const odds = brief.find((b) => b.startsWith("Battle Factors"));
     const sea = brief.find((b) => b.startsWith("NAVAL"));
+    const weather = me.Weather && me.Weather !== "Normal" ? me.Weather : "";
     return single(page({
-      head: `<h1>${esc(pr.title)}</h1>`,
+      head: `<h1>${esc(pr.title)}</h1>${weather ? `<p class="who">Weather on the field: ${esc(weather)}.</p>` : ""}`,
       body: `
         ${pr.round_num === 1 ? (pr.alerts || []).map((a) => `<div class="said bad">${esc(a)}</div>`).join("") : ""}
         ${pr.round_num === 1 && sea ? `<div class="said warn">${esc(sea.replace(/^NAVAL CLASH:\s*/, "At sea: "))}</div>` : ""}
@@ -145,7 +170,7 @@
         ${pr.is_militia_force ? `<p class="soft">Irregular citizen militia form the bulk of our host; close-order maneuvers are beyond them.</p>` : ""}
         <div class="said good"><span class="by">${esc(pr.advice_header)}</span> ${esc(pr.advice_text)}</div>
         <h2 class="sr-only">Choose a tactic</h2>
-        <div role="list" class="choices tactics${first ? "" : " later"}">
+        <div role="list" class="choices tactics${first ? "" : " later"}${(pr.tactics || []).length > 6 ? " many" : ""}">
           ${(pr.tactics || []).map((t) => choice({
             key: key(), label: t.name, stacked: true, flag: t.advised ? "advised" : "",
             noteHTML: `<span class="desc">${esc(t.desc)} </span>${t.hint ? `<span class="hint">${esc(t.hint.replace(/\s*\|\s*/g, ". "))}.</span>` : ""}`,

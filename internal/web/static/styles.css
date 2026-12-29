@@ -438,6 +438,18 @@ details li { margin-bottom: 3px; }
 }
 .briefing .said { padding-top: 2px; padding-bottom: 2px; flex: none; }
 
+/* Non-collapsing list of advisor observations inside door sub-pages (e.g. public works). */
+.works-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: none;
+}
+.works-list .said { padding-top: 1px; padding-bottom: 1px; font-size: 0.95em; }
+
 /* ---------- Title ---------- */
 
 .title-mark {
@@ -533,6 +545,9 @@ details li { margin-bottom: 3px; }
 .tactics { display: grid; grid-template-columns: 1fr 1fr; column-gap: 20px; }
 .tactics .choice { border-bottom: none; padding: 5px 8px; }
 .tactics .choice .note { font-size: 0.9em; line-height: 1.35; }
+.tactics.many .choice { padding: 3px 8px; }
+.tactics.many .choice .note { font-size: 0.86em; line-height: 1.28; }
+.tactics.many .choice .desc { display: none; } /* 7 tactics fit above the fold with hints intact */
 .tactics.later .choice .desc { display: none; } /* told once, in the first round */
 .tactics .choice.advised { box-shadow: inset 3px 0 0 var(--tyrian); background: var(--stone-shade); }
 

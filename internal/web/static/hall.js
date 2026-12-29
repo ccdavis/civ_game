@@ -41,7 +41,7 @@
 
     const doorNames = { steward: "See the steward", scholars: "See the scholars", marshal: "See the marshal", envoys: "See the envoys", temple: "Go to the temple" };
     const urgency = { bad: "Urgent. ", warn: "", good: "" };
-    const briefing = shown.map((b) => `<li class="said ${esc(b.tone)}"><span class="sr-only">${urgency[b.tone] || ""}</span>${esc(b.text)}${b.door ? ` <button type="button" class="link" data-act="door" data-a="${esc(b.door)}" data-b="${esc(b.page || "")}" data-fid="brief:${esc(b.door)}:${esc(b.text.slice(0, 24))}">${b.page === "works" ? "See the public works" : doorNames[b.door]}</button>` : ""}</li>`).join("");
+    const briefing = shown.map((b) => `<li class="said ${esc(b.tone)}"><span class="sr-only">${urgency[b.tone] || ""}</span>${esc(b.text)}${b.door ? ` <button type="button" class="link" data-act="door" data-a="${esc(b.door)}" data-b="${esc(b.page || "")}" data-fid="brief:${esc(b.door)}:${esc(b.text.slice(0, 24))}">${b.page === "works" || b.page === "works_projects" ? "See the public works" : b.page === "field" ? "See armies in the field" : b.page === "officers" ? "See commanders" : doorNames[b.door]}</button>` : ""}</li>`).join("");
 
     const html = page({
           cls: "hall",
@@ -109,12 +109,21 @@
             `${kilo(p.total_pop)} people: ${kilo(p.smallholders)} farmers, ${kilo(p.urban_free)} townsfolk and ${kilo(p.slaves)} slaves.`,
             `The people are ${words.order(p.stability)}. Unrest among the slaves is ${words.unrest(p.slave_unrest)}.`,
             p.works.state,
+            p.works.highlight || "",
             `Soil ${land(p.soil_fertility)}, forests ${land(p.forests)}, mines ${land(p.mine_reserves)}.`,
+            p.deputy.loyalty < 55 ? `${K.titled(p.deputy)} appears ${words.loyalty(p.deputy.loyalty)}.` : "",
           ])}
           ${pillar("Army and fleet", army, [
-            `${int(p.standing_troops)} soldiers under arms, ${words.drill(p.army_training)}. ${p.standing_troops > p.sustainable_troops ? `This exceeds the ~${int(p.sustainable_troops)} the realm can readily sustain.` : `The realm can readily sustain roughly ${int(p.sustainable_troops)}.`}`,
+            (() => {
+              const mnt = [
+                p.fast_cavalry > 0 ? `${int(p.fast_cavalry)} fast horsemen` : "",
+                p.chariots > 0 ? `${p.chariots} ${p.chariots === 1 ? "war-chariot" : "war-chariots"}` : "",
+              ].filter(Boolean).join(" and ");
+              return `${int(p.standing_troops)} soldiers${mnt ? ` (${mnt})` : ""}, ${words.drill(p.army_training)}. ${p.standing_troops > p.sustainable_troops ? `This exceeds the ~${int(p.sustainable_troops)} the realm can readily sustain.` : `The realm can readily sustain roughly ${int(p.sustainable_troops)}.`}`;
+            })(),
             `${p.fleet} warships. The fortifications are ${words.forts(p.fortifications)}.`,
-            `Gen. ${p.general.name} commands in the field.`,
+            p.blockade_severity_pct >= 15 && p.blockader_name ? `Warships of ${p.blockader_name} blockade our ports, choking sea trade and fisheries.` : "",
+            `Gen. ${p.general.name} commands in the field${p.general.loyalty >= 82 || p.general.loyalty < 55 ? ` (${words.loyalty(p.general.loyalty)})` : ""}.`,
             `We hold ${p.provinces} ${p.provinces === 1 ? "province" : "provinces"}: ${list(p.province_names || [])}.`,
             (p.incoming_campaigns || []).length ? `${list(p.incoming_campaigns.map((c) => c.attacker_name))} ${p.incoming_campaigns.length === 1 ? "marches" : "march"} on us.` : "",
             (p.my_campaigns || []).length ? `Our army is in the field against ${list(p.my_campaigns.map((c) => c.defender_name))}.` : "",

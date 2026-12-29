@@ -555,11 +555,27 @@ func (c *CLI) fieldCampMenu(w *game.WorldState, p *game.Nation) string {
 
 	dfn := w.Nations[camp.DefenderID]
 	printCampMenu := func() {
-		c.printf("  Active Campaign %s: %s troops vs %s (%s, progress %.0f%%).\n",
-			camp.ID, game.FormatComma(camp.TroopsCommitted), dfn.ShortName, game.FormatObjective(camp.Objective), camp.Progress)
+		supLevel := camp.SupplyLevel
+		if supLevel <= 0 {
+			supLevel = 100.0
+		}
+		supMode := camp.SupplyMode
+		if supMode != "depot" && supMode != "forage" {
+			supMode = "depot"
+		}
+		mountedCamp := ""
+		if camp.CavalryCommitted > 0 {
+			mountedCamp += fmt.Sprintf(", %s cav", game.FormatComma(camp.CavalryCommitted))
+		}
+		if camp.ChariotsCommitted > 0 {
+			mountedCamp += fmt.Sprintf(", %d %s", camp.ChariotsCommitted, game.Pluralize(camp.ChariotsCommitted, "chariot", "chariots"))
+		}
+		c.printf("  Active Campaign %s: %s troops%s vs %s (%s, progress %.0f%%, Supply %.0f%% [%s]).\n",
+			camp.ID, game.FormatComma(camp.TroopsCommitted), mountedCamp, dfn.ShortName, game.FormatObjective(camp.Objective), camp.Progress, supLevel, supMode)
 		c.println("  [1] Stay with the Army & Press the Campaign (you command Round 1 of battles)")
 		c.printf("  [2] Ride Home to %s (leave army to %s; govern directly next year)\n", p.Capital, camp.GeneralName)
 		c.println("  [3] Recall Entire Campaign & March Home")
+		c.println("  [s] Set Provisions Stance (Depot Wagons vs Forage Countryside)")
 		c.println("  [4] View Reference Map")
 		c.println("  [5] View Realm & Economic Ledger")
 		c.println("  [6] Read the Chronicle")
@@ -591,6 +607,17 @@ func (c *CLI) fieldCampMenu(w *game.WorldState, p *game.Nation) string {
 			}
 			c.println(c.Style.Gold("Bugles sound the recall! The host turns homeward."))
 			return "advance"
+		case "s":
+			curMode := camp.SupplyMode
+			if curMode != "depot" && curMode != "forage" {
+				curMode = "depot"
+			}
+			chosen := c.pickOption("Campaign Supply Stance", []optionChoice{
+				{"depot", "Depot Wagons & Transports — draw rations and silver from home magazines for steady campaigning and faster sieges."},
+				{"forage", "Forage Countryside — live off enemy fields to spare home grain and silver, slowing sieges, raising camp sickness, and ravaging enemy soil."},
+			}, curMode)
+			c.printResult(game.SetCampaignSupplyMode(w, camp.ID, chosen))
+			printCampMenu()
 		case "4":
 			c.println(game.RenderASCIIMap(w))
 			printCampMenu()
@@ -719,8 +746,8 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 		}
 		c.printf("  Est. Grain/yr: Harvest +%.1fk + Trade/Sea +%.1fk - Pop %.1fk - Army %.1fk%s = %s (Stores: %.0f/%.0fk)%s\n",
 			gb.Harvest, gb.TradeInflow, gb.PopNeed, gb.ArmyNeed, prisStr, netStr, p.GrainStores, p.GranaryCapacity(), weatherHint)
-		if gb.WarDisruptionPct >= 0.5 {
-			c.println(c.Style.Gold(fmt.Sprintf("    (War & mobilization currently disrupt domestic harvests by -%.0f%%.)", gb.WarDisruptionPct)))
+		if math.Round(gb.WarDisruptionPct) >= 1 {
+			c.println(c.Style.Gold(fmt.Sprintf("    (War & mobilization currently disrupt domestic harvests by -%.0f%%.)", math.Round(gb.WarDisruptionPct))))
 		}
 		if gb.Net < 0 || p.GrainStores < 30.0 {
 			c.println(c.Style.Dim("    Food levers: Buy Grain [6], Invest in Farmlands [7], sign Trade Pacts, research Agronomy, restore Coin Purity, end wars, or disband excess troops."))
@@ -733,21 +760,26 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 		if slices.Contains(w.TurnActionsUsed, "festival") {
 			festDone = c.Style.Dim(" (done this yr)")
 		}
+		works := game.ReportOnWorks(w, p)
+		worksNote := "upkeep covered"
+		if works.Tone == "warn" {
+			worksNote = "upkeep tight"
+		} else if works.Tone == "bad" {
+			worksNote = "falling into ruin"
+		}
+		focusTag := ""
+		if pol.WorksFocus != "" && pol.WorksFocus != "balanced" {
+			focusTag = ", focus: " + pol.WorksFocus
+		}
 		c.printf("  [1] Tax Level:        %s  (low / moderate / heavy / punitive)\n", c.Style.Bold(pol.TaxLevel))
 		c.printf("  [2] Land & Farms:     %s  (favor_smallholders / balanced / favor_estates / fallow_restoration)\n", c.Style.Bold(pol.LandPolicy))
-		c.printf("  [3] Roads & Works:    %s  (how they stand; expand / maintain / retrench)\n", c.Style.Bold(pol.CapitalStance))
+		c.printf("  [3] Roads & Works:    %s  (%s%s; Stance, Focus, Repairs & Major Works)\n", c.Style.Bold(pol.CapitalStance), worksNote, focusTag)
 		c.printf("  [4] Slavery Policy:   %s  (expand_slavery / status_quo / restrict_manumit)\n", c.Style.Bold(pol.SlaveryPolicy))
 		c.printf("  [5] Coinage Standard: %s  (sound_coin / mild_debase / heavy_debase)\n", c.Style.Bold(pol.CoinPolicy))
 		c.printf("  [6] Buy Grain Shipments (market import; have %.0f %s)\n", p.Treasury, p.CurrencyName)
 		c.printf("  [7] Invest in Farmlands & Irrigation (50 coin, 2 timber -> +6 soil & farm plots; 1/yr)%s\n", agDone)
 		c.printf("  [8] Hold Civic Festivals & Relief (55 coin, 12k grain -> +8 Stability, -4 Unrest; 1/yr)%s\n", festDone)
 		c.printf("  [9] Captives & Prisoners (Policy: %s; Enslave / Free Eligible)\n", c.Style.Bold(pol.CaptivePolicy))
-		repDone := ""
-		if slices.Contains(w.TurnActionsUsed, "repairs") {
-			repDone = c.Style.Dim(" (done this yr)")
-		}
-		works := game.ReportOnWorks(w, p)
-		c.printf("  [10] Pay for Repairs to Roads & Public Works (%.0f coin. %s 1/yr)%s\n", works.RepairCoin, works.RepairNote, repDone)
 		c.println("  [0] Back to Council")
 
 		switch strings.ToLower(c.Ask("Change policy: ")) {
@@ -768,12 +800,7 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 				{"fallow_restoration", "Fallow & Soil Restoration — reduces this year's harvest by 12%, while restoring tired soil and sparing the woodlands."},
 			}, pol.LandPolicy)
 		case "3":
-			c.printWorks(works)
-			pol.CapitalStance = c.pickOption("Civic Infrastructure Stance", []optionChoice{
-				{"expand", "Build More — every new work adds to future upkeep. " + works.Stances["expand"]},
-				{"maintain", "Keep What We Have — keep existing works in repair and build nothing new. " + works.Stances["maintain"]},
-				{"retrench", "Let Some Go — relinquish lesser works each year to lighten upkeep. " + works.Stances["retrench"]},
-			}, pol.CapitalStance)
+			c.menuWorks(w, p)
 		case "4":
 			pol.SlaveryPolicy = c.pickOption("Slavery Policy", []optionChoice{
 				{"expand_slavery", "Expand Slavery — furnishes cheap labor for the estates, while breeding servile unrest and slowing invention."},
@@ -788,7 +815,11 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 			}, pol.CoinPolicy)
 		case "6":
 			pricePerK := game.GrainPrice(p, w)
-			raw := c.Ask(fmt.Sprintf("Buy how much grain in thousands (e.g. 20, 40; price %.2f %s/k)? ", pricePerK, p.CurrencyName))
+			blockHint := ""
+			if sev, bID := game.NavalBlockadeSeverity(p, w); p.IsIsland && sev >= 0.55 && w.Nations[bID] != nil {
+				blockHint = fmt.Sprintf(" [blockaded by %s: max 25k once/yr]", w.Nations[bID].ShortName)
+			}
+			raw := c.Ask(fmt.Sprintf("Buy how much grain in thousands (e.g. 20, 40; price %.2f %s/k%s)? ", pricePerK, p.CurrencyName, blockHint))
 			amt, err := strconv.ParseFloat(raw, 64)
 			if err != nil {
 				continue
@@ -798,11 +829,80 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 			c.printResult(game.InvestInAgriculture(p, w))
 		case "8":
 			c.printResult(game.HoldCivicFestival(p, w))
-		case "10":
-			c.printResult(game.PayForRepairs(p, w))
 		case "9":
 			c.menuCaptives(w, p)
 		}
+	}
+}
+
+func (c *CLI) menuWorks(w *game.WorldState, p *game.Nation) {
+	pol := &p.Policy
+	for {
+		works := game.ReportOnWorks(w, p)
+		c.printWorks(works)
+		repDone := ""
+		if slices.Contains(w.TurnActionsUsed, "repairs") {
+			repDone = c.Style.Dim(" (done this yr)")
+		}
+		commDone := ""
+		if slices.Contains(w.TurnActionsUsed, "commission_work") {
+			commDone = c.Style.Dim(" (done this yr)")
+		}
+		c.printf("  [1] Works Stance: %s  (expand / maintain / retrench)\n", c.Style.Bold(pol.CapitalStance))
+		c.printf("  [2] Direct Network Focus: %s  (balanced / roads / canals / aqueducts / harbors)\n", c.Style.Bold(pol.WorksFocus))
+		c.printf("  [3] Pay for Repairs (%.0f coin. %s 1/yr)%s\n", works.RepairCoin, works.RepairNote, repDone)
+		c.printf("  [4] Commission Major Public Work (Roads, Canals, Aqueducts, or Harbors; 1/yr)%s\n", commDone)
+		c.println("  [0] Back")
+
+		switch strings.ToLower(c.Ask("Works order: ")) {
+		case "0", "", "q":
+			return
+		case "1":
+			pol.CapitalStance = c.pickOption("Civic Infrastructure Stance", []optionChoice{
+				{"expand", "Build More — every new work adds to future upkeep. " + works.Stances["expand"]},
+				{"maintain", "Keep What We Have — keep existing works in repair and build nothing new. " + works.Stances["maintain"]},
+				{"retrench", "Let Some Go — relinquish lesser works each year to lighten upkeep. " + works.Stances["retrench"]},
+			}, pol.CapitalStance)
+		case "2":
+			harborFocusDesc := "Harbors, Granaries & Markets — concentrate new building or retrenchment upon harbors, storehouses, and market halls."
+			if !p.IsCoastal {
+				harborFocusDesc = "Public Granaries & Markets — concentrate new building or retrenchment upon storehouses and market halls."
+			}
+			pol.WorksFocus = c.pickOption("Public Works Focus", []optionChoice{
+				{"balanced", "Balanced — spread new building or retrenchment evenly across all four public works networks."},
+				{"roads", "Paved Roads & Bridges — concentrate upon roads, bridges, and post-stations."},
+				{"canals", "Irrigation Canals & Dikes — concentrate upon canals, sluices, and flood-dikes."},
+				{"aqueducts", "Aqueducts & Sewers — concentrate upon aqueducts, cisterns, and urban sewers."},
+				{"harbors", harborFocusDesc},
+			}, pol.WorksFocus)
+		case "3":
+			c.printResult(game.PayForRepairs(p, w))
+		case "4":
+			c.menuCommissionWork(w, p)
+		}
+	}
+}
+
+func (c *CLI) menuCommissionWork(w *game.WorldState, p *game.Nation) {
+	c.println("\n  " + c.Style.Gold("COMMISSION MAJOR PUBLIC WORK (1/yr)"))
+	harborTitle := "Harbors, Granaries & Markets"
+	if !p.IsCoastal {
+		harborTitle = "Public Granaries & Market Halls"
+	}
+	c.println("  [1] Paved Roads & Bridges         (55 coin, 1.5 timber -> +4.5 Roads, +0.5 Prestige; boosts rural/mine taxes & overland trade)")
+	c.println("  [2] Irrigation Canals & Dikes     (55 coin, 2.0 timber -> +4.5 Canals, +2.5 Soil, +0.5 Prestige; boosts harvests & cushions drought/floods)")
+	c.println("  [3] Aqueducts, Cisterns & Sewers  (95 coin, 2.5 timber, 1.5 ore -> +5.0 Aqueducts, +1.2 Prestige; costly upkeep, wards off urban plague)")
+	c.printf("  [4] %-29s (60 coin, 2.0 timber -> +4.5 Harbors, +0.5 Prestige; expands granaries, trade & cheaper imports)\n", harborTitle)
+	c.println("  [0] Cancel")
+	switch strings.ToLower(c.Ask("Commission which work: ")) {
+	case "1":
+		c.printResult(game.CommissionPublicWork(p, w, "roads"))
+	case "2":
+		c.printResult(game.CommissionPublicWork(p, w, "canals"))
+	case "3":
+		c.printResult(game.CommissionPublicWork(p, w, "aqueducts"))
+	case "4":
+		c.printResult(game.CommissionPublicWork(p, w, "harbors"))
 	}
 }
 
@@ -811,6 +911,12 @@ func (c *CLI) printWorks(r game.WorksReport) {
 	c.println("\n  " + c.Style.Gold("ROADS & PUBLIC WORKS"))
 	c.println(c.toned(r.Tone, "  "+r.State))
 	c.println("  " + r.Weighs)
+	if len(r.Networks) > 0 {
+		c.println("  Public works networks:")
+		for _, net := range r.Networks {
+			c.printf("   - %s (%.1f): %s\n", net.Name, net.Extent, net.Note)
+		}
+	}
 	if len(r.Help) > 0 {
 		c.println("  What would help most:")
 		for _, h := range r.Help {
@@ -864,8 +970,8 @@ func (c *CLI) menuTech(p *game.Nation) {
 	for {
 		slaveDragPct := game.Clamp((p.SlaveRatio()-0.15)*95.0, 0.0, 52.0)
 		dragStr := "0%"
-		if slaveDragPct >= 0.5 {
-			dragStr = fmt.Sprintf("-%.0f%%", slaveDragPct)
+		if math.Round(slaveDragPct) >= 1 {
+			dragStr = fmt.Sprintf("-%.0f%%", math.Round(slaveDragPct))
 			if slaveDragPct > 15 {
 				dragStr = c.Style.Red(dragStr)
 			}
@@ -888,8 +994,8 @@ func (c *CLI) menuTech(p *game.Nation) {
 				c.println(c.Style.Green(fmt.Sprintf("  Temple-Scholars: %s unites priests and scholars%s.", p.Religion.PriesthoodName, bonusTxt)))
 			} else if relSpec.ScholarRelation == "conflict" && relSpec.OpposesMedicine {
 				dragTxt := "opposes secular Philosophy & Medicine (clinics undercut temple healing offerings)"
-				if t.Focus == "philosophy" && relMult < 0.995 {
-					dragTxt = fmt.Sprintf("active drag: -%.0f%% speed on Philosophy/Medicine (restrain priesthood to ease)", (1.0-relMult)*100)
+				if t.Focus == "philosophy" && math.Round((1.0-relMult)*100) >= 1 {
+					dragTxt = fmt.Sprintf("active drag: -%.0f%% speed on Philosophy/Medicine (restrain priesthood to ease)", math.Round((1.0-relMult)*100))
 				}
 				c.println(c.Style.Gold(fmt.Sprintf("  Priest-Scholar Friction (%s): %s.", p.Religion.PriesthoodName, dragTxt)))
 			}
@@ -1096,6 +1202,15 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 		c.printf("  Troops: %s / %s max%s (Sustainable ~%s | %s on campaign, %s at home) | Train: %.0f | Fleet: %d %s (%d at home) | Forts: %.0f\n",
 			game.FormatComma(p.StandingTroops), game.FormatComma(maxPool), mercMaxNote, game.FormatComma(sustTroops), game.FormatComma(deployed),
 			game.FormatComma(max(0, p.StandingTroops-deployed)), p.ArmyTraining, p.Fleet, game.Pluralize(p.Fleet, "ship", "ships"), w.FleetAtHome(p.ID), p.Fortifications)
+		maxCh := game.MaxChariots(p)
+		if p.Chariots > 0 || maxCh > 0 {
+			c.printf("  Fast Cavalry: %s / %s max (%s at home) | War Chariots: %d / %d max (%d at home)\n",
+				game.FormatComma(p.FastCavalry), game.FormatComma(game.MaxFastCavalry(p, w)), game.FormatComma(w.HomeCavalry(p.ID)),
+				p.Chariots, maxCh, w.HomeChariots(p.ID))
+		} else {
+			c.printf("  Fast Cavalry: %s / %s max (%s at home)\n",
+				game.FormatComma(p.FastCavalry), game.FormatComma(game.MaxFastCavalry(p, w)), game.FormatComma(w.HomeCavalry(p.ID)))
+		}
 		c.printf("  Service: %s | Cohorts: %s short-term, %s career (Avg %.1f yrs, Vet +%.0f%%)\n",
 			c.Style.Bold(svcLabel), game.FormatComma(p.ShortTermTroopCount()), game.FormatComma(p.CareerTroopCount()),
 			p.AverageServiceYears(), p.VeteranCombatBonus()*100)
@@ -1113,12 +1228,27 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 			"  Recruit 1,000 (from civilians): %s coin & %.1fk grain | Upkeep: %.1f coin & %.1fk grain per 1,000/yr",
 			recruitCoinStr, recruitGrainK, doc.UpkeepCoinPerK, doc.UpkeepGrainPerK,
 		)))
-		c.printf("  General: %s (%s, Skill %d/10, W:%d/L:%d)\n",
-			p.General.Name, p.General.Trait, p.General.Competence, p.General.BattlesWon, p.General.BattlesLost)
-		c.printf("  Deputy:  %s (%s, Skill %d/10)\n",
-			p.Deputy.Titled(), p.Deputy.Personality, p.Deputy.Competence)
+		genTenure := ""
+		if p.General.YearsInPost > 0 {
+			genTenure = fmt.Sprintf(", %d %s in post", p.General.YearsInPost, game.Pluralize(p.General.YearsInPost, "yr", "yrs"))
+		}
+		depTenure := ""
+		if p.Deputy.YearsInPost > 0 {
+			depTenure = fmt.Sprintf(", %d %s in post", p.Deputy.YearsInPost, game.Pluralize(p.Deputy.YearsInPost, "yr", "yrs"))
+		}
+		c.printf("  General: %s (%s, Skill %d/10, Loyalty %.0f%s, W:%d/L:%d)\n",
+			p.General.Name, p.General.Trait, p.General.Competence, p.General.Loyalty, genTenure,
+			p.General.BattlesWon, p.General.BattlesLost)
+		c.printf("  Deputy:  %s (%s, Skill %d/10, Loyalty %.0f%s)\n",
+			p.Deputy.Titled(), p.Deputy.Personality, p.Deputy.Competence, p.Deputy.Loyalty, depTenure)
 		if p.ReformTargetID != nil {
 			c.println(c.Style.Cyan(fmt.Sprintf("  Active Reform -> %s (%d yrs left)", game.Doctrines[*p.ReformTargetID].Name, p.ReformYearsLeft)))
+		}
+		if sev, bID := game.NavalBlockadeSeverity(p, w); sev >= 0.15 && w.Nations[bID] != nil {
+			c.println(c.Style.Red(fmt.Sprintf(
+				"  *** NAVAL BLOCKADE: Warships of %s are blockading our ports (%.0f%% blockade) — sea trade, fisheries, and grain imports suffer! ***",
+				w.Nations[bID].ShortName, sev*100,
+			)))
 		}
 		if len(myCamps) > 0 {
 			c.println("  Your Active Campaigns:")
@@ -1127,6 +1257,14 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 				if cp.RulerPresent {
 					leaderTxt = "Ruler leading"
 				}
+				supLevel := cp.SupplyLevel
+				if supLevel <= 0 {
+					supLevel = 100.0
+				}
+				supMode := cp.SupplyMode
+				if supMode != "depot" && supMode != "forage" {
+					supMode = "depot"
+				}
 				where := ""
 				if cp.DeadOfSickness > 0 {
 					where = fmt.Sprintf(", %s dead of sickness", game.FormatComma(cp.DeadOfSickness))
@@ -1134,9 +1272,16 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 				if cp.MarchYearsLeft > 0 {
 					where += ", still on the road: arrives next year"
 				}
-				c.printf("    - %s: vs %s (%s, %s troops%s, progress %.0f%%, %s%s)\n",
+				mountedCamp := ""
+				if cp.CavalryCommitted > 0 {
+					mountedCamp += fmt.Sprintf(", %s cav", game.FormatComma(cp.CavalryCommitted))
+				}
+				if cp.ChariotsCommitted > 0 {
+					mountedCamp += fmt.Sprintf(", %d %s", cp.ChariotsCommitted, game.Pluralize(cp.ChariotsCommitted, "chariot", "chariots"))
+				}
+				c.printf("    - %s: vs %s (%s, %s troops%s%s, progress %.0f%%, Supply %.0f%% [%s], %s%s)\n",
 					cp.ID, w.Nations[cp.DefenderID].ShortName, game.FormatObjective(cp.Objective),
-					game.FormatComma(cp.TroopsCommitted), withShips(cp.FleetCommitted), cp.Progress, leaderTxt, where)
+					game.FormatComma(cp.TroopsCommitted), mountedCamp, withShips(cp.FleetCommitted), cp.Progress, supLevel, supMode, leaderTxt, where)
 			}
 		}
 		for _, r := range w.ReturningArmies {
@@ -1157,9 +1302,16 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 		}
 
 		militiaThreatObj := game.MilitiaThreat(w, p.ID)
-		militiaOpt := ""
+		mountedLabel := "Fast Cavalry"
+		if p.Chariots > 0 || maxCh > 0 {
+			mountedLabel = "Fast Cavalry & War Chariots"
+		}
+		extraOpts := "\n  [10] Muster / Dismiss " + mountedLabel
+		if len(myCamps) > 0 {
+			extraOpts += "\n  [s] Set Campaign Supply Stance (Depot Wagons vs Forage Countryside)"
+		}
 		if militiaThreatObj != "" && !p.MilitiaRaisedThisYear {
-			militiaOpt = "\n  [10] Raise Emergency Home Militia (1-yr defense against incoming invasion)"
+			extraOpts += "\n  [m] Raise Emergency Home Militia (1-yr defense against incoming invasion)"
 		}
 		c.println(
 			"  [1] Recruit Troops          [5] Launch Military Campaign (with or without Ruler)\n" +
@@ -1167,7 +1319,7 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 				"  [3] Build Warships          [7] Appoint New Deputy or General\n" +
 				"  [4] Drill Army / Fortify    [8] Recall Active Campaign\n" +
 				"  [9] Change Service Term     [0] Back to Council" +
-				militiaOpt,
+				extraOpts,
 		)
 		switch strings.ToLower(c.Ask("Military order: ")) {
 		case "0", "", "q":
@@ -1182,7 +1334,7 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 			}
 		case "3":
 			if n, err := strconv.Atoi(c.Ask("Build how many warships (16 coin & 0.55 timber each; one carries 100 soldiers)? ")); err == nil {
-				c.printResult(game.BuildWarships(p, n))
+				c.printResult(game.BuildWarships(p, n, w))
 			}
 		case "4":
 			drillTag, fortTag := "", ""
@@ -1203,7 +1355,7 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 		case "6":
 			c.reformDoctrineFlow(p)
 		case "7":
-			c.appointOfficialFlow(p)
+			c.appointOfficialFlow(w, p)
 		case "8":
 			c.recallCampaignFlow(w, p)
 		case "9":
@@ -1214,7 +1366,7 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 			if chosen != p.ServiceTerm {
 				c.printResult(game.SetServiceTerm(p, w, chosen))
 			}
-		case "10":
+		case "m":
 			if militiaThreatObj == "" || p.MilitiaRaisedThisYear {
 				continue
 			}
@@ -1229,6 +1381,74 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 				amt = n
 			}
 			c.printResult(game.RaiseMilitia(p, w, militiaThreatObj, amt))
+		case "s":
+			c.campaignSupplyFlow(w, p)
+		case "10":
+			c.menuMountedArms(w, p)
+		}
+	}
+}
+
+func (c *CLI) menuMountedArms(w *game.WorldState, p *game.Nation) {
+	for {
+		maxCav := game.MaxFastCavalry(p, w)
+		maxCh := game.MaxChariots(p)
+		hasChariots := maxCh > 0 || p.Chariots > 0
+		cavCoin, cavGrain := game.QuoteFastCavalryCost(p, w, 1000)
+		horseTradeNote := "no horse-trade pact"
+		if game.HasHorseTradePartner(p, w) {
+			horseTradeNote = "+450 remounts from horse-trade pact"
+		}
+		hdr := "MOUNTED ARMS — FAST CAVALRY"
+		if hasChariots {
+			hdr = "MOUNTED ARMS — FAST CAVALRY & WAR CHARIOTS"
+		}
+		c.println("\n  " + c.Style.Gold(hdr))
+		c.printf("  Fast Cavalry: %s / %s max (%s at home; %s)\n",
+			game.FormatComma(p.FastCavalry), game.FormatComma(maxCav), game.FormatComma(w.HomeCavalry(p.ID)), horseTradeNote)
+		c.println(c.Style.Dim(fmt.Sprintf("    Muster 1,000 horsemen: %.1f %s & %.1fk fodder | Upkeep: %.1f coin & %.1fk fodder/yr",
+			cavCoin, p.CurrencyName, cavGrain, game.FastCavalryUpkeepCoinK, game.FastCavalryUpkeepGrainK)))
+		if hasChariots {
+			c.printf("  War Chariots: %d / %d max (%d at home)\n", p.Chariots, maxCh, w.HomeChariots(p.ID))
+			c.println(c.Style.Dim(fmt.Sprintf("    Build 1 chariot: %.1f %s, %.2f timber, %.2f ore & %.2fk fodder | Upkeep: %.2f coin & %.2fk fodder/yr",
+				game.ChariotBuildCoin, p.CurrencyName, game.ChariotBuildTimber, game.ChariotBuildOre, game.ChariotBuildGrain,
+				game.ChariotUpkeepCoin, game.ChariotUpkeepGrain)))
+		} else {
+			c.println(c.Style.Dim("  War Chariots: master Mechanics Lv.1 or adopt an eastern chariot tradition to unlock."))
+		}
+		c.println("  [1] Muster Fast Cavalry")
+		c.println("  [2] Dismiss Fast Cavalry")
+		if hasChariots {
+			c.println("  [3] Build War Chariots")
+			c.println("  [4] Retire War Chariots")
+		}
+		c.println("  [0] Back")
+
+		switch strings.ToLower(c.Ask("Mounted arms order: ")) {
+		case "0", "", "q":
+			return
+		case "1":
+			if n, err := strconv.Atoi(c.Ask("Muster how many fast horsemen (e.g. 250, 500)? ")); err == nil {
+				c.printResult(game.RecruitFastCavalry(p, w, n))
+			}
+		case "2":
+			if n, err := strconv.Atoi(c.Ask("Dismiss how many fast horsemen (e.g. 250)? ")); err == nil {
+				c.printResult(game.DisbandFastCavalry(p, w, n))
+			}
+		case "3":
+			if !hasChariots {
+				continue
+			}
+			if n, err := strconv.Atoi(c.Ask("Build how many war-chariots (e.g. 5, 10)? ")); err == nil {
+				c.printResult(game.BuildChariots(p, w, n))
+			}
+		case "4":
+			if !hasChariots {
+				continue
+			}
+			if n, err := strconv.Atoi(c.Ask("Retire how many war-chariots (e.g. 5)? ")); err == nil {
+				c.printResult(game.DisbandChariots(p, w, n))
+			}
 		}
 	}
 }
@@ -1414,6 +1634,44 @@ func (c *CLI) launchCampaignFlow(w *game.WorldState, p, target *game.Nation) {
 	c.printResult(okLaunch, msg)
 }
 
+func (c *CLI) campaignSupplyFlow(w *game.WorldState, p *game.Nation) {
+	var myCamps []*game.Campaign
+	for _, cp := range w.Campaigns {
+		if cp.AttackerID == p.ID {
+			myCamps = append(myCamps, cp)
+		}
+	}
+	if len(myCamps) == 0 {
+		c.println(c.Style.Dim("  You have no active offensive campaigns in the field."))
+		return
+	}
+	for i, cp := range myCamps {
+		supLevel := cp.SupplyLevel
+		if supLevel <= 0 {
+			supLevel = 100.0
+		}
+		supMode := cp.SupplyMode
+		if supMode != "depot" && supMode != "forage" {
+			supMode = "depot"
+		}
+		c.printf("  [%d] %s: vs %s (%s troops, Supply %.0f%% [%s])\n",
+			i+1, cp.ID, w.Nations[cp.DefenderID].ShortName, game.FormatComma(cp.TroopsCommitted), supLevel, supMode)
+	}
+	camp, ok := c.PickIndexed("Set supply stance for which campaign (or 0 to cancel)? ", myCamps)
+	if !ok {
+		return
+	}
+	curMode := camp.SupplyMode
+	if curMode != "depot" && curMode != "forage" {
+		curMode = "depot"
+	}
+	chosen := c.pickOption("Campaign Supply Stance", []optionChoice{
+		{"depot", "Depot Wagons & Transports — draw rations and silver from home magazines for steady campaigning and faster sieges."},
+		{"forage", "Forage Countryside — live off enemy fields to spare home grain and silver, slowing sieges, raising camp sickness, and ravaging enemy soil."},
+	}, curMode)
+	c.printResult(game.SetCampaignSupplyMode(w, camp.ID, chosen))
+}
+
 func (c *CLI) recallCampaignFlow(w *game.WorldState, p *game.Nation) {
 	var myCamps []*game.Campaign
 	for _, cp := range w.Campaigns {
@@ -1462,8 +1720,20 @@ func (c *CLI) reformDoctrineFlow(p *game.Nation) {
 	}
 }
 
-func (c *CLI) appointOfficialFlow(p *game.Nation) {
-	sub := c.Ask("  [1] Appoint New Deputy (30 coin)  [2] Commission New General (35 coin): ")
+func (c *CLI) appointOfficialFlow(w *game.WorldState, p *game.Nation) {
+	genTag, depTag := "", ""
+	if slices.Contains(w.TurnActionsUsed, "reward_general") {
+		genTag = " [done]"
+	}
+	if slices.Contains(w.TurnActionsUsed, "reward_deputy") {
+		depTag = " [done]"
+	}
+	c.printf("  [1] Appoint New Deputy (30 coin)\n"+
+		"  [2] Commission New General (35 coin)\n"+
+		"  [3] Bestow Triumphal Honors on General (30 coin -> +16 Loyalty; 1/yr)%s\n"+
+		"  [4] Bestow Civic Honors on Deputy (30 coin -> +16 Loyalty; 1/yr)%s\n",
+		genTag, depTag)
+	sub := c.Ask("Officer order (or 0 to cancel): ")
 	if sub == "1" {
 		for i, cand := range game.DeputyCandidatePool {
 			c.printf("  [%d] %s — %s (Skill %d/10)\n", i+1, cand.Name, cand.RoleTrait, cand.Competence)
@@ -1478,6 +1748,10 @@ func (c *CLI) appointOfficialFlow(p *game.Nation) {
 		if idx, err := strconv.Atoi(c.Ask("Pick general (or 0 to cancel): ")); err == nil && idx >= 1 && idx <= len(game.GeneralCandidatePool) {
 			c.printResult(game.AppointNewGeneral(p, idx-1))
 		}
+	} else if sub == "3" {
+		c.printResult(game.RewardOfficer(p, w, "general"))
+	} else if sub == "4" {
+		c.printResult(game.RewardOfficer(p, w, "deputy"))
 	}
 }
 
@@ -1919,7 +2193,11 @@ func (c *CLI) PromptEnvoy(pr game.EnvoyProposal) bool {
 	c.hr("*", 78)
 	c.println(c.Style.Gold("  *** " + strings.ToUpper(pr.Title) + " ***"))
 	c.println("  " + pr.Text)
-	c.printf("  [y] %s\n  [n] %s (they will not ask again for some years)\n", pr.Accept, pr.Refuse)
+	if pr.Kind == "tribute" {
+		c.printf("  [y] %s\n  [n] %s\n", pr.Accept, pr.Refuse)
+	} else {
+		c.printf("  [y] %s\n  [n] %s (they will not ask again for some years)\n", pr.Accept, pr.Refuse)
+	}
 	c.hr("*", 78)
 	ans := strings.ToLower(c.Ask("Your answer (y / n): "))
 	return ans == "y"
@@ -2038,6 +2316,18 @@ func (c *CLI) PromptBattleTactic(me, enemy game.BattleSideState, terrain string,
 		c.println(c.Style.Dim("  Previous: " + prevReports[len(prevReports)-1].Narrative))
 	}
 	myExtra := ""
+	if me.FastCavalry > 0 {
+		myExtra += fmt.Sprintf(" | Cav %s", game.FormatComma(me.FastCavalry))
+	}
+	if me.Chariots > 0 {
+		myExtra += fmt.Sprintf(" | Chariots %d", me.Chariots)
+	}
+	if me.Cohesion > 0 && me.Cohesion < 85.0 {
+		myExtra += fmt.Sprintf(" | Cohesion %.0f", me.Cohesion)
+	}
+	if me.Fatigue >= 25.0 {
+		myExtra += fmt.Sprintf(" | Fatigue %.0f", me.Fatigue)
+	}
 	if me.Fleet > 0 {
 		myExtra += fmt.Sprintf(" | Ships %d", me.Fleet)
 	}
@@ -2045,11 +2335,27 @@ func (c *CLI) PromptBattleTactic(me, enemy game.BattleSideState, terrain string,
 		myExtra += fmt.Sprintf(" | Forts %.0f", me.Fortifications)
 	}
 	foeExtra := ""
+	if enemy.FastCavalry > 0 {
+		foeExtra += fmt.Sprintf(" | Cav %s", game.FormatComma(enemy.FastCavalry))
+	}
+	if enemy.Chariots > 0 {
+		foeExtra += fmt.Sprintf(" | Chariots %d", enemy.Chariots)
+	}
+	if enemy.Cohesion > 0 && enemy.Cohesion < 85.0 {
+		foeExtra += fmt.Sprintf(" | Cohesion %.0f", enemy.Cohesion)
+	}
+	if enemy.Fatigue >= 25.0 {
+		foeExtra += fmt.Sprintf(" | Fatigue %.0f", enemy.Fatigue)
+	}
 	if enemy.Fleet > 0 {
 		foeExtra += fmt.Sprintf(" | Ships %d", enemy.Fleet)
 	}
 	if enemy.Fortifications > 0 {
 		foeExtra += fmt.Sprintf(" | Forts %.0f", enemy.Fortifications)
+	}
+	weatherHdr := ""
+	if me.Weather != "" && me.Weather != "Normal" {
+		weatherHdr = fmt.Sprintf(", Weather: %s", me.Weather)
 	}
 	myTroopTxt := game.FormatComma(me.Troops) + " troops"
 	if me.MilitiaTroops > 0 {
@@ -2059,8 +2365,8 @@ func (c *CLI) PromptBattleTactic(me, enemy game.BattleSideState, terrain string,
 	if enemy.MilitiaTroops > 0 {
 		foeTroopTxt = fmt.Sprintf("%s troops (%s reg + %s militia)", game.FormatComma(enemy.Troops), game.FormatComma(enemy.RegularTroops), game.FormatComma(enemy.MilitiaTroops))
 	}
-	c.printf("  %s (Terrain: %s)\n  YOUR HOST (%s):  %s | Train %.0f | Morale %.0f%s | Doctrine: %s\n  FOE HOST  (%s): %s | Train %.0f | Morale %.0f%s | Doctrine: %s\n",
-		c.Style.Gold(fmt.Sprintf("BATTLE COMMAND — ROUND %d", roundNum)), strings.ToUpper(terrain),
+	c.printf("  %s (Terrain: %s%s)\n  YOUR HOST (%s):  %s | Train %.0f | Morale %.0f%s | Doctrine: %s\n  FOE HOST  (%s): %s | Train %.0f | Morale %.0f%s | Doctrine: %s\n",
+		c.Style.Gold(fmt.Sprintf("BATTLE COMMAND — ROUND %d", roundNum)), strings.ToUpper(terrain), weatherHdr,
 		me.Name, myTroopTxt, me.Training, me.Morale, myExtra, game.Doctrines[me.DoctrineID].ID,
 		enemy.Name, foeTroopTxt, enemy.Training, enemy.Morale, foeExtra, game.Doctrines[enemy.DoctrineID].ID)
 
@@ -2242,6 +2548,7 @@ func (c *CLI) printYearSummary(s game.YearSummary, story *chronicle.Story) {
 
 func (c *CLI) showLedger(w *game.WorldState, p *game.Nation) {
 	g := p.Greer
+	g.SyncWorks(p.ID)
 	gb := game.EstimateGrainBalance(p, w, 1.0, -1.0)
 	greerBD := game.EstimateGreerBreakdown(p, w, 1.0, -1.0)
 	c.hr("=", 78)
@@ -2260,8 +2567,8 @@ func (c *CLI) showLedger(w *game.WorldState, p *game.Nation) {
 	needStr := fmt.Sprintf("-%.1fk", gb.TotalNeed)
 	netLedgerStr := fmt.Sprintf("%+.1fk/yr", displayGrainEstNet)
 	warHitStr := "0%"
-	if gb.WarDisruptionPct >= 0.5 {
-		warHitStr = fmt.Sprintf("-%.0f%%", gb.WarDisruptionPct)
+	if math.Round(gb.WarDisruptionPct) >= 1 {
+		warHitStr = fmt.Sprintf("-%.0f%%", math.Round(gb.WarDisruptionPct))
 	}
 	prisConsStr := ""
 	if gb.PrisonerNeed >= 0.05 {
@@ -2272,7 +2579,12 @@ func (c *CLI) showLedger(w *game.WorldState, p *game.Nation) {
 	forSlavesL, restiveL, eligSlavesL := p.ForeignSlaveCounts()
 	provMilL := p.EstimateMilitiaCapability("conquer_border")
 	capMilL := p.EstimateMilitiaCapability("besiege_capital")
-	c.printf("  Provinces Held (%d): %s\n", p.Provinces, strings.Join(w.ProvincesControlledBy(p.ID), ", "))
+	provSpecs := w.ProvincesSpecControlledBy(p.ID)
+	provLabels := make([]string, 0, len(provSpecs))
+	for _, ps := range provSpecs {
+		provLabels = append(provLabels, fmt.Sprintf("%s (%s)", ps.Name, game.ProvinceKindLabel(ps.Kind)))
+	}
+	c.printf("  Provinces Held (%d): %s\n", p.Provinces, strings.Join(provLabels, ", "))
 	c.printf(
 		"  Ecological Base:\n"+
 			"    Soil Fertility: %5.1f/120  (regenerates slowly; eroded by large estates & overpopulation)\n"+
@@ -2286,13 +2598,14 @@ func (c *CLI) showLedger(w *game.WorldState, p *game.Nation) {
 			"    Estimated Net:      %10s  (Granaries: %.0f/%.0fk)\n"+
 			"  Civic Infrastructure & Maintenance:\n"+
 			"    Active Capital:         %6.1f  | Ruined / Neglected: %6.1f\n"+
+			"    Public Works Networks:  Roads %.1f | Canals %.1f | Aqueducts %.1f (%.0f%% urban water) | Harbors %.1f | Focus: %s\n"+
 			"    Est. Production:        %6.1f  (Agrarian %.1f | Craft %.1f | Capital %.1f | Trade %.1f; Stab x%.2f)\n"+
 			"    Est. Maintenance:       %6.1f  (Base Cap %.1f | Complexity Drag %.1f | Military %.1f; Depletion +%.0f%%)\n"+
 			"    Last Year Actual:       Output %5.1f vs Maint %5.1f (%+5.1f) | Crisis Streak: %d | Decline Stage: %d\n"+
 			"  Demographics, Military Service & Social Structure:\n"+
 			"    Smallholders: %.1fk | Urban Free: %.1fk | Slaves: %.1fk (%.1f%%; Foreign Slaves: %.1fk, Restive: %.1fk, Elig. Free: %.1fk)\n"+
 			"    Last Year Vital Stats:  Births +%.1fk | Deaths -%.1fk | Assimilation Unrest: %.1f\n"+
-			"    Military Service:       %s (%s short-term, %s career | Avg %.1f yrs, Vet +%.0f%% | Sustainable ~%s)\n"+
+			"    Military Service:       %s (%s short-term, %s career | Avg %.1f yrs, Vet +%.0f%% | Sustainable ~%s)%s\n"+
 			"    Home Militia Capacity:  Province max %s / Capital max %s (%.0f%% pop cap | Train %.0f, Eff %.0f%% | Active: %s)\n"+
 			"    Last Year Mustering:    %s short-term mustered out | %s career veterans retired\n"+
 			"    Held Prisoner Camps:    %s soldiers & %.1fk civ (Upkeep %.0f %s & %.1fk grain/yr; Policy: %s)\n"+
@@ -2304,6 +2617,7 @@ func (c *CLI) showLedger(w *game.WorldState, p *game.Nation) {
 		needStr, gb.PopNeed, gb.ArmyNeed, prisConsStr,
 		netLedgerStr, p.GrainStores, p.GranaryCapacity(),
 		g.Capital, g.Waste,
+		g.Roads, g.Canals, g.Aqueducts, game.AqueductCoverage(p)*100, g.Harbors, p.Policy.WorksFocus,
 		greerBD.Production, greerBD.OutAgrarian, greerBD.OutCraft, greerBD.OutCapital, greerBD.OutTrade, greerBD.StabMult,
 		greerBD.Maintenance, greerBD.MaintBase, greerBD.MaintComplexity, greerBD.MaintMilitary, greerBD.DepletionOverheadPct,
 		g.LastProduction, g.LastMaintenance, displayLedgerSurplus, g.CrisisStreak, g.CollapseStage,
@@ -2311,6 +2625,19 @@ func (c *CLI) showLedger(w *game.WorldState, p *game.Nation) {
 		p.LastBirthsK, p.LastDeathsK, p.AssimilationUnrest,
 		p.ServiceTerm, game.FormatComma(p.ShortTermTroopCount()), game.FormatComma(p.CareerTroopCount()),
 		p.AverageServiceYears(), p.VeteranCombatBonus()*100, game.FormatComma(p.SustainableTroops(w)),
+		func() string {
+			var parts []string
+			if p.FastCavalry > 0 {
+				parts = append(parts, fmt.Sprintf("%s cav", game.FormatComma(p.FastCavalry)))
+			}
+			if p.Chariots > 0 {
+				parts = append(parts, fmt.Sprintf("%d %s", p.Chariots, game.Pluralize(p.Chariots, "chariot", "chariots")))
+			}
+			if len(parts) == 0 {
+				return ""
+			}
+			return " | Mounted: " + strings.Join(parts, ", ")
+		}(),
 		game.FormatComma(provMilL.MaxTroops), game.FormatComma(capMilL.MaxTroops), provMilL.MaxPopFraction*100, provMilL.Training, provMilL.Effectiveness*100, game.FormatComma(p.MilitiaTroops),
 		game.FormatComma(p.LastShortTermMustered), game.FormatComma(p.LastCareerRetired),
 		game.FormatComma(heldMilL), heldCivL, pCoinL, p.CurrencyName, pGrainL, p.Policy.CaptivePolicy,

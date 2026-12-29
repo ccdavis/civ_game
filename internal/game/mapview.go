@@ -532,10 +532,11 @@ func RenderSVGMap(world *WorldState) string {
 		} else if p.InitialOwner != owner {
 			statusSuffix = fmt.Sprintf(" (formerly %s)", nationShortName(p.InitialOwner))
 		}
-		tip := fmt.Sprintf("%s — Controlled by %s%s", p.Name, ownerName, statusSuffix)
+		kindLabel := ProvinceKindLabel(p.Kind)
+		tip := fmt.Sprintf("%s (%s) — Controlled by %s%s", p.Name, kindLabel, ownerName, statusSuffix)
 		provincePolys = append(provincePolys, fmt.Sprintf(
-			`<polygon class="kalyria-province" data-province-id="%s" data-province-name="%s" data-owner-id="%s" data-owner-name="%s" points="%s" fill="%s" fill-opacity="%.2f" stroke="%s" stroke-width="0.9" stroke-opacity="0.32" stroke-dasharray="3,2"><title>%s</title></polygon>`,
-			html.EscapeString(p.ID), html.EscapeString(p.Name), html.EscapeString(owner), html.EscapeString(ownerName),
+			`<polygon class="kalyria-province" data-province-id="%s" data-province-name="%s" data-province-kind="%s" data-owner-id="%s" data-owner-name="%s" points="%s" fill="%s" fill-opacity="%.2f" stroke="%s" stroke-width="0.9" stroke-opacity="0.32" stroke-dasharray="3,2"><title>%s</title></polygon>`,
+			html.EscapeString(p.ID), html.EscapeString(p.Name), html.EscapeString(kindLabel), html.EscapeString(owner), html.EscapeString(ownerName),
 			polygonPointsAttr(p.Polygon), fill, opacity, col.Stroke, html.EscapeString(tip),
 		))
 

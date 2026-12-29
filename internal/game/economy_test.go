@@ -534,3 +534,217 @@ func TestDemographicsBirthsDeathsRecruitmentFromCiviliansAndServiceMustering(t *
 		t.Fatalf("expected end-of-year mustering report for both short-term and career, got:\n%s", joined)
 	}
 }
+
+func TestRoadsCanalsHarborsAndGranarySpoilage(t *testing.T) {
+	// 1. Roads boost rural/mine coin, monetization, overland trade, and interception chance
+	wLowRd := mustNewWorld(t, "orestia", "", 61, 50)
+	wHighRd := mustNewWorld(t, "orestia", "", 61, 50)
+	wLowRd.TradePacts = []NationPair{MakePair("orestia", "veldria")}
+	wHighRd.TradePacts = []NationPair{MakePair("orestia", "veldria")}
+	nLow, nHigh := wLowRd.Nations["orestia"], wHighRd.Nations["orestia"]
+	nLow.Greer.Roads, nLow.Greer.Canals = 4.0, 26.0
+	nHigh.Greer.Roads, nHigh.Greer.Canals = 26.0, 4.0 // same Capital, Aqueducts, Harbors
+	nLow.Greer.Capital = 12 + nLow.Greer.Roads + nLow.Greer.Canals + nLow.Greer.Aqueducts + nLow.Greer.Harbors
+	nHigh.Greer.Capital = 12 + nHigh.Greer.Roads + nHigh.Greer.Canals + nHigh.Greer.Aqueducts + nHigh.Greer.Harbors
+
+	if !(EstimateArmyCoinBudget(nHigh, wHighRd) > EstimateArmyCoinBudget(nLow, wLowRd)) {
+		t.Fatalf("paved roads should increase coin budget: high=%.2f vs low=%.2f",
+			EstimateArmyCoinBudget(nHigh, wHighRd), EstimateArmyCoinBudget(nLow, wLowRd))
+	}
+	gbLowRd := EstimateGrainBalance(nLow, wLowRd, 1.0, 0.0)
+	gbHighRd := EstimateGrainBalance(nHigh, wHighRd, 1.0, 0.0)
+	if !(gbHighRd.TradePactsGrain > gbLowRd.TradePactsGrain) {
+		t.Fatalf("paved roads should increase overland trade grain: high=%.2f vs low=%.2f",
+			gbHighRd.TradePactsGrain, gbLowRd.TradePactsGrain)
+	}
+	RunAnnualEconomy(nLow, wLowRd, NewRNG(61), 1.0, "Normal")
+	RunAnnualEconomy(nHigh, wHighRd, NewRNG(61), 1.0, "Normal")
+	if !(nHigh.Monetization > nLow.Monetization) {
+		t.Fatalf("paved roads should pull monetization higher: high=%.4f vs low=%.4f", nHigh.Monetization, nLow.Monetization)
+	}
+
+	// Roads interception bonus on plain
+	wLowRd.Wars = append(wLowRd.Wars, MakePair("orestia", "ardasha"))
+	wHighRd.Wars = append(wHighRd.Wars, MakePair("orestia", "ardasha"))
+	wLowRd.Nations["ardasha"].Greer.Roads = 5.0
+	wHighRd.Nations["ardasha"].Greer.Roads = 5.0
+	c1 := &Campaign{ID: "C1", AttackerID: "orestia", DefenderID: "ardasha", Objective: "raid", Terrain: "plain"}
+	c2 := &Campaign{ID: "C2", AttackerID: "ardasha", DefenderID: "orestia", Objective: "raid", Terrain: "plain"}
+	chLow, _ := CampaignInterceptionChance(wLowRd, c1, c2)
+	chHigh, _ := CampaignInterceptionChance(wHighRd, c1, c2)
+	if !(chHigh > chLow) {
+		t.Fatalf("well-paved roads should improve overland interception chance: %.3f vs %.3f", chHigh, chLow)
+	}
+
+	// 2. Canals boost grain harvest, cushion drought, and blunt Great Flood damage
+	wNoCan := mustNewWorld(t, "orestia", "", 62, 50)
+	wHiCan := mustNewWorld(t, "orestia", "", 62, 50)
+	cLow, cHi := wNoCan.Nations["orestia"], wHiCan.Nations["orestia"]
+	cLow.Greer.Canals, cLow.Greer.Roads = 2.0, 22.0
+	cHi.Greer.Canals, cHi.Greer.Roads = 22.0, 2.0
+	cLow.Greer.Capital = 12 + cLow.Greer.Roads + cLow.Greer.Canals + cLow.Greer.Aqueducts + cLow.Greer.Harbors
+	cHi.Greer.Capital = 12 + cHi.Greer.Roads + cHi.Greer.Canals + cHi.Greer.Aqueducts + cHi.Greer.Harbors
+
+	gbDroughtLow := EstimateGrainBalance(cLow, wNoCan, 0.68, 0.0)
+	gbDroughtHi := EstimateGrainBalance(cHi, wHiCan, 0.68, 0.0)
+	if !(gbDroughtHi.Harvest > gbDroughtLow.Harvest*1.25) {
+		t.Fatalf("canals should strongly boost & cushion drought harvest: high=%.1f vs low=%.1f",
+			gbDroughtHi.Harvest, gbDroughtLow.Harvest)
+	}
+	bdDroughtLow := EstimateGreerBreakdown(cLow, wNoCan, 0.68, 0.0)
+	bdDroughtHi := EstimateGreerBreakdown(cHi, wHiCan, 0.68, 0.0)
+	if !(bdDroughtHi.OutAgrarian > bdDroughtLow.OutAgrarian) {
+		t.Fatalf("canals should cushion agrarian Greer output in drought: %.1f vs %.1f",
+			bdDroughtHi.OutAgrarian, bdDroughtLow.OutAgrarian)
+	}
+
+	// Great Flood protection when Canals >= 14
+	testedFlood := false
+	for seed := int64(1); seed <= 600 && !testedFlood; seed++ {
+		wf1 := mustNewWorld(t, "orestia", "", seed, 50)
+		wf2 := mustNewWorld(t, "orestia", "", seed, 50)
+		n1, n2 := wf1.Nations["orestia"], wf2.Nations["orestia"]
+		n1.PlagueCooldown, n2.PlagueCooldown = 3, 3
+		n1.GrainStores, n2.GrainStores = 100.0, 100.0
+		n1.Greer.Canals = 6.0
+		n2.Greer.Canals = 18.0
+		n1.Greer.Capital = 12 + n1.Greer.Roads + n1.Greer.Canals + n1.Greer.Aqueducts + n1.Greer.Harbors
+		n2.Greer.Capital = 12 + n2.Greer.Roads + n2.Greer.Canals + n2.Greer.Aqueducts + n2.Greer.Harbors
+		notes1 := RollRandomEvents(n1, wf1, NewRNG(seed))
+		notes2 := RollRandomEvents(n2, wf2, NewRNG(seed))
+		if strings.Contains(strings.Join(notes1, "\n"), "GREAT FLOOD") {
+			if !(n2.GrainStores > n1.GrainStores+10.0) {
+				t.Fatalf("flood-dikes should spare stored grain in GREAT FLOOD: dikes=%.1f vs unprotected=%.1f", n2.GrainStores, n1.GrainStores)
+			}
+			if !strings.Contains(strings.Join(notes2, "\n"), "flood-dikes") {
+				t.Fatalf("expected flood-dikes note when Canals>=14, got: %v", notes2)
+			}
+			testedFlood = true
+		}
+	}
+	if !testedFlood {
+		t.Fatalf("did not encounter GREAT FLOOD in 600 seeds")
+	}
+
+	// 3. Harbors expand granary capacity, lower GrainPrice, and cut overflow spoilage
+	wLoH := mustNewWorld(t, "orestia", "", 63, 50)
+	wHiH := mustNewWorld(t, "orestia", "", 63, 50)
+	wLoH.TradePacts = nil
+	wHiH.TradePacts = nil
+	hLo, hHi := wLoH.Nations["orestia"], wHiH.Nations["orestia"]
+	hLo.Greer.Harbors, hLo.Greer.Roads = 2.0, 22.0
+	hHi.Greer.Harbors, hHi.Greer.Roads = 22.0, 2.0
+	hLo.Greer.Capital = 12 + hLo.Greer.Roads + hLo.Greer.Canals + hLo.Greer.Aqueducts + hLo.Greer.Harbors
+	hHi.Greer.Capital = 12 + hHi.Greer.Roads + hHi.Greer.Canals + hHi.Greer.Aqueducts + hHi.Greer.Harbors
+
+	if !(hHi.GranaryCapacity() > hLo.GranaryCapacity()+80.0) {
+		t.Fatalf("harbors should strongly expand GranaryCapacity: high=%.1f vs low=%.1f",
+			hHi.GranaryCapacity(), hLo.GranaryCapacity())
+	}
+	if !(GrainPrice(hHi, wHiH) < GrainPrice(hLo, wLoH)) {
+		t.Fatalf("harbors should lower GrainPrice: high=%.3f vs low=%.3f", GrainPrice(hHi, wHiH), GrainPrice(hLo, wLoH))
+	}
+
+	// Granary overflow spoilage without trade partners or harbors
+	wSpoil := mustNewWorld(t, "kratos", "", 64, 50)
+	wSpoil.TradePacts = nil
+	k := wSpoil.Nations["kratos"]
+	k.Greer.Harbors = 2.0
+	k.Greer.Capital = 12 + k.Greer.Roads + k.Greer.Canals + k.Greer.Aqueducts + k.Greer.Harbors
+	k.GrainStores = k.GranaryCapacity() + 80.0
+	treasBefore := k.Treasury
+	notesSpoil := RunAnnualEconomy(k, wSpoil, NewRNG(64), 1.0, "Normal")
+	if !strings.Contains(strings.Join(notesSpoil, "\n"), "spoiled") {
+		t.Fatalf("expected granary overflow spoilage warning for isolated realm, got: %v", notesSpoil)
+	}
+	// Compare cash earned with a realm that has 2 trade partners & strong harbors on identical overflow
+	wExp := mustNewWorld(t, "kratos", "", 64, 50)
+	wExp.TradePacts = []NationPair{MakePair("kratos", "orestia"), MakePair("kratos", "solyma")}
+	kExp := wExp.Nations["kratos"]
+	kExp.Greer.Harbors = 20.0
+	kExp.Greer.Capital = 12 + kExp.Greer.Roads + kExp.Greer.Canals + kExp.Greer.Aqueducts + kExp.Greer.Harbors
+	kExp.GrainStores = kExp.GranaryCapacity() + 80.0
+	treasExpBefore := kExp.Treasury
+	RunAnnualEconomy(kExp, wExp, NewRNG(64), 1.0, "Normal")
+	if !((kExp.Treasury - treasExpBefore) > (k.Treasury - treasBefore)) {
+		t.Fatalf("trade partners & harbors should export more overflow grain for coin than an isolated realm")
+	}
+}
+
+func TestComplementaryTradePactsIndustriousnessAndLatifundiaDisplacement(t *testing.T) {
+	// 1. Complementary trade pacts: Veldria (forests>=80, soil>=82, mines>=80)
+	wNoTrade := mustNewWorld(t, "thalassos", "", 71, 50)
+	wTimber := mustNewWorld(t, "thalassos", "", 71, 50)
+	wNoTrade.TradePacts = nil
+	wTimber.TradePacts = []NationPair{MakePair("thalassos", "veldria")}
+	tNo, tTim := wNoTrade.Nations["thalassos"], wTimber.Nations["thalassos"]
+
+	extraG, extraC, hasTim, hasOre := TradeEndowmentBonuses(tTim, wTimber)
+	if extraG <= 0 || extraC <= 0 || !hasTim || !hasOre {
+		t.Fatalf("expected Veldria trade pact to supply grain, coin, timber, and ore; got g=%.1f c=%.1f tim=%v ore=%v",
+			extraG, extraC, hasTim, hasOre)
+	}
+
+	// Halved scarcity overhead in EstimateGreerBreakdown
+	tNo.Greer.Forests, tTim.Greer.Forests = 18.0, 18.0
+	tNo.Greer.MineReserves, tTim.Greer.MineReserves = 15.0, 15.0
+	bdNo := EstimateGreerBreakdown(tNo, wNoTrade, 1.0, 0.0)
+	bdTim := EstimateGreerBreakdown(tTim, wTimber, 1.0, 0.0)
+	if !(bdTim.DepletionOverheadPct < bdNo.DepletionOverheadPct*0.65) {
+		t.Fatalf("timber+ore trade partner should halve depletion overhead: %.1f%% vs %.1f%%",
+			bdTim.DepletionOverheadPct, bdNo.DepletionOverheadPct)
+	}
+
+	// quoteRepairs avoids 1.5x scarceForests surcharge with timber partner
+	_, coinNo, _ := quoteRepairs(tNo, wNoTrade)
+	_, coinTim, _ := quoteRepairs(tTim, wTimber)
+	if !(coinTim < coinNo) {
+		t.Fatalf("timber trade partner should reduce scarce-forest repair cost: %.0f vs %.0f", coinTim, coinNo)
+	}
+
+	// BuildWarships uses 25% less domestic timber and allows building down to Forests >= 13
+	tNo.Greer.Forests, tTim.Greer.Forests = 15.0, 15.0
+	tNo.Treasury, tTim.Treasury = 200.0, 200.0
+	if ok, _ := BuildWarships(tNo, 2, wNoTrade); ok {
+		t.Fatalf("without timber partner, Forests=15 should block building warships")
+	}
+	if ok, msg := BuildWarships(tTim, 2, wTimber); !ok {
+		t.Fatalf("with timber partner Veldria, Forests=15 should permit building 2 warships: %s", msg)
+	}
+
+	// 2. Industriousness trait lifts craft output and urban coin
+	wIndLo := mustNewWorld(t, "orestia", "", 72, 50)
+	wIndHi := mustNewWorld(t, "orestia", "", 72, 50)
+	wIndLo.Nations["orestia"].Industriousness = 4
+	wIndHi.Nations["orestia"].Industriousness = 9
+	if !(EstimateGreerBreakdown(wIndHi.Nations["orestia"], wIndHi, 1.0, 0.0).OutCraft >
+		EstimateGreerBreakdown(wIndLo.Nations["orestia"], wIndLo, 1.0, 0.0).OutCraft) {
+		t.Fatalf("higher Industriousness should boost craft output")
+	}
+	if !(EstimateArmyCoinBudget(wIndHi.Nations["orestia"], wIndHi) >
+		EstimateArmyCoinBudget(wIndLo.Nations["orestia"], wIndLo)) {
+		t.Fatalf("higher Industriousness should boost urban coin revenue")
+	}
+
+	// 3. Latifundia displaces Smallholders into UrbanFree even under moderate taxes
+	wSmall := mustNewWorld(t, "orestia", "", 73, 50)
+	wLatif := mustNewWorld(t, "orestia", "", 73, 50)
+	nSmall, nLatif := wSmall.Nations["orestia"], wLatif.Nations["orestia"]
+	nSmall.Policy.TaxLevel, nLatif.Policy.TaxLevel = "moderate", "moderate"
+	nSmall.Policy.LandPolicy = "balanced"
+	nLatif.Policy.LandPolicy = "favor_estates"
+	nLatif.Slaves = 110.0 // SlaveRatio > 0.35
+	nSmall.Slaves = 20.0
+	for range 3 {
+		RunAnnualEconomy(nSmall, wSmall, NewRNG(73), 1.0, "Normal")
+		RunAnnualEconomy(nLatif, wLatif, NewRNG(73), 1.0, "Normal")
+	}
+	if !(nLatif.Smallholders < nSmall.Smallholders-4.0) {
+		t.Fatalf("latifundia should displace smallholders: estates=%.2fk vs balanced=%.2fk",
+			nLatif.Smallholders, nSmall.Smallholders)
+	}
+	if !(nLatif.UrbanFree > nSmall.UrbanFree+2.0) {
+		t.Fatalf("displaced smallholders should swell urban free population: estates=%.2fk vs balanced=%.2fk",
+			nLatif.UrbanFree, nSmall.UrbanFree)
+	}
+}

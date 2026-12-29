@@ -285,13 +285,17 @@ func ManumitForeignSlavesAction(world *WorldState, nationID string) (bool, strin
 }
 
 // GrainPrice is what a thousand measures of imported grain cost a realm: less with two trade partners
-// or more, and more when its coin is debased.
+// or more, less with strong harbors and market halls, and more when its coin is debased.
 func GrainPrice(nation *Nation, world *WorldState) float64 {
+	g := nation.Greer
+	g.SyncWorks(nation.ID)
 	basePrice := 1.6
 	if len(world.TradePartnersOf(nation.ID)) >= 2 {
 		basePrice = 1.4
 	}
-	return basePrice / math.Max(0.55, nation.CoinPurity)
+	harborDisc := 1.0 - math.Min(0.15, g.Harbors*0.005)
+	sev, _ := NavalBlockadeSeverity(nation, world)
+	return ((basePrice * harborDisc) / math.Max(0.55, nation.CoinPurity)) * (1.0 + sev*1.10)
 }
 
 func BuyGrain(nation *Nation, world *WorldState, amountK float64) (bool, string) {
@@ -301,6 +305,26 @@ func BuyGrain(nation *Nation, world *WorldState, amountK float64) (bool, string)
 	}
 	if !(amountK > 0) { // also refuses NaN, which the terminal would read from "nan"
 		return false, "Grain amount must be positive."
+	}
+	sev, blockaderID := NavalBlockadeSeverity(nation, world)
+	tightIslandBlockade := nation.IsIsland && sev >= 0.55
+	if tightIslandBlockade {
+		bName := "enemy warships"
+		if world != nil && world.Nations[blockaderID] != nil {
+			bName = world.Nations[blockaderID].ShortName + "'s warships"
+		}
+		if amountK > 25.0 {
+			return false, fmt.Sprintf(
+				"Under tight naval blockade by %s (%.0f%%), blockade-runners can slip at most 25k grain past the patrols at once.",
+				bName, sev*100,
+			)
+		}
+		if world != nil && slices.Contains(world.TurnActionsUsed, "blockade_grain") {
+			return false, fmt.Sprintf(
+				"Blockade-runners have already slipped one grain cargo past %s this year; no second convoy can get through.",
+				bName,
+			)
+		}
 	}
 	room := math.Max(0.0, nation.GranaryCapacity()-nation.GrainStores)
 	if room < 1.0 {
@@ -317,6 +341,9 @@ func BuyGrain(nation *Nation, world *WorldState, amountK float64) (bool, string)
 	}
 	nation.Treasury -= cost
 	nation.GrainStores += buyAmt
+	if tightIslandBlockade && world != nil {
+		world.TurnActionsUsed = append(world.TurnActionsUsed, "blockade_grain")
+	}
 	return true, fmt.Sprintf(
 		"Imported %.0fk grain for %.0f %s (granaries now %.0f/%.0fk).",
 		buyAmt, cost, nation.CurrencyName, nation.GrainStores, nation.GranaryCapacity(),
@@ -343,7 +370,8 @@ func InvestInAgriculture(nation *Nation, world *WorldState) (bool, string) {
 	nation.Greer.Forests = math.Max(12.0, nation.Greer.Forests-timberCost)
 	nation.Greer.SoilFertility = Clamp(nation.Greer.SoilFertility+6.0, 15.0, 120.0)
 	nation.Greer.VirginLand = Clamp(nation.Greer.VirginLand+3.0, 0.0, 100.0)
-	nation.Greer.Capital = Clamp(nation.Greer.Capital+1.0, 12.0, 160.0)
+	nation.Greer.SyncWorks(nation.ID)
+	nation.Greer.AdjustWork("canals", 1.0)
 
 	resettledMsg := ""
 	if nation.UrbanFree > nation.Smallholders {
@@ -390,19 +418,29 @@ func HoldCivicFestival(nation *Nation, world *WorldState) (bool, string) {
 	)
 }
 
-func BuildWarships(nation *Nation, count int) (bool, string) {
+func BuildWarships(nation *Nation, count int, world ...*WorldState) (bool, string) {
 	if !nation.IsCoastal {
 		return false, "Landlocked realms cannot construct a war fleet."
 	}
 	if count <= 0 {
 		return false, "Ship count must be positive."
 	}
+	var w *WorldState
+	if len(world) > 0 {
+		w = world[0]
+	}
+	_, _, hasTimberPartner, _ := TradeEndowmentBonuses(nation, w)
 	costCoin := float64(count) * 16.0
 	timberCost := float64(count) * 0.55
+	minForests := 16.0
+	if hasTimberPartner {
+		timberCost *= 0.75
+		minForests = 13.0
+	}
 	if nation.Treasury < costCoin {
 		return false, fmt.Sprintf("Need %.0f %s to build %d %s.", costCoin, nation.CurrencyName, count, Pluralize(count, "warship", "warships"))
 	}
-	if nation.Greer.Forests < 16.0+timberCost {
+	if nation.Greer.Forests < minForests+timberCost {
 		return false, "Your forests are too depleted to fell enough ship timber!"
 	}
 	nation.Treasury -= costCoin
@@ -425,6 +463,7 @@ func StrengthenFortifications(nation *Nation, world *WorldState) (bool, string) 
 	nation.Treasury -= costCoin
 	nation.Fortifications = Clamp(nation.Fortifications+10.0, 10.0, 100.0)
 	nation.Greer.Capital = Clamp(nation.Greer.Capital+1.5, 12.0, 160.0)
+	nation.Greer.SyncWorks(nation.ID)
 	if world != nil {
 		world.TurnActionsUsed = append(world.TurnActionsUsed, "fortify")
 	}
@@ -538,6 +577,11 @@ func AppointNewGeneral(nation *Nation, idx int) (bool, string) {
 		return false, fmt.Sprintf("Need %.0f %s to commission a new commander.", cost, nation.CurrencyName)
 	}
 	cand := GeneralCandidatePool[idx]
+	grumbleNote := ""
+	if nation.General.BattlesWon >= 3 && nation.General.Loyalty < 55.0 {
+		nation.Stability = Clamp(nation.Stability-3.5, 0.0, 100.0)
+		grumbleNote = fmt.Sprintf(" Veteran soldiers grumbled at the dismissal of their victorious commander Gen. %s (-3.5 Stability).", nation.General.Name)
+	}
 	nation.Treasury -= cost
 	nation.General = General{
 		Name:       cand.Name,
@@ -545,7 +589,7 @@ func AppointNewGeneral(nation *Nation, idx int) (bool, string) {
 		Trait:      cand.RoleTrait,
 		Loyalty:    75.0,
 	}
-	return true, fmt.Sprintf("Commissioned General %s (%s, Skill %d/10).", cand.Name, cand.RoleTrait, cand.Competence)
+	return true, fmt.Sprintf("Commissioned General %s (%s, Skill %d/10).%s", cand.Name, cand.RoleTrait, cand.Competence, grumbleNote)
 }
 
 // ---------------------------------------------------------------------------
@@ -1169,7 +1213,8 @@ func DiplomacyAction(world *WorldState, targetID, action string, rng *RNG) (bool
 		if world.HasTradePact(player.ID, targetID) {
 			return false, "A trade pact is already active."
 		}
-		threshold := 12 - target.Friendliness
+		prestigeShift := int(math.Round((player.Prestige - 60.0) * 0.16))
+		threshold := 12 - target.Friendliness - prestigeShift
 		if target.ID == "kratos" {
 			threshold += 10
 		}
@@ -1188,12 +1233,14 @@ func DiplomacyAction(world *WorldState, targetID, action string, rng *RNG) (bool
 		if world.IsAllied(player.ID, targetID) {
 			return false, "Already allied."
 		}
-		if rel >= 35 {
+		prestigeShift := int(math.Round((player.Prestige - 60.0) * 0.16))
+		reqRel := 35 - prestigeShift
+		if rel+prestigeShift >= 35 {
 			world.Alliances = append(world.Alliances, MakePair(player.ID, targetID))
 			world.AdjustRelation(player.ID, targetID, 12)
 			return true, fmt.Sprintf("DEFENSIVE ALLIANCE FORGED with %s! Sworn mutual defense will give pause to common rivals and bring their spears to your aid if attacked.", target.Name)
 		}
-		return false, fmt.Sprintf("%s does not yet trust us enough for a sworn alliance (need relations >= 35, current %+d).", target.ShortName, rel)
+		return false, fmt.Sprintf("%s does not yet trust us enough for a sworn alliance (need relations >= %d, current %+d).", target.ShortName, reqRel, rel)
 
 	case "declare_war":
 		if world.AtWar(player.ID, targetID) {
@@ -1377,7 +1424,7 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 			summary.PlayerNotes = append(summary.PlayerNotes, note)
 			if containsAny(note,
 				"WAR DECLARED", "SURPRISE ATTACK", "ALLIANCE HONORED", "ALLIANCE BROKEN", "ALLIANCE UNDERMINED", "PASSAGE FORCED", "sued for peace",
-				"SABOTAGE:", "MISSION:", "swore a defensive alliance", "signed a trade pact",
+				"SABOTAGE:", "MISSION:", "swore a defensive alliance", "signed a trade pact", "ceased paying tribute",
 			) {
 				world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, note))
 			}
@@ -1386,10 +1433,27 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 		}
 	}
 
+	// 3b. Roll regional weather before the campaigning season so battles and harvests share the same sky.
+	// Uses its own deterministic dice (like campaignSickness) so weather stays repeatable without disturbing diplomacy/events.
+	type rolledWeather struct {
+		name string
+		mult float64
+		note string
+	}
+	weatherRNG := NewRNG(world.RNGSeed + int64(world.Year)*9973 + 31)
+	yearWeather := make(map[string]rolledWeather, len(world.Nations))
+	for nid, nation := range world.AliveNations() {
+		wName, wMult, wNote := RollRegionalWeather(nation, world, weatherRNG)
+		yearWeather[nid] = rolledWeather{name: wName, mult: wMult, note: wNote}
+	}
+
 	// 4. Resolve Battles for all active campaigns (including Meeting Engagements when opposing armies cross paths)
 	// Order of the year: armies sent at the spring council have already left. Every battle of the
 	// season is then fought with whoever is where they were when the season began. An army whose
 	// campaign ends this year spends the rest of it marching home and defends nothing until next year.
+	supNotes, supNews := world.updateCampaignSupplies(rng)
+	summary.PlayerNotes = append(summary.PlayerNotes, supNotes...)
+	summary.WorldNews = append(summary.WorldNews, supNews...)
 	sick, sickNews := world.campaignSickness()
 	summary.PlayerNotes = append(summary.PlayerNotes, sick...)
 	summary.WorldNews = append(summary.WorldNews, sickNews...)
@@ -1408,6 +1472,11 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 		}
 		// Refresh live troop/militia/fleet counts in case an earlier battle this season already caused losses
 		RefreshBattleEventForces(world, camp, counterCamp, &ev)
+		if rw, ok := yearWeather[camp.DefenderID]; ok && rw.name != "" {
+			ev.Weather = rw.name
+		} else if ev.Weather == "" {
+			ev.Weather = "Normal"
+		}
 		if opts.BattleStart != nil && ev.IsPlayerInvolved {
 			opts.BattleStart(ev)
 		}
@@ -1526,6 +1595,7 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 			standingBefore := defender.StandingTroops
 			outcomeNotes = ApplyBattleAndCampaignOutcome(world, camp, result, rng)
 			world.NoteHomeLosses(defender.ID, standingBefore-defender.StandingTroops, result.DefenderFleetLosses)
+			world.NoteHomeMountedLosses(defender.ID, result.DefenderCavalryLosses, result.DefenderChariotLosses)
 		}
 		if lesson != "" {
 			outcomeNotes = append(outcomeNotes, lesson)
@@ -1536,11 +1606,16 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 		if ev.IsPlayerInvolved {
 			summary.BattleNotes = append(summary.BattleNotes, outcomeNotes...)
 			world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, result.Summary))
+			for _, note := range outcomeNotes {
+				if strings.Contains(note, "GENERAL FALLEN") {
+					world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, note))
+				}
+			}
 		} else {
 			summary.WorldNews = append(summary.WorldNews, result.Summary)
 			// What the battle decided, when it changed the map or ended a realm.
 			for _, note := range outcomeNotes {
-				if containsAny(note, "REALM CONQUERED", "PROVINCE CONQUERED", "HUMBLED", "bowed before") {
+				if containsAny(note, "REALM CONQUERED", "PROVINCE CONQUERED", "HUMBLED", "bowed before", "GENERAL FALLEN") {
 					summary.WorldNews = append(summary.WorldNews, note)
 				}
 			}
@@ -1577,7 +1652,11 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 
 	// 5. Economy, Greer collapse, weather, and random events for all nations
 	for nid, nation := range world.AliveNations() {
-		wName, wMult, wNote := RollRegionalWeather(nation, world, rng)
+		rw, hasWeather := yearWeather[nid]
+		wName, wMult, wNote := rw.name, rw.mult, rw.note
+		if !hasWeather {
+			wName, wMult, wNote = RollRegionalWeather(nation, world, rng)
+		}
 		econNotes := RunAnnualEconomy(nation, world, rng, wMult, wName)
 		evtNotes := RollRandomEvents(nation, world, rng)
 
@@ -1591,13 +1670,17 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 		if nid == world.PlayerID {
 			summary.PlayerNotes = append(summary.PlayerNotes, allNotes...)
 			for _, nLine := range allNotes {
-				if containsAny(nLine, "SEVERE DECLINE", "PLAGUE", "FAMINE", "UPRISING", "BREAKTHROUGH", "REFORM COMPLETE", "RELIGIOUS DISCORD", "RELIGIOUS STRIFE", "RELIGIOUS REVIVAL", "FOREIGN FAITH") {
+				if containsAny(nLine, "SEVERE DECLINE", "PLAGUE", "FAMINE", "UPRISING", "BREAKTHROUGH", "REFORM COMPLETE", "RELIGIOUS DISCORD", "RELIGIOUS STRIFE", "RELIGIOUS REVIVAL", "FOREIGN FAITH", "NAVAL BLOCKADE", "MILITARY MUTINY", "PALACE COUP", "VETERAN LAND CRISIS", "GENERAL FALLEN") {
 					world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, nLine))
 				}
 			}
 		} else {
 			for _, nLine := range allNotes {
-				if containsAny(nLine, "SEVERE DECLINE", "PLAGUE", "FAMINE", "UPRISING", "EARTHQUAKE", "RELIGIOUS DISCORD", "RELIGIOUS STRIFE") {
+				if strings.Contains(nLine, "NAVAL BLOCKADE") && strings.Contains(nLine, player.ShortName) {
+					summary.PlayerNotes = append(summary.PlayerNotes, nLine)
+					continue
+				}
+				if containsAny(nLine, "SEVERE DECLINE", "PLAGUE", "FAMINE", "UPRISING", "EARTHQUAKE", "RELIGIOUS DISCORD", "RELIGIOUS STRIFE", "NAVAL BLOCKADE", "MILITARY MUTINY", "PALACE COUP") {
 					summary.WorldNews = append(summary.WorldNews, fmt.Sprintf("[%s] %s", nation.ShortName, nLine))
 				}
 			}

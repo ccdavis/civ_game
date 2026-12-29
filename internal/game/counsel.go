@@ -2,6 +2,7 @@ package game
 
 import (
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -152,6 +153,27 @@ func CampaignCounsel(world *WorldState, targetID, objective, transitID string, t
 		say(2, "That leaves %s to guard the homeland while other foes remain under arms against us.", leftText)
 	case left < 1000:
 		say(1, "That leaves %s to guard the homeland.", leftText)
+	}
+
+	// Logistics & supply lines.
+	needGrain := (float64(troops) / 1000.0) * 2.5
+	if p.GrainStores < needGrain {
+		say(1, "Our home granaries hold too little grain to sustain a full depot wagon train for %s soldiers; the host may run short unless it forages enemy fields.", FormatComma(troops))
+	}
+	g := p.Greer
+	g.SyncWorks(p.ID)
+	roadRelief := math.Min(18.0, g.Roads*0.60+float64(p.Tech.Civic)*2.2)
+	bySea := GoesBySea(route, objective)
+	if !bySea && ((troops >= 8000 && roadRelief < 10.0) || (route.Terrain == "pass" && troops >= 6000) || (route.Distance >= 2 && roadRelief < 12.0)) {
+		say(1, "Keeping %s soldiers supplied over such roads and ground will strain our baggage trains; stronger paved roads or living off the countryside may be needed.", FormatComma(troops))
+	}
+	if bySea {
+		mySea := float64(fleet) * Doctrines[p.DoctrineID].Naval
+		foeHomeFleet := world.FleetAtHome(t.ID)
+		foeSea := float64(foeHomeFleet) * Doctrines[t.DoctrineID].Naval
+		if foeHomeFleet >= 6 && foeSea > mySea*1.10 {
+			say(1, "%s's warships outmatch our escort and could harass our supply transports at sea, starving the army ashore.", t.ShortName)
+		}
 	}
 
 	// Time.

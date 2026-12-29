@@ -1,6 +1,8 @@
 package game
 
 import (
+	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -98,5 +100,209 @@ func TestAdviceIsRankedByWhatHelps(t *testing.T) {
 		if strings.Contains(h.Text, "smaller army") {
 			t.Fatalf("dismissing soldiers hardly helps, and should not crowd out what does: %+v", r.Help)
 		}
+	}
+}
+
+func TestSyncWorksInvariantLegacyDecodeAndTargetedFocus(t *testing.T) {
+	// 1. Direct Capital mutation keeps 12 + Roads + Canals + Aqueducts + Harbors == Capital
+	w := mustNewWorld(t, "orestia", "", 19, 50)
+	p := w.Nations["orestia"]
+	checkSum := func(label string, g GreerState) {
+		t.Helper()
+		total := RoundTo(12.0+g.Roads+g.Canals+g.Aqueducts+g.Harbors, 2)
+		if math.Abs(total-g.Capital) > 0.02 {
+			t.Fatalf("%s: 12 + sub-works (%.2f) != Capital (%.2f) [R=%.2f C=%.2f A=%.2f H=%.2f]",
+				label, total, g.Capital, g.Roads, g.Canals, g.Aqueducts, g.Harbors)
+		}
+	}
+	checkSum("initial orestia", p.Greer)
+
+	p.Greer.Capital = 125.0
+	p.Greer.SyncWorks(p.ID)
+	checkSum("after direct Capital=125", p.Greer)
+
+	p.Greer.Capital -= 17.3
+	p.Greer.SyncWorks(p.ID)
+	checkSum("after direct Capital-=17.3", p.Greer)
+
+	// 2. Legacy JSON save without sub-works or works_focus migrates cleanly on DecodeWorld
+	raw, err := EncodeWorld(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Strip the new fields to mimic a pre-overhaul save
+	legacy := string(raw)
+	for _, field := range []string{"\"roads\":", "\"canals\":", "\"aqueducts\":", "\"harbors\":", "\"works_focus\":"} {
+		var filtered []string
+		for _, line := range strings.Split(legacy, "\n") {
+			if !strings.Contains(line, field) {
+				filtered = append(filtered, line)
+			}
+		}
+		legacy = strings.Join(filtered, "\n")
+	}
+	loaded, err := DecodeWorld([]byte(legacy))
+	if err != nil {
+		t.Fatalf("DecodeWorld on legacy save failed: %v", err)
+	}
+	for id, n := range loaded.AllNations() {
+		if n.Policy.WorksFocus != "balanced" {
+			t.Fatalf("legacy %s expected works_focus=balanced, got %q", id, n.Policy.WorksFocus)
+		}
+		checkSum("legacy "+id, n.Greer)
+		if n.Greer.Capital > 12.0 && (n.Greer.Roads+n.Greer.Canals+n.Greer.Aqueducts+n.Greer.Harbors) <= 0 {
+			t.Fatalf("legacy %s sub-works were not initialized", id)
+		}
+	}
+
+	// 2b. Real legacy saves in saves/*.json load cleanly and satisfy the SyncWorks invariant
+	if matches, err := filepath.Glob(filepath.Join("..", "..", "saves", "*.json")); err == nil {
+		for _, savePath := range matches {
+			sw, err := LoadWorld(savePath)
+			if err != nil {
+				t.Fatalf("LoadWorld(%s) failed: %v", savePath, err)
+			}
+			for id, n := range sw.AllNations() {
+				if !ValidWorksFocus(n.Policy.WorksFocus) {
+					t.Fatalf("%s (%s): invalid works_focus %q", savePath, id, n.Policy.WorksFocus)
+				}
+				checkSum(filepath.Base(savePath)+"/"+id, n.Greer)
+			}
+		}
+	}
+
+	// 3. Targeted expansion concentrates 70% in chosen network; targeted retrenchment draws up to 75% from it
+	w2 := mustNewWorld(t, "orestia", "", 23, 50)
+	o := w2.Nations["orestia"]
+	o.Policy.CapitalStance = "expand"
+	o.Policy.WorksFocus = "canals"
+	canalsBefore, roadsBefore := o.Greer.Canals, o.Greer.Roads
+	RunAnnualEconomy(o, w2, NewRNG(23), 1.0, "Normal")
+	dCanals := o.Greer.Canals - canalsBefore
+	dRoads := o.Greer.Roads - roadsBefore
+	if !(dCanals > dRoads*4.0) {
+		t.Fatalf("focused expansion on canals should concentrate growth: dCanals=%.2f vs dRoads=%.2f", dCanals, dRoads)
+	}
+	checkSum("after focused expand", o.Greer)
+
+	o.Policy.CapitalStance = "retrench"
+	o.Policy.WorksFocus = "roads"
+	roadsPreRet, aqPreRet := o.Greer.Roads, o.Greer.Aqueducts
+	RunAnnualEconomy(o, w2, NewRNG(24), 1.0, "Normal")
+	dropRoads := roadsPreRet - o.Greer.Roads
+	dropAq := aqPreRet - o.Greer.Aqueducts
+	if !(dropRoads > dropAq*2.5) {
+		t.Fatalf("focused retrenchment on roads should shed roads first: dropRoads=%.2f vs dropAq=%.2f", dropRoads, dropAq)
+	}
+	checkSum("after focused retrench", o.Greer)
+}
+
+func TestAqueductCostMaintenancePlagueResistanceAndSqualor(t *testing.T) {
+	// 1. Aqueducts are costlier to build and maintain than other works
+	wAq := mustNewWorld(t, "orestia", "", 31, 50)
+	wRd := mustNewWorld(t, "orestia", "", 31, 50)
+	nAq := wAq.Nations["orestia"]
+	nRd := wRd.Nations["orestia"]
+	nAq.Treasury, nRd.Treasury = 500, 500
+	oreBefore := nAq.Greer.MineReserves
+
+	okAq, msgAq := CommissionPublicWork(nAq, wAq, "aqueducts")
+	if !okAq {
+		t.Fatalf("CommissionPublicWork(aqueducts) failed: %s", msgAq)
+	}
+	okRd, msgRd := CommissionPublicWork(nRd, wRd, "roads")
+	if !okRd {
+		t.Fatalf("CommissionPublicWork(roads) failed: %s", msgRd)
+	}
+	// Second commission same year is blocked
+	if ok2, _ := CommissionPublicWork(nAq, wAq, "roads"); ok2 {
+		t.Fatalf("second CommissionPublicWork in same year must be blocked")
+	}
+	if !(nAq.Treasury < nRd.Treasury) {
+		t.Fatalf("aqueducts should cost more coin than roads: treas %.0f vs %.0f", nAq.Treasury, nRd.Treasury)
+	}
+	if !(nAq.Greer.MineReserves < oreBefore) {
+		t.Fatalf("aqueducts should consume MineReserves: %.1f -> %.1f", oreBefore, nAq.Greer.MineReserves)
+	}
+
+	// Equal total Capital, but one heavy in aqueducts and one heavy in roads
+	nAq.Greer.Capital = 66.0
+	nAq.Greer.Roads, nAq.Greer.Canals, nAq.Greer.Aqueducts, nAq.Greer.Harbors = 10, 10, 24, 10
+	nRd.Greer.Capital = 66.0
+	nRd.Greer.Roads, nRd.Greer.Canals, nRd.Greer.Aqueducts, nRd.Greer.Harbors = 24, 10, 10, 10
+
+	bdAq := EstimateGreerBreakdown(nAq, wAq, 1.0, 0.0)
+	bdRd := EstimateGreerBreakdown(nRd, wRd, 1.0, 0.0)
+	if !(bdAq.MaintBase > bdRd.MaintBase) {
+		t.Fatalf("aqueduct-heavy realm must have higher Greer base maintenance: %.2f vs %.2f", bdAq.MaintBase, bdRd.MaintBase)
+	}
+	// Coin maintenance is also higher for aqueducts (verified via direct capital coin difference)
+	nAq.Greer.Roads, nRd.Greer.Roads = 10, 10
+	nAq.Greer.Canals, nRd.Greer.Canals = 10, 10
+	nAq.Greer.Harbors, nRd.Greer.Harbors = 10, 10
+	nAq.Greer.Aqueducts, nRd.Greer.Aqueducts = 24, 10
+	nAq.Greer.Canals = 10
+	nRd.Greer.Canals = 24 // same total Capital = 66, same Roads & Harbors (same revenue), only Aqueducts vs Canals differ
+	budAq := EstimateArmyCoinBudget(nAq, wAq)
+	budRd := EstimateArmyCoinBudget(nRd, wRd)
+	if !(budAq < budRd) {
+		t.Fatalf("aqueduct-heavy realm should have lower coin budget due to upkeep: %.2f vs %.2f", budAq, budRd)
+	}
+
+	// 2. Aqueducts significantly reduce plague risk & deaths in a large city, while squalor worsens them
+	plaguesGood, plaguesBad := 0, 0
+	deathsGood, deathsBad := 0.0, 0.0
+	for seed := int64(1); seed <= 400; seed++ {
+		w1 := mustNewWorld(t, "thalassos", "", seed, 50)
+		n1 := w1.Nations["thalassos"]
+		n1.UrbanFree = 70.0
+		n1.Greer.Aqueducts = 28.0 // cov ~ 1.18
+		n1.Greer.Capital = 12 + n1.Greer.Roads + n1.Greer.Canals + n1.Greer.Aqueducts + n1.Greer.Harbors
+		uBefore1 := n1.UrbanFree
+		for _, line := range RollRandomEvents(n1, w1, NewRNG(seed)) {
+			if strings.Contains(line, "PLAGUE") {
+				plaguesGood++
+				deathsGood += uBefore1 - n1.UrbanFree
+			}
+		}
+
+		w2 := mustNewWorld(t, "thalassos", "", seed, 50)
+		n2 := w2.Nations["thalassos"]
+		n2.UrbanFree = 70.0
+		n2.Greer.Aqueducts = 2.0 // severe urban squalor (cov ~ 0.08)
+		n2.Greer.Capital = 12 + n2.Greer.Roads + n2.Greer.Canals + n2.Greer.Aqueducts + n2.Greer.Harbors
+		uBefore2 := n2.UrbanFree
+		for _, line := range RollRandomEvents(n2, w2, NewRNG(seed)) {
+			if strings.Contains(line, "PLAGUE") {
+				plaguesBad++
+				deathsBad += uBefore2 - n2.UrbanFree
+			}
+		}
+	}
+	if !(plaguesGood < plaguesBad) {
+		t.Fatalf("aqueducts should reduce plague incidence: good=%d vs squalor=%d", plaguesGood, plaguesBad)
+	}
+	if plaguesGood > 0 && plaguesBad > 0 && !(deathsGood/float64(plaguesGood) < deathsBad/float64(plaguesBad)) {
+		t.Fatalf("aqueducts should cut average urban plague deaths: good=%.2f vs squalor=%.2f",
+			deathsGood/float64(plaguesGood), deathsBad/float64(plaguesBad))
+	}
+
+	// 3. Urban squalor also hurts annual urban survival and stability baseline
+	wGood := mustNewWorld(t, "thalassos", "", 88, 50)
+	wSqual := mustNewWorld(t, "thalassos", "", 88, 50)
+	gN, sN := wGood.Nations["thalassos"], wSqual.Nations["thalassos"]
+	gN.UrbanFree, sN.UrbanFree = 65.0, 65.0
+	gN.Stability, sN.Stability = 65.0, 65.0
+	gN.Greer.Aqueducts = 26.0
+	gN.Greer.Canals = 4.0
+	sN.Greer.Aqueducts = 2.0
+	sN.Greer.Canals = 28.0 // same total Capital
+	RunAnnualEconomy(gN, wGood, NewRNG(88), 1.0, "Normal")
+	RunAnnualEconomy(sN, wSqual, NewRNG(88), 1.0, "Normal")
+	if !(gN.UrbanFree > sN.UrbanFree) {
+		t.Fatalf("clean aqueducts should allow urban population to grow faster than unsewered slums: %.2f vs %.2f", gN.UrbanFree, sN.UrbanFree)
+	}
+	if !(gN.Stability > sN.Stability) {
+		t.Fatalf("urban squalor should drag down stability relative to clean waterworks: %.2f vs %.2f", gN.Stability, sN.Stability)
 	}
 }

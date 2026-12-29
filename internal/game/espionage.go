@@ -252,7 +252,13 @@ func EstimateCovertOdds(world *WorldState, playerID, targetID, opID string) Cove
 			detect += 0.15
 			factors = append(factors, "their faith tolerates no other (-12% succ, +15% risk)")
 		}
-		factors = append(factors, fmt.Sprintf("their priesthood's sway (-%.0f%% succ, +%.0f%% risk)", 35*sway, 50*sway))
+		succPen := math.Round(35 * sway)
+		riskAdd := math.Round(50 * sway)
+		if succPen >= 1 && riskAdd >= 1 {
+			factors = append(factors, fmt.Sprintf("their priesthood's sway (-%.0f%% succ, +%.0f%% risk)", succPen, riskAdd))
+		} else if riskAdd >= 1 {
+			factors = append(factors, fmt.Sprintf("their priesthood's sway (+%.0f%% risk)", riskAdd))
+		}
 	case "strike_temples":
 		detect += 0.10 * sway
 		factors = append(factors, "temples are watched")
@@ -394,6 +400,7 @@ func runCovertOperation(world *WorldState, actorID, targetID, opID string, rng *
 			actual := oldF - target.Fortifications
 			capLoss := math.Min(1.5, math.Max(0.0, target.Greer.Capital-12.0))
 			target.Greer.Capital -= capLoss
+			target.Greer.SyncWorks(target.ID)
 			target.Greer.Waste += capLoss
 			parts = append(parts, fmt.Sprintf(
 				"SABOTAGE SUCCEEDED! Paid sappers and bribed watchmen crippled %s's walls (-%.0f Forts, now %.0f).",
@@ -431,6 +438,7 @@ func runCovertOperation(world *WorldState, actorID, targetID, opID string, rng *
 		case "sabotage_infra":
 			capDmg := math.Min(math.Max(0.0, target.Greer.Capital-12.0), rng.Uniform(3.5, 6.5))
 			target.Greer.Capital -= capDmg
+			target.Greer.SyncWorks(target.ID)
 			target.Greer.Waste += capDmg
 			stabDmg := rng.Uniform(4.0, 7.0)
 			target.Stability = Clamp(target.Stability-stabDmg, 0.0, 100.0)

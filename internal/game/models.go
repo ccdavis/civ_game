@@ -47,9 +47,10 @@ type MilitaryDoctrine struct {
 // Officer holds common attributes embedded by General and Deputy.
 // Go 1.27 promoted field selectors allow initializing these directly in General/Deputy struct literals.
 type Officer struct {
-	Name       string  `json:"name"`
-	Competence int     `json:"competence"` // 1..10
-	Loyalty    float64 `json:"loyalty"`
+	Name        string  `json:"name"`
+	Competence  int     `json:"competence"` // 1..10
+	Loyalty     float64 `json:"loyalty"`
+	YearsInPost int     `json:"years_in_post,omitempty"`
 }
 
 // General commands a realm's armies in the field.
@@ -102,9 +103,13 @@ type GreerState struct {
 	MineReserves  float64 `json:"mine_reserves"`  // 0..120
 	VirginLand    float64 `json:"virgin_land"`    // 0..100
 
-	Capital float64 `json:"capital"`                // 10..160
-	Waste   float64 `json:"waste"`                  // Cumulative abandoned/decayed capital
-	Peak    float64 `json:"peak_capital,omitempty"` // the most Capital has ever been
+	Capital   float64 `json:"capital"`                // 12..160
+	Roads     float64 `json:"roads,omitempty"`        // Paved Roads, Stone Bridges & Post-Stations
+	Canals    float64 `json:"canals,omitempty"`       // Irrigation Canals, Sluices & Flood-Dikes
+	Aqueducts float64 `json:"aqueducts,omitempty"`    // Aqueducts, Cisterns & Urban Sewers
+	Harbors   float64 `json:"harbors,omitempty"`      // Harbors, Public Granaries & Market Halls
+	Waste     float64 `json:"waste"`                  // Cumulative abandoned/decayed capital
+	Peak      float64 `json:"peak_capital,omitempty"` // the most Capital has ever been
 
 	LastCapital     float64 `json:"last_capital,omitempty"` // Capital as last year began
 	LastProduction  float64 `json:"last_production"`
@@ -115,11 +120,130 @@ type GreerState struct {
 	CrisisStreak    int     `json:"crisis_streak"`
 }
 
+// ValidWorksFocus reports whether v is one of the valid public works focus values.
+func ValidWorksFocus(v string) bool {
+	return v == "balanced" || v == "roads" || v == "canals" || v == "aqueducts" || v == "harbors"
+}
+
+func initialWorksWeights(nationID string) (roads, canals, aqueducts, harbors float64) {
+	switch nationID {
+	case "thalassos":
+		return 0.22, 0.15, 0.26, 0.37
+	case "orestia":
+		return 0.34, 0.20, 0.25, 0.21
+	case "kratos":
+		return 0.43, 0.25, 0.11, 0.21
+	case "ardasha":
+		return 0.325, 0.30, 0.20, 0.175
+	case "qart_melqart":
+		return 0.18, 0.18, 0.24, 0.40
+	case "veldria":
+		return 0.35, 0.30, 0.05, 0.30
+	case "solyma":
+		return 0.15, 0.38, 0.265, 0.205
+	default:
+		return 0.25, 0.25, 0.25, 0.25
+	}
+}
+
+func (g *GreerState) workPtr(kind string) *float64 {
+	switch kind {
+	case "roads":
+		return &g.Roads
+	case "canals":
+		return &g.Canals
+	case "aqueducts":
+		return &g.Aqueducts
+	case "harbors":
+		return &g.Harbors
+	default:
+		return nil
+	}
+}
+
+func (g *GreerState) reconcileWorksRemainder(target float64) {
+	sum := g.Roads + g.Canals + g.Aqueducts + g.Harbors
+	diff := RoundTo(target-sum, 2)
+	if diff == 0 {
+		return
+	}
+	ptrs := []*float64{&g.Roads, &g.Canals, &g.Aqueducts, &g.Harbors}
+	best := ptrs[0]
+	for _, p := range ptrs[1:] {
+		if *p > *best {
+			best = p
+		}
+	}
+	*best = RoundTo(math.Max(0.0, *best+diff), 2)
+}
+
+// SyncWorks keeps the four public works networks synchronized with Capital
+// so that Capital == 12.0 + Roads + Canals + Aqueducts + Harbors.
+func (g *GreerState) SyncWorks(nationID string) {
+	g.Capital = Clamp(g.Capital, 12.0, 160.0)
+	if g.Roads < 0 {
+		g.Roads = 0
+	}
+	if g.Canals < 0 {
+		g.Canals = 0
+	}
+	if g.Aqueducts < 0 {
+		g.Aqueducts = 0
+	}
+	if g.Harbors < 0 {
+		g.Harbors = 0
+	}
+	target := math.Max(0.0, g.Capital-12.0)
+	if target <= 0.001 {
+		g.Roads, g.Canals, g.Aqueducts, g.Harbors = 0, 0, 0, 0
+		g.Capital = 12.0
+		return
+	}
+	sum := g.Roads + g.Canals + g.Aqueducts + g.Harbors
+	if sum <= 0.001 {
+		wR, wC, wA, wH := initialWorksWeights(nationID)
+		g.Roads = RoundTo(target*wR, 2)
+		g.Canals = RoundTo(target*wC, 2)
+		g.Aqueducts = RoundTo(target*wA, 2)
+		g.Harbors = RoundTo(target*wH, 2)
+		g.reconcileWorksRemainder(RoundTo(target, 2))
+		g.Capital = Clamp(RoundTo(12.0+g.Roads+g.Canals+g.Aqueducts+g.Harbors, 2), 12.0, 160.0)
+		return
+	}
+	if math.Abs(sum-target) > 0.01 {
+		scale := target / sum
+		g.Roads = RoundTo(g.Roads*scale, 2)
+		g.Canals = RoundTo(g.Canals*scale, 2)
+		g.Aqueducts = RoundTo(g.Aqueducts*scale, 2)
+		g.Harbors = RoundTo(g.Harbors*scale, 2)
+		g.reconcileWorksRemainder(RoundTo(target, 2))
+		g.Capital = Clamp(RoundTo(12.0+g.Roads+g.Canals+g.Aqueducts+g.Harbors, 2), 12.0, 160.0)
+	}
+}
+
+// AdjustWork adds delta to one public works network, clamping the work >= 0 and total Capital <= 160.0.
+func (g *GreerState) AdjustWork(kind string, delta float64) float64 {
+	ptr := g.workPtr(kind)
+	if ptr == nil || delta == 0 {
+		return 0
+	}
+	before := *ptr
+	if delta > 0 {
+		room := math.Max(0.0, 160.0-(12.0+g.Roads+g.Canals+g.Aqueducts+g.Harbors))
+		delta = math.Min(delta, room)
+	}
+	*ptr = RoundTo(math.Max(0.0, before+delta), 2)
+	g.Capital = Clamp(RoundTo(12.0+g.Roads+g.Canals+g.Aqueducts+g.Harbors, 2), 12.0, 160.0)
+	g.Peak = math.Max(g.Peak, g.Capital)
+	return RoundTo(*ptr-before, 2)
+}
+
 // PolicyState tracks a realm's domestic policy levers.
 type PolicyState struct {
 	TaxLevel      string `json:"tax_level"`                // low, moderate, heavy, punitive
 	LandPolicy    string `json:"land_policy"`              // favor_smallholders, balanced, favor_estates, fallow_restoration
 	CapitalStance string `json:"capital_stance"`           // expand, maintain, retrench
+	WorksFocus    string `json:"works_focus,omitempty"`    // balanced, roads, canals, aqueducts, harbors
 	TechPatronage string `json:"tech_patronage"`           // none, modest, generous
 	SlaveryPolicy string `json:"slavery_policy"`           // expand_slavery, status_quo, restrict_manumit
 	CoinPolicy    string `json:"coin_policy"`              // sound_coin, mild_debase, heavy_debase
@@ -146,20 +270,23 @@ type CaptiveCohort struct {
 
 // Campaign represents an active military expedition.
 type Campaign struct {
-	ID              string  `json:"id"`
-	AttackerID      string  `json:"attacker_id"`
-	DefenderID      string  `json:"defender_id"`
-	Objective       string  `json:"objective"` // raid, conquer_border, besiege_capital, naval_raid
-	TroopsCommitted int     `json:"troops_committed"`
-	FleetCommitted  int     `json:"fleet_committed"`
-	DistanceYears   int     `json:"distance_years"` // 1 = fought within the year, 2 = a year's march each way
-	Terrain         string  `json:"terrain"`        // plain, hills, pass, river, coastal, siege
-	GeneralName     string  `json:"general_name"`
-	RulerPresent    bool    `json:"ruler_present"`
-	TurnsActive     int     `json:"turns_active"`
-	Progress        float64 `json:"progress"`
-	SupplyLevel     float64 `json:"supply_level"`
-	Frontier        bool    `json:"frontier,omitempty"` // bound for a province next door, by land (see FrontierRoute)
+	ID                string  `json:"id"`
+	AttackerID        string  `json:"attacker_id"`
+	DefenderID        string  `json:"defender_id"`
+	Objective         string  `json:"objective"` // raid, conquer_border, besiege_capital, naval_raid
+	TroopsCommitted   int     `json:"troops_committed"`
+	CavalryCommitted  int     `json:"cavalry_committed,omitempty"`
+	ChariotsCommitted int     `json:"chariots_committed,omitempty"`
+	FleetCommitted    int     `json:"fleet_committed"`
+	DistanceYears     int     `json:"distance_years"` // 1 = fought within the year, 2 = a year's march each way
+	Terrain           string  `json:"terrain"`        // plain, hills, pass, river, coastal, siege
+	GeneralName       string  `json:"general_name"`
+	RulerPresent      bool    `json:"ruler_present"`
+	TurnsActive       int     `json:"turns_active"`
+	Progress          float64 `json:"progress"`
+	SupplyLevel       float64 `json:"supply_level"`
+	SupplyMode        string  `json:"supply_mode,omitempty"` // "depot" (home supply trains/ships) or "forage" (living off enemy land)
+	Frontier          bool    `json:"frontier,omitempty"`    // bound for a province next door, by land (see FrontierRoute)
 	// MarchYearsLeft is how many more years the army must march before it reaches its target and
 	// can fight; YearsAway is how many year-ends it has spent away from home (see marches.go).
 	MarchYearsLeft int `json:"march_years_left,omitempty"`
@@ -230,6 +357,8 @@ type Nation struct {
 	MilitiaTroops           int           `json:"militia_troops,omitempty"`
 	MilitiaInitialThisYear  int           `json:"militia_initial_this_year,omitempty"`
 	MilitiaRaisedThisYear   bool          `json:"militia_raised_this_year,omitempty"`
+	FastCavalry             int           `json:"fast_cavalry,omitempty"`
+	Chariots                int           `json:"chariots,omitempty"`
 	Fleet                   int           `json:"fleet"`
 	ArmyTraining            float64       `json:"army_training"` // 20..100
 	// FailedAttacks counts, per foe, attacks in a row that this realm has lost against it (see lessons.go).
@@ -292,7 +421,9 @@ func (n *Nation) SlaveRatio() float64 {
 }
 
 func (n *Nation) GranaryCapacity() float64 {
-	return math.Max(40.0, n.Greer.Capital*3.0+float64(n.Tech.Civic)*25.0+float64(n.Provinces)*18.0)
+	g := n.Greer
+	g.SyncWorks(n.ID)
+	return math.Max(40.0, g.Capital*1.6+g.Harbors*5.2+float64(n.Tech.Civic)*25.0+float64(n.Provinces)*18.0)
 }
 
 func (n *Nation) MaxLevyPool(doc MilitaryDoctrine) int {
@@ -911,8 +1042,13 @@ type BattleEvent struct {
 	AttackerTroops        int
 	DefenderTroops        int
 	DefenderMilitiaTroops int
+	AttackerCavalry       int
+	DefenderCavalry       int
+	AttackerChariots      int
+	DefenderChariots      int
 	AttackerFleet         int
 	DefenderFleet         int
+	Weather               string
 	IsPlayerInvolved      bool
 	PlayerSide            string // "attacker", "defender", or ""
 	PlayerAlreadyPresent  bool
@@ -930,6 +1066,9 @@ type BattleEvent struct {
 	// AttackerSick and DefenderSick are soldiers, counted among the troops above, too sick to fight the
 	// first round (see sickness.go).
 	AttackerSick, DefenderSick int
+	// AttackerSupply and DefenderSupply are supply levels (15..100); 0 defaults to 100 in ResolveBattle.
+	AttackerSupply float64
+	DefenderSupply float64
 }
 
 // Tribute represents an annual war tribute paid by a tributary to an overlord.
@@ -992,6 +1131,8 @@ type WorldState struct {
 	// Both are nil outside the season and are never saved.
 	seasonGarrison map[string]int
 	seasonFleet    map[string]int
+	seasonCavalry  map[string]int
+	seasonChariots map[string]int
 
 	// tributePaid is what each tributary has paid in tributeYear (see settleTribute); never saved.
 	tributePaid map[string]float64
@@ -1024,9 +1165,13 @@ func (w *WorldState) BeginCampaignSeason() {
 	w.ReconcileCampaignForces()
 	w.seasonGarrison = make(map[string]int, len(w.Nations))
 	w.seasonFleet = make(map[string]int, len(w.Nations))
+	w.seasonCavalry = make(map[string]int, len(w.Nations))
+	w.seasonChariots = make(map[string]int, len(w.Nations))
 	for id := range w.Nations {
 		w.seasonGarrison[id] = w.HomeTroops(id)
 		w.seasonFleet[id] = w.homeFleet(id)
+		w.seasonCavalry[id] = w.HomeCavalry(id)
+		w.seasonChariots[id] = w.HomeChariots(id)
 	}
 }
 
@@ -1034,6 +1179,8 @@ func (w *WorldState) BeginCampaignSeason() {
 func (w *WorldState) EndCampaignSeason() {
 	w.seasonGarrison = nil
 	w.seasonFleet = nil
+	w.seasonCavalry = nil
+	w.seasonChariots = nil
 }
 
 // NoteHomeLosses records what a realm lost defending its own land this season.
@@ -1043,6 +1190,68 @@ func (w *WorldState) NoteHomeLosses(nationID string, soldiers, ships int) {
 	}
 	w.seasonGarrison[nationID] = max(0, w.seasonGarrison[nationID]-max(0, soldiers))
 	w.seasonFleet[nationID] = max(0, w.seasonFleet[nationID]-max(0, ships))
+}
+
+// NoteHomeMountedLosses records cavalry and war-chariot losses sustained defending the homeland this season.
+func (w *WorldState) NoteHomeMountedLosses(nationID string, cavalry, chariots int) {
+	if w.seasonCavalry != nil {
+		w.seasonCavalry[nationID] = max(0, w.seasonCavalry[nationID]-max(0, cavalry))
+	}
+	if w.seasonChariots != nil {
+		w.seasonChariots[nationID] = max(0, w.seasonChariots[nationID]-max(0, chariots))
+	}
+}
+
+// HomeCavalry returns fast horsemen not currently away on campaign or on the homeward march.
+func (w *WorldState) HomeCavalry(nationID string) int {
+	n := w.Nations[nationID]
+	if n == nil {
+		return 0
+	}
+	away := 0
+	for _, c := range w.Campaigns {
+		if c.AttackerID == nationID {
+			away += c.CavalryCommitted
+		}
+	}
+	return max(0, n.FastCavalry-away-w.CavalryOnRoadHome(nationID))
+}
+
+// CavalryAtHome is GarrisonAtHome for fast cavalry.
+func (w *WorldState) CavalryAtHome(nationID string) int {
+	home := w.HomeCavalry(nationID)
+	if w.seasonCavalry != nil {
+		if start, ok := w.seasonCavalry[nationID]; ok {
+			return min(home, start)
+		}
+	}
+	return home
+}
+
+// HomeChariots returns war-chariots not currently away on campaign or on the homeward march.
+func (w *WorldState) HomeChariots(nationID string) int {
+	n := w.Nations[nationID]
+	if n == nil {
+		return 0
+	}
+	away := 0
+	for _, c := range w.Campaigns {
+		if c.AttackerID == nationID {
+			away += c.ChariotsCommitted
+		}
+	}
+	return max(0, n.Chariots-away-w.ChariotsOnRoadHome(nationID))
+}
+
+// ChariotsAtHome is GarrisonAtHome for war-chariots.
+func (w *WorldState) ChariotsAtHome(nationID string) int {
+	home := w.HomeChariots(nationID)
+	if w.seasonChariots != nil {
+		if start, ok := w.seasonChariots[nationID]; ok {
+			return min(home, start)
+		}
+	}
+	return home
 }
 
 func (w *WorldState) homeFleet(nationID string) int {
@@ -1096,10 +1305,28 @@ func (w *WorldState) Normalize() {
 	w.Campaigns = slices.DeleteFunc(w.Campaigns, func(c *Campaign) bool {
 		return c == nil || w.Nations[c.AttackerID] == nil || w.Nations[c.DefenderID] == nil
 	})
+	for _, c := range w.Campaigns {
+		if c.SupplyMode != "depot" && c.SupplyMode != "forage" {
+			c.SupplyMode = "depot"
+		}
+		if c.SupplyLevel <= 0 {
+			c.SupplyLevel = 100.0
+		} else {
+			c.SupplyLevel = Clamp(c.SupplyLevel, 15.0, 100.0)
+		}
+		c.CavalryCommitted = max(0, c.CavalryCommitted)
+		c.ChariotsCommitted = max(0, c.ChariotsCommitted)
+	}
 	w.ReturningArmies = slices.DeleteFunc(w.ReturningArmies, func(r ReturningArmy) bool {
 		return w.Nations[r.NationID] == nil || w.Nations[r.From] == nil
 	})
+	for i := range w.ReturningArmies {
+		w.ReturningArmies[i].Cavalry = max(0, w.ReturningArmies[i].Cavalry)
+		w.ReturningArmies[i].Chariots = max(0, w.ReturningArmies[i].Chariots)
+	}
 	for id, n := range w.Nations {
+		n.FastCavalry = max(0, n.FastCavalry)
+		n.Chariots = max(0, n.Chariots)
 		n.Greer.CollapseStage = max(0, n.Greer.CollapseStage)
 		if n.Greer.Peak == 0 { // a save from before it was remembered
 			n.Greer.Peak = n.Greer.Capital
@@ -1109,6 +1336,18 @@ func (w *WorldState) Normalize() {
 		if n.Guile == 0 { // saves made before the trait existed
 			n.Guile = defaultGuile[id]
 		}
+		if n.General.Loyalty <= 0 {
+			n.General.Loyalty = 75.0
+		} else {
+			n.General.Loyalty = Clamp(n.General.Loyalty, 5.0, 100.0)
+		}
+		n.General.YearsInPost = max(0, n.General.YearsInPost)
+		if n.Deputy.Loyalty <= 0 {
+			n.Deputy.Loyalty = 75.0
+		} else {
+			n.Deputy.Loyalty = Clamp(n.Deputy.Loyalty, 5.0, 100.0)
+		}
+		n.Deputy.YearsInPost = max(0, n.Deputy.YearsInPost)
 	}
 	if w.Relations == nil {
 		w.Relations = make(map[string]map[string]int)
@@ -1171,6 +1410,10 @@ func (w *WorldState) Normalize() {
 		if n.Policy.CaptivePolicy != "enslave" && n.Policy.CaptivePolicy != "hold_prisoners" {
 			n.Policy.CaptivePolicy = DefaultCaptivePolicy(nid, n.Policy.SlaveryPolicy)
 		}
+		if !ValidWorksFocus(n.Policy.WorksFocus) {
+			n.Policy.WorksFocus = "balanced"
+		}
+		n.Greer.SyncWorks(nid)
 		n.Religion.Normalize(nid)
 		n.InitTroopCohorts()
 	}
@@ -1986,16 +2229,24 @@ func (w *WorldState) ReconcileCampaignForces() {
 	}
 	w.Campaigns = kept
 
-	// 2. Cap combined committed troops and fleet per attacker to actual StandingTroops and Fleet.
+	// 2. Cap combined committed troops, cavalry, chariots, and fleet per attacker to actual nation strengths.
 	for nid, atk := range w.AllNations() {
+		atk.FastCavalry = max(0, atk.FastCavalry)
+		atk.Chariots = max(0, atk.Chariots)
 		var camps []*Campaign
 		totalTroops := 0
 		totalFleet := 0
+		totalCav := 0
+		totalChariots := 0
 		for _, c := range w.Campaigns {
 			if c.AttackerID == nid {
+				c.CavalryCommitted = max(0, c.CavalryCommitted)
+				c.ChariotsCommitted = max(0, c.ChariotsCommitted)
 				camps = append(camps, c)
 				totalTroops += c.TroopsCommitted
 				totalFleet += c.FleetCommitted
+				totalCav += c.CavalryCommitted
+				totalChariots += c.ChariotsCommitted
 			}
 		}
 		if len(camps) == 0 {
@@ -2033,6 +2284,40 @@ func (w *WorldState) ReconcileCampaignForces() {
 					c.FleetCommitted = min(scaled, remaining)
 				}
 				remaining -= c.FleetCommitted
+			}
+		}
+
+		if totalCav > atk.FastCavalry {
+			remaining := max(0, atk.FastCavalry)
+			for i, c := range camps {
+				if remaining <= 0 || totalCav <= 0 {
+					c.CavalryCommitted = 0
+					continue
+				}
+				if i == len(camps)-1 {
+					c.CavalryCommitted = min(c.CavalryCommitted, remaining)
+				} else {
+					scaled := int(float64(c.CavalryCommitted) * float64(atk.FastCavalry) / float64(totalCav))
+					c.CavalryCommitted = min(scaled, remaining)
+				}
+				remaining -= c.CavalryCommitted
+			}
+		}
+
+		if totalChariots > atk.Chariots {
+			remaining := max(0, atk.Chariots)
+			for i, c := range camps {
+				if remaining <= 0 || totalChariots <= 0 {
+					c.ChariotsCommitted = 0
+					continue
+				}
+				if i == len(camps)-1 {
+					c.ChariotsCommitted = min(c.ChariotsCommitted, remaining)
+				} else {
+					scaled := int(float64(c.ChariotsCommitted) * float64(atk.Chariots) / float64(totalChariots))
+					c.ChariotsCommitted = min(scaled, remaining)
+				}
+				remaining -= c.ChariotsCommitted
 			}
 		}
 	}

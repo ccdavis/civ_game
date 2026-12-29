@@ -37,9 +37,61 @@ func RunAIDomesticPolicy(nation *Nation, world *WorldState, rng *RNG) []string {
 		p.CapitalStance = "maintain"
 	}
 
-	// 1b. A rich realm pays for repairs when its upkeep falls short, as the player can.
+	// 1b. Choose a sensible public works focus (and avoid foolishly gutting aqueducts in a large city first).
+	g.SyncWorks(nation.ID)
+	cov := AqueductCoverage(nation)
+	if p.CapitalStance == "retrench" {
+		// Pick the largest non-critical network to scale back first
+		critical := map[string]bool{
+			"aqueducts": nation.UrbanFree >= 35.0 && cov < 0.95,
+			"canals":    g.SoilFertility < 72.0 || world.ClimatePhase == "Arid Drift",
+			"harbors":   nation.IsCoastal && len(world.TradePartnersOf(nation.ID)) >= 2,
+		}
+		bestKind := "balanced"
+		bestVal := 2.0
+		for _, k := range workNetworkOrder {
+			if critical[k] {
+				continue
+			}
+			if v := *g.workPtr(k); v > bestVal {
+				bestVal = v
+				bestKind = k
+			}
+		}
+		p.WorksFocus = bestKind
+	} else {
+		switch {
+		case cov < 0.75 && nation.UrbanFree >= 35.0:
+			p.WorksFocus = "aqueducts"
+		case g.SoilFertility < 70.0 || world.ClimatePhase == "Arid Drift":
+			p.WorksFocus = "canals"
+		case (nation.IsCoastal && len(world.TradePartnersOf(nation.ID)) >= 1) || nation.GrainStores >= nation.GranaryCapacity()*0.90:
+			p.WorksFocus = "harbors"
+		case g.Roads < 18.0:
+			p.WorksFocus = "roads"
+		default:
+			p.WorksFocus = "balanced"
+		}
+	}
+
+	// 1c. A rich realm pays for repairs when its upkeep falls short, or commissions a needed public work.
 	if nation.Treasury > 400.0 && margin(nation, world) < 0 {
 		fundRepairs(nation, world)
+	} else if nation.Treasury > 260.0 && g.LastSurplus > 8.0 && g.CollapseStage == 0 && p.CapitalStance != "retrench" && (world.Year+nation.Industriousness)%3 == 0 {
+		kind := ""
+		switch {
+		case cov < 0.75 && nation.UrbanFree >= 35.0:
+			kind = "aqueducts"
+		case g.SoilFertility < 75.0 || world.ClimatePhase == "Arid Drift":
+			kind = "canals"
+		case nation.GrainStores >= nation.GranaryCapacity()*0.85 || (nation.IsCoastal && g.Harbors < 16.0):
+			kind = "harbors"
+		case g.Roads < 18.0:
+			kind = "roads"
+		}
+		if kind != "" {
+			CommissionPublicWork(nation, nil, kind)
+		}
 	}
 
 	// 2. Land & Soil stewardship
@@ -135,12 +187,63 @@ func RunAIDomesticPolicy(nation *Nation, world *WorldState, rng *RNG) []string {
 	// 5b. Drill. Recruits dilute training, so a realm that never drills sinks to a raw rabble.
 	runAIDrill(nation, world)
 
-	if nation.IsCoastal && doc.Naval >= 1.2 && nation.Fleet < 55 && nation.Treasury > 140.0 && g.Forests > 40.0 {
-		ships := min(8, int((nation.Treasury-100.0)/16.0))
-		if ships > 0 {
-			nation.Treasury -= float64(ships) * 16.0
-			nation.Fleet += ships
-			g.Forests = math.Max(12.0, g.Forests-float64(ships)*0.55)
+	// 5c. Mounted wings (fast horsemen & war-chariots) when prosperous.
+	if nation.Treasury > 170.0 && nation.GrainStores > 75.0 && g.LastSurplus > 6.0 {
+		maxCav := MaxFastCavalry(nation, world)
+		cavRatio := 0.45
+		if doc.Cavalry >= 1.10 || nation.ID == "ardasha" || nation.ID == "qart_melqart" {
+			cavRatio = 0.72
+		}
+		desiredCav := int(float64(maxCav) * cavRatio)
+		if nation.FastCavalry+150 <= desiredCav {
+			addCav := min(300, desiredCav-nation.FastCavalry)
+			costC, costG := QuoteFastCavalryCost(nation, world, addCav)
+			if nation.Treasury > costC+110.0 && nation.GrainStores > costG+50.0 {
+				RecruitFastCavalry(nation, world, addCav)
+			}
+		}
+		if nation.ID == "ardasha" || nation.ID == "solyma" || nation.ID == "veldria" {
+			maxCh := MaxChariots(nation)
+			desiredCh := int(float64(maxCh) * 0.65)
+			if nation.Chariots+3 <= desiredCh && g.Forests > 30.0 && g.MineReserves > 20.0 {
+				addCh := min(5, desiredCh-nation.Chariots)
+				if nation.Treasury > float64(addCh)*ChariotBuildCoin+110.0 && nation.GrainStores > float64(addCh)*ChariotBuildGrain+50.0 {
+					BuildChariots(nation, world, addCh)
+				}
+			}
+		}
+	}
+
+	_, _, hasTimberPartner, _ := TradeEndowmentBonuses(nation, world)
+	minShipForests := 40.0
+	if hasTimberPartner {
+		minShipForests = 25.0
+	}
+	blockadeSev, _ := NavalBlockadeSeverity(nation, world)
+	underBlockade := blockadeSev >= 0.20
+	if nation.IsCoastal && g.Forests > minShipForests {
+		if underBlockade && nation.Fleet < 40 && nation.Treasury > 80.0 {
+			ships := min(8, int((nation.Treasury-40.0)/16.0))
+			if ships > 0 {
+				BuildWarships(nation, ships, world)
+			}
+		} else if doc.Naval >= 1.2 && nation.Fleet < 55 && nation.Treasury > 140.0 {
+			ships := min(8, int((nation.Treasury-100.0)/16.0))
+			if ships > 0 {
+				BuildWarships(nation, ships, world)
+			}
+		}
+	}
+
+	// Adjust supply stance for active campaigns when home granaries run low.
+	for _, c := range world.Campaigns {
+		if c.AttackerID != nation.ID {
+			continue
+		}
+		if nation.GrainStores < 22.0 {
+			c.SupplyMode = "forage"
+		} else if nation.GrainStores >= 45.0 && c.SupplyMode == "forage" {
+			c.SupplyMode = "depot"
 		}
 	}
 
@@ -504,6 +607,72 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 			}
 		}
 
+		// 1e. Tributary defiance / rebellion against a weakened or overstretched overlord once truce expires
+		if trib, isTrib := world.Tributes[nid]; isTrib {
+			overlord := world.Nations[trib.Overlord]
+			if overlord != nil && overlord.Alive && world.TruceYears(nid, overlord.ID) == 0 && !world.AtWar(nid, overlord.ID) {
+				overlordWeak := overlord.Greer.CollapseStage >= 2 ||
+					overlord.Prestige < 42.0 ||
+					len(world.EnemiesOf(overlord.ID)) >= 2 ||
+					float64(overlord.StandingTroops) < float64(nation.StandingTroops)*1.10
+				if overlordWeak && nation.StandingTroops >= 2500 && nation.Stability >= 42.0 {
+					defyChance := Clamp(0.18+float64(nation.Warlikeness)*0.025+float64(overlord.Greer.CollapseStage)*0.07, 0.15, 0.60)
+					if rng.Float64() < defyChance {
+						delete(world.Tributes, nid)
+						if overlord.ID == world.PlayerID {
+							accepted := askEnvoy(envoyPrompt, EnvoyProposal{
+								Kind:   "tribute",
+								FromID: nid,
+								Title:  "Tribute refused",
+								Text:   fmt.Sprintf("Envoys from %s declare that their chests will yield no further tribute to %s. Letting the tribute lapse costs renown; enforcing it means immediate war.", nation.Name, overlord.ShortName),
+								Accept: "Let the tribute lapse",
+								Refuse: "Enforce tribute by war",
+							})
+							if accepted {
+								overlord.Prestige = Clamp(overlord.Prestige-6.0, 0.0, 100.0)
+								world.AdjustRelation(nid, overlord.ID, -6)
+								chronicleNotes = append(chronicleNotes, fmt.Sprintf(
+									"ENVOYS: %s refused further tribute to %s; %s let the obligation lapse.",
+									nation.ShortName, overlord.ShortName, overlord.ShortName,
+								))
+							} else {
+								allyNotes := declareAIWar(world, overlord.ID, nid)
+								newlyDeclared[MakePair(overlord.ID, nid)] = true
+								for _, allyID := range world.AlliesOf(nid) {
+									newlyDeclared[MakePair(overlord.ID, allyID)] = true
+								}
+								chronicleNotes = append(chronicleNotes, fmt.Sprintf(
+									"WAR DECLARED! When %s defied %s and withheld tribute, %s took up arms to enforce submission!",
+									nation.ShortName, overlord.ShortName, overlord.Name,
+								))
+								chronicleNotes = append(chronicleNotes, allyNotes...)
+							}
+						} else {
+							overlord.Prestige = Clamp(overlord.Prestige-5.0, 0.0, 100.0)
+							if overlord.Warlikeness >= 6 && float64(overlord.StandingTroops) >= float64(nation.StandingTroops)*0.85 && len(world.EnemiesOf(overlord.ID)) <= 1 {
+								allyNotes := declareAIWar(world, overlord.ID, nid)
+								newlyDeclared[MakePair(overlord.ID, nid)] = true
+								for _, allyID := range world.AlliesOf(nid) {
+									newlyDeclared[MakePair(overlord.ID, allyID)] = true
+								}
+								chronicleNotes = append(chronicleNotes, fmt.Sprintf(
+									"WAR DECLARED! %s defied %s and withheld tribute, sparking a punitive war!",
+									nation.ShortName, overlord.ShortName,
+								))
+								chronicleNotes = append(chronicleNotes, allyNotes...)
+							} else {
+								world.AdjustRelation(nid, overlord.ID, -8)
+								chronicleNotes = append(chronicleNotes, fmt.Sprintf(
+									"TRIBUTARY DEFIANCE: %s refused further tribute to weakened %s, who lacked the strength to enforce it.",
+									nation.ShortName, overlord.ShortName,
+								))
+							}
+						}
+					}
+				}
+			}
+		}
+
 		// 2. Consider declaring war
 		if len(world.EnemiesOf(nid)) == 0 && nation.Stability > 46.0 && nation.StandingTroops >= 4000 && nation.GrainStores > 35.0 {
 			warDrive := (float64(nation.Warlikeness) / 10.0) * 0.18
@@ -646,21 +815,29 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 								terrain = "coastal"
 							}
 							cmdName := PickCampaignCommander(world, nation)
+							supMode := "depot"
+							if nation.GrainStores < 22.0 {
+								supMode = "forage"
+							}
+							cavCommit, chCommit := attachMountedToCampaign(world, nation, objective, commit, availTroops)
 							camp := &Campaign{
-								ID:              fmt.Sprintf("C%d", world.NextCampaignNum),
-								AttackerID:      nid,
-								DefenderID:      targetID,
-								Objective:       objective,
-								TroopsCommitted: commit,
-								FleetCommitted:  fleetCommit,
-								DistanceYears:   route.Distance,
-								MarchYearsLeft:  max(0, route.Distance-1),
-								Terrain:         terrain,
-								Frontier:        byFrontier,
-								GeneralName:     cmdName,
-								SupplyLevel:     100.0,
-								SurpriseAttack:  route.Distance <= 1, // an army a year on the road surprises no one
-								TransitPath:     []string{nid, targetID},
+								ID:                fmt.Sprintf("C%d", world.NextCampaignNum),
+								AttackerID:        nid,
+								DefenderID:        targetID,
+								Objective:         objective,
+								TroopsCommitted:   commit,
+								CavalryCommitted:  cavCommit,
+								ChariotsCommitted: chCommit,
+								FleetCommitted:    fleetCommit,
+								DistanceYears:     route.Distance,
+								MarchYearsLeft:    max(0, route.Distance-1),
+								Terrain:           terrain,
+								Frontier:          byFrontier,
+								GeneralName:       cmdName,
+								SupplyLevel:       100.0,
+								SupplyMode:        supMode,
+								SurpriseAttack:    route.Distance <= 1, // an army a year on the road surprises no one
+								TransitPath:       []string{nid, targetID},
 							}
 							world.NextCampaignNum++
 							world.Campaigns = append(world.Campaigns, camp)
@@ -883,20 +1060,28 @@ func RunAIDiplomacyAndCampaigns(world *WorldState, rng *RNG, transitPrompt Trans
 				if len(pathNodes) < 2 {
 					pathNodes = []string{nid, effTargetID}
 				}
+				supMode := "depot"
+				if nation.GrainStores < 22.0 {
+					supMode = "forage"
+				}
+				cavCommit, chCommit := attachMountedToCampaign(world, nation, objective, commit, availTroops)
 				camp := &Campaign{
-					ID:              fmt.Sprintf("C%d", world.NextCampaignNum),
-					AttackerID:      nid,
-					DefenderID:      effTargetID,
-					Objective:       objective,
-					TroopsCommitted: commit,
-					FleetCommitted:  fleetCommit,
-					DistanceYears:   route.Distance,
-					MarchYearsLeft:  max(0, route.Distance-1),
-					Terrain:         route.Terrain,
-					Frontier:        byFrontier,
-					GeneralName:     cmdName,
-					SupplyLevel:     100.0,
-					TransitPath:     pathNodes,
+					ID:                fmt.Sprintf("C%d", world.NextCampaignNum),
+					AttackerID:        nid,
+					DefenderID:        effTargetID,
+					Objective:         objective,
+					TroopsCommitted:   commit,
+					CavalryCommitted:  cavCommit,
+					ChariotsCommitted: chCommit,
+					FleetCommitted:    fleetCommit,
+					DistanceYears:     route.Distance,
+					MarchYearsLeft:    max(0, route.Distance-1),
+					Terrain:           route.Terrain,
+					Frontier:          byFrontier,
+					GeneralName:       cmdName,
+					SupplyLevel:       100.0,
+					SupplyMode:        supMode,
+					TransitPath:       pathNodes,
 				}
 				world.NextCampaignNum++
 				world.Campaigns = append(world.Campaigns, camp)

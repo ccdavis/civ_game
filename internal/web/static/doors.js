@@ -3,6 +3,7 @@
   const { state, screens, actions, esc, int, kilo, list, words, terrainWords, choice, sure, page, frieze, keys, resultLine, post, render } = K;
 
   const parents = {
+    works_projects: "works",
     pickGeneral: "officers", pickDeputy: "officers", pickReform: "officers",
     campaign2: "campaign", campaign3: "campaign2",
     ransom: "audience", covert: "audience", faith: "audience",
@@ -53,7 +54,7 @@
 
   // A row of mutually exclusive buttons with a spoken group name.
   function segment(label, buttons) {
-    return `<div class="form-line"><span aria-hidden="true">${esc(label)}</span><span class="seg" role="group" aria-label="${esc(label)}">${buttons.map((b) => `<button type="button" class="btn ${b.on ? "on" : ""}" aria-pressed="${b.on ? "true" : "false"}" data-act="${esc(b.act)}" data-a="${esc(b.a)}">${esc(b.label)}</button>`).join("")}</span></div>`;
+    return `<div class="form-line"><span aria-hidden="true">${esc(label)}</span><span class="seg" role="group" aria-label="${esc(label)}">${buttons.map((b) => `<button type="button" class="btn ${b.on ? "on" : ""}" aria-pressed="${b.on ? "true" : "false"}" data-act="${esc(b.act)}" data-a="${esc(b.a)}"${b.b !== undefined ? ` data-b="${esc(b.b)}"` : ""}>${esc(b.label)}</button>`).join("")}</span></div>`;
   }
 
   // ======================================================================
@@ -101,16 +102,55 @@
     if (state.sub === "works") {
       const w = p.works;
       const help = (w.help || []).length
-        ? `<h2 class="group-title">What would help most</h2><ul class="briefing">${w.help.map((h) => `<li class="said">${esc(h.text)} <strong>Helps ${esc(h.size)}.</strong></li>`).join("")}</ul>` : "";
+        ? `<h2 class="group-title">What would help most</h2><ul class="works-list">${w.help.map((h) => `<li class="said">${esc(h.text)} <strong>Helps ${esc(h.size)}.</strong></li>`).join("")}</ul>` : "";
       const paid = used(p, "repairs");
+      const built = used(p, "commission_work");
+      const focusNames = {
+        balanced: "steward balances all four networks",
+        roads: "focused on roads and bridges",
+        canals: "focused on canals and dikes",
+        aqueducts: "focused on aqueducts and sewers",
+        harbors: p.is_coastal ? "focused on harbours and granaries" : "focused on granaries and markets",
+      };
+      const focusSummary = focusNames[pol.works_focus || "balanced"] || focusNames.balanced;
+      const highlightLine = w.highlight ? `<div class="said ${w.highlight.includes("pestilence") ? "warn" : ""}">${esc(w.highlight)}</div>` : "";
       return doorPage(ui, {
         title: "Roads and public works", who, status: esc(w.state),
-        body: `<p class="sentence">${esc(w.weighs)}</p>${help}` + options("What to do with them", key, pol.capital_stance, [
+        body: `<p class="sentence">${esc(w.weighs)}</p>${highlightLine}${help}` + options("What to do with them", key, pol.capital_stance, [
           ["expand", "Build more", `Every new work adds to future upkeep. ${w.stances.expand}`],
           ["maintain", "Keep what we have", `Keep existing works in repair and build nothing new. ${w.stances.maintain}`],
           ["retrench", "Let some go", `Relinquish lesser works each year to lighten upkeep. ${w.stances.retrench}`],
-        ], "policy", "capital_stance") + `<h2 class="group-title">This year</h2><div role="list" class="choices">
+        ], "policy", "capital_stance") + `<h2 class="group-title">This year & networks</h2><div role="list" class="choices">
           ${choice({ key: key(), label: "Pay for repairs", note: paid ? "Paid for this year." : `${int(w.repair_coin)} coin. ${w.repair_note}`, act: "domestic", a: "repairs", disabled: paid, cls: "opt" })}
+          ${choice({ key: key(), label: "Direct or commission a network", note: `${K.cap(focusSummary)}. ${built ? "Major work commissioned this year." : "Inspect the four networks or fund a major project."}`, act: "sub", a: "works_projects", cls: "opt" })}
+        </div>`,
+      });
+    }
+
+    if (state.sub === "works_projects") {
+      const w = p.works;
+      const nets = (w.networks || []).length
+        ? `<ul class="works-list">${w.networks.map((n) => `<li class="said"><strong>${esc(n.name)}</strong> — ${esc(n.note)}.</li>`).join("")}</ul>` : "";
+      const built = used(p, "commission_work");
+      const focus = pol.works_focus || "balanced";
+      const harborLabel = p.is_coastal ? "Harbours & granaries" : "Granaries & markets";
+      const harborCommission = p.is_coastal ? "Commission harbours and granaries" : "Commission granaries and markets";
+      const harborNote = p.is_coastal
+        ? "60 coin and 2 timber. Enlarges granaries, lowers sea-grain prices, and lifts trade."
+        : "60 coin and 2 timber. Enlarges granaries, eases import costs, and lifts town trade.";
+      return doorPage(ui, {
+        title: "Public works networks", who, status: "The steward spreads routine building or retrenchment evenly unless you direct a focus. You may also commission one major work each year.",
+        body: `${nets}` + segment("Steward's focus", [
+          { label: "Balanced", a: "works_focus", b: "balanced", act: "policy", on: focus === "balanced" },
+          { label: "Roads", a: "works_focus", b: "roads", act: "policy", on: focus === "roads" },
+          { label: "Canals", a: "works_focus", b: "canals", act: "policy", on: focus === "canals" },
+          { label: "Aqueducts", a: "works_focus", b: "aqueducts", act: "policy", on: focus === "aqueducts" },
+          { label: harborLabel, a: "works_focus", b: "harbors", act: "policy", on: focus === "harbors" },
+        ]) + `<h2 class="group-title">Commission a major work (once a year)</h2><div role="list" class="choices">
+          ${choice({ key: key(), label: "Commission paved roads and bridges", note: built ? "A major public work was already commissioned this year." : "55 coin and 1.5 timber. Lifts rural and mine taxes, coinage reach, and overland trade.", act: "domestic", a: "commission_work", b: "roads", disabled: built, cls: "opt" })}
+          ${choice({ key: key(), label: "Commission irrigation canals and dikes", note: built ? "A major public work was already commissioned this year." : "55 coin and 2 timber. Enriches soil and harvests, cushions drought, and holds river floods.", act: "domestic", a: "commission_work", b: "canals", disabled: built, cls: "opt" })}
+          ${choice({ key: key(), label: "Commission aqueducts and sewers", note: built ? "A major public work was already commissioned this year." : "95 coin, 2.5 timber and 1.5 ore. Guards crowded wards against pestilence, at heavy annual upkeep.", act: "domestic", a: "commission_work", b: "aqueducts", disabled: built, cls: "opt" })}
+          ${choice({ key: key(), label: harborCommission, note: built ? "A major public work was already commissioned this year." : harborNote, act: "domestic", a: "commission_work", b: "harbors", disabled: built, cls: "opt" })}
         </div>`,
       });
     }
@@ -142,12 +182,18 @@
 
     if (state.sub === "granary") {
       const price = (amt) => `Costs about ${int(amt * p.grain_price_k)} ${p.currency_name}`;
+      const tightBlockade = p.is_island && p.blockade_severity_pct >= 55;
+      const ranBlockade = used(p, "blockade_grain");
+      const blockadeBanner = tightBlockade
+        ? `<div class="said bad">Warships of ${esc(p.blockader_name || "the enemy")} tightly blockade our ports; blockade-runners can slip at most one 25k grain cargo past the patrols this year, at inflated prices.</div>`
+        : (p.blockade_severity_pct >= 15 && p.blockader_name
+          ? `<div class="said warn">Enemy warships off our coast have driven up the cost of imported grain.</div>` : "");
       return doorPage(ui, {
         title: "Granary and festival", who, status,
-        body: `<div role="list" class="choices">
-          ${choice({ key: key(), label: "Buy 20k grain", note: price(20), act: "buyGrain", a: 20, cls: "opt" })}
-          ${choice({ key: key(), label: "Buy 40k grain", note: price(40), act: "buyGrain", a: 40, cls: "opt" })}
-          ${choice({ key: key(), label: "Buy 80k grain", note: price(80), act: "buyGrain", a: 80, cls: "opt" })}
+        body: `${blockadeBanner}<div role="list" class="choices">
+          ${choice({ key: key(), label: "Buy 20k grain", note: tightBlockade && ranBlockade ? "Blockade-runners already brought a cargo this year." : price(20), act: "buyGrain", a: 20, disabled: tightBlockade && ranBlockade, cls: "opt" })}
+          ${choice({ key: key(), label: "Buy 40k grain", note: tightBlockade ? "Too large a convoy to slip past the naval blockade." : price(40), act: "buyGrain", a: 40, disabled: tightBlockade, cls: "opt" })}
+          ${choice({ key: key(), label: "Buy 80k grain", note: tightBlockade ? "Too large a convoy to slip past the naval blockade." : price(80), act: "buyGrain", a: 80, disabled: tightBlockade, cls: "opt" })}
           ${choice({ key: key(), label: "Hold a festival", note: used(p, "festival") ? "Held this year." : "55 coin and 12k grain. Restores civic spirit and eases servile unrest.", act: "domestic", a: "festival", disabled: used(p, "festival"), cls: "opt" })}
         </div>`,
       });
@@ -172,7 +218,7 @@
 
   actions.policy = (d) => post("domestic/policy", { field: d.a, value: d.b });
   actions.buyGrain = (d) => post("domestic/buy-grain", { amount_k: Number(d.a) });
-  actions.domestic = (d) => post("domestic/action", { action: d.a });
+  actions.domestic = (d) => post("domestic/action", d.b ? { action: d.a, value: d.b } : { action: d.a });
 
   // ======================================================================
   // The scholars
@@ -312,8 +358,13 @@
     const living = (ui.nations || []).filter((n) => !n.is_player && n.alive);
     const c = state.camp;
     const target = living.find((n) => n.id === c.target);
-    let status = `${int(p.standing_troops)} soldiers, ${words.drill(p.army_training)}${p.deployed_troops > 0 || p.returning_troops > 0 ? `; ${int(p.home_troops)} at home${p.deployed_troops > 0 ? `, ${int(p.deployed_troops)} on campaign` : ""}${p.returning_troops > 0 ? `, ${int(p.returning_troops)} on the road home` : ""}` : ""}. ${p.fleet} warships. The fortifications are ${words.forts(p.fortifications)}.`;
+    const mountedStatus = [
+      p.fast_cavalry > 0 ? `${int(p.fast_cavalry)} fast horsemen` : "",
+      p.chariots > 0 ? `${p.chariots} ${p.chariots === 1 ? "war-chariot" : "war-chariots"}` : "",
+    ].filter(Boolean).join(" and ");
+    let status = `${int(p.standing_troops)} soldiers, ${words.drill(p.army_training)}${p.deployed_troops > 0 || p.returning_troops > 0 ? `; ${int(p.home_troops)} at home${p.deployed_troops > 0 ? `, ${int(p.deployed_troops)} on campaign` : ""}${p.returning_troops > 0 ? `, ${int(p.returning_troops)} on the road home` : ""}` : ""}.${mountedStatus ? ` ${K.cap(mountedStatus)}.` : ""} ${p.fleet} warships. The fortifications are ${words.forts(p.fortifications)}.`;
     if (p.reform_target_name) status += ` The army is being reformed to the ${esc(p.reform_target_name)} tradition (${p.reform_years_left} ${p.reform_years_left === 1 ? "year" : "years"} left).`;
+    if (p.blockade_severity_pct >= 15 && p.blockader_name) status += ` Warships of ${esc(p.blockader_name)} are blockading our ports, cutting sea trade and fisheries.`;
 
     if (state.sub === "muster") {
       const canDismiss = (n) => p.home_troops >= n;
@@ -325,6 +376,31 @@
             ${[500, 1000, 2000].map((n) => choice({ key: key(), label: `Raise ${int(n)} soldiers`, act: "military", a: "recruit", b: n })).join("")}
             ${[500, 1000].map((n) => choice({ key: key(), label: `Dismiss ${int(n)} soldiers`, note: canDismiss(n) ? "" : "Not that many at home", act: "military", a: "disband", b: n, disabled: !canDismiss(n) })).join("")}
             ${[1, 5, 10].map((n) => choice({ key: key(), label: `Build ${n} ${n === 1 ? "warship" : "warships"}`, note: p.is_coastal ? `${n * 16} coin and timber. Can carry ${int(n * p.soldiers_per_ship)} soldiers` : "We have no coast", act: "military", a: "build_ships", b: n, disabled: !p.is_coastal })).join("")}
+          </div>`,
+      });
+    }
+
+    if (state.sub === "mounted") {
+      const canDismissCav = (n) => (p.home_cavalry || 0) >= n;
+      const canRetireCh = (n) => (p.home_chariots || 0) >= n;
+      const cavRoom = Math.max(0, (p.max_fast_cavalry || 0) - (p.fast_cavalry || 0));
+      const chRoom = Math.max(0, (p.max_chariots || 0) - (p.chariots || 0));
+      const hasChariots = (p.max_chariots || 0) > 0 || (p.chariots || 0) > 0;
+      const horseNote = p.has_horse_trade
+        ? "A trade pact with a horse-breeding realm adds 450 remounts to our pasture capacity."
+        : "A trade pact with a horse-breeding realm would add 450 remounts to our pasture capacity.";
+      return doorPage(ui, {
+        title: hasChariots ? "Horsemen and war-chariots" : "Fast horsemen", who, status,
+        body: `
+          <p class="sentence">We keep ${int(p.fast_cavalry || 0)} fast horsemen (${int(p.home_cavalry || 0)} at home) out of ${int(p.max_fast_cavalry || 0)} our pastures can bear. A thousand horsemen cost ${int(p.cavalry_coin_per_1k || 56)} ${esc(p.currency_name)} and ${(p.cavalry_grain_per_1k || 8.5).toFixed(1)}k fodder grain to mount, then 13.5 coin and 3.6k fodder every year. ${horseNote} The marshal automatically assigns horsemen${hasChariots ? " and chariots" : ""} to armies sent abroad.</p>
+          ${hasChariots
+            ? `<p class="sentence">We maintain ${p.chariots || 0} war-chariots (${p.home_chariots || 0} at home) out of ${p.max_chariots || 0} our stables can hold. Each chariot takes 4.5 ${esc(p.currency_name)}, seasoned timber, bronze and iron ore, and 0.25k fodder to outfit, then 0.8 coin and 0.15k fodder each year.</p>`
+            : `<p class="soft">Mastering Mechanics unlocks the craft of building scythed war-chariots.</p>`}
+          <div role="list" class="choices">
+            ${[250, 500].map((n) => choice({ key: key(), label: `Muster ${int(n)} fast horsemen`, note: cavRoom >= n ? "Scouts, raiders and flank pursuit" : "Pasture capacity reached", act: "military", a: "recruit_cavalry", b: n, disabled: cavRoom < n })).join("")}
+            ${choice({ key: key(), label: "Dismiss 250 fast horsemen", note: canDismissCav(250) ? "Eases fodder and silver upkeep" : "Not that many at home", act: "military", a: "disband_cavalry", b: 250, disabled: !canDismissCav(250) })}
+            ${hasChariots ? [5, 10].map((n) => choice({ key: key(), label: `Build ${n} war-chariots`, note: chRoom >= n ? "Shatters heavy infantry on dry plains" : "Chariot stables full", act: "military", a: "build_chariots", b: n, disabled: chRoom < n })).join("") : ""}
+            ${hasChariots ? choice({ key: key(), label: "Retire 5 war-chariots", note: canRetireCh(5) ? "Frees stables and fodder" : "Not that many at home", act: "military", a: "disband_chariots", b: 5, disabled: !canRetireCh(5) }) : ""}
           </div>`,
       });
     }
@@ -424,23 +500,61 @@
     if (state.sub === "field") {
       const mine = p.my_campaigns || [];
       const coming = p.incoming_campaigns || [];
+      const supplyWords = (lvl) => (lvl < 38 ? "starving" : lvl < 65 ? "short of provisions" : "well provisioned");
       return doorPage(ui, {
         title: "Armies in the field", who, status,
         body: `
-          ${mine.map((cp) => `<div class="said"><p>${int(cp.troops_committed)} soldiers under ${cp.ruler_present ? "your own command" : `Gen. ${esc(cp.general_name)}`} ${cp.march_years_left > 0 ? `are on the road to ${esc(cp.defender_name)} and will not arrive until next year. They go` : `are in the field against ${esc(cp.defender_name)}`} ${aimWords(cp.objective)}.${cp.progress > 0 ? ` The campaign is ${Math.round(cp.progress)}% won.` : ""}${cp.dead_of_sickness > 0 ? ` Sickness has killed ${int(cp.dead_of_sickness)} since they set out.` : ""}</p>
-            <div class="btn-row" style="margin-top:6px">${sure(`recall:${cp.id}`, "Recall this army", "recall", cp.id)}</div></div>`).join("")}
+          ${mine.map((cp) => {
+            const lvl = cp.supply_level > 0 ? cp.supply_level : 100;
+            const mode = cp.supply_mode === "forage" ? "forage" : "depot";
+            const supTone = lvl < 38 ? " bad" : lvl < 65 ? " warn" : "";
+            const modeText = mode === "forage" ? "living off the enemy countryside" : "drawing from home supply trains and ships";
+            const mountedBits = [
+              cp.cavalry_committed > 0 ? `${int(cp.cavalry_committed)} horsemen` : "",
+              cp.chariots_committed > 0 ? `${cp.chariots_committed} ${cp.chariots_committed === 1 ? "chariot" : "chariots"}` : "",
+            ].filter(Boolean).join(" and ");
+            return `<div class="said${supTone}"><p>${int(cp.troops_committed)} soldiers${mountedBits ? ` with ${mountedBits}` : ""} under ${cp.ruler_present ? "your own command" : `Gen. ${esc(cp.general_name)}`} ${cp.march_years_left > 0 ? `are on the road to ${esc(cp.defender_name)} and will not arrive until next year. They go` : `are in the field against ${esc(cp.defender_name)}`} ${aimWords(cp.objective)}.${cp.progress > 0 ? ` The campaign is ${Math.round(cp.progress)}% won.` : ""}${cp.dead_of_sickness > 0 ? ` Sickness has killed ${int(cp.dead_of_sickness)} since they set out.` : ""} The host is ${supplyWords(lvl)}, ${modeText}.</p>
+            ${segment("Provisions", [
+              { label: "Supply from home", a: `${cp.id}:depot`, act: "campSupply", on: mode === "depot" },
+              { label: "Live off the land", a: `${cp.id}:forage`, act: "campSupply", on: mode === "forage" },
+            ])}
+            <div class="btn-row" style="margin-top:6px">${sure(`recall:${cp.id}`, "Recall this army", "recall", cp.id)}</div></div>`;
+          }).join("")}
           ${coming.map((cp) => `<div class="said bad">${esc(cp.attacker_name)} is marching ${int(cp.troops_committed)} soldiers against us ${aimWords(cp.objective)}.${cp.progress > 0 ? ` Their campaign is ${Math.round(cp.progress)}% won.` : ""}</div>`).join("")}
-          ${(p.returning_armies || []).map((r) => `<div class="said">${int(r.troops)} soldiers${r.fleet ? ` and ${r.fleet} warships` : ""} are on their way home from ${esc(r.from)}. They will not arrive until next spring and cannot fight this year.</div>`).join("")}
+          ${(p.returning_armies || []).map((r) => {
+            const retBits = [
+              r.cavalry ? `${int(r.cavalry)} horsemen` : "",
+              r.chariots ? `${r.chariots} ${r.chariots === 1 ? "chariot" : "chariots"}` : "",
+              r.fleet ? `${r.fleet} warships` : "",
+            ].filter(Boolean);
+            return `<div class="said">${int(r.troops)} soldiers${retBits.length ? ` with ${list(retBits)}` : ""} are on their way home from ${esc(r.from)}. They will not arrive until next spring and cannot fight this year.</div>`;
+          }).join("")}
           ${!mine.length && !coming.length && !(p.returning_armies || []).length ? `<p class="soft">No armies are in the field.</p>` : ""}`,
       });
     }
 
     if (state.sub === "officers") {
+      const genYrs = p.general.years_in_post || 0;
+      const depYrs = p.deputy.years_in_post || 0;
+      const genTenure = genYrs > 0 ? `, ${genYrs} ${genYrs === 1 ? "year" : "years"} in post` : "";
+      const depTenure = depYrs > 0 ? `, ${depYrs} ${depYrs === 1 ? "year" : "years"} in post` : "";
+      const genHonourNote = used(p, "reward_general")
+        ? "Honoured this year."
+        : (p.general.loyalty < 45
+          ? "30 coin. Steadies a disaffected commander against mutiny and adds renown."
+          : "30 coin. Deepens loyalty (devoted generals inspire soldiers in battle) and adds renown.");
+      const depHonourNote = used(p, "reward_deputy")
+        ? "Honoured this year."
+        : (p.deputy.loyalty < 45
+          ? "30 coin. Steadies a scheming deputy against palace intrigue and adds renown."
+          : "30 coin. Civic honours and stipend to deepen loyalty and renown.");
       return doorPage(ui, {
         title: "Commanders and reform", who, status,
         body: `
-          <p class="sentence">Gen. ${esc(p.general.name)} commands the army: ${esc(String(p.general.trait).toLowerCase())}, skill ${p.general.competence} of 10, ${p.general.battles_won} won and ${p.general.battles_lost} lost. ${esc(K.titled(p.deputy))} governs when you are away: a ${esc(String(p.deputy.personality).toLowerCase())}, skill ${p.deputy.competence} of 10.</p>
+          <p class="sentence">Gen. ${esc(p.general.name)} commands the army: ${esc(String(p.general.trait).toLowerCase())}, skill ${p.general.competence} of 10, ${words.loyalty(p.general.loyalty)}${genTenure}, ${p.general.battles_won} won and ${p.general.battles_lost} lost. ${esc(K.titled(p.deputy))} governs when you are away: ${esc(K.aOrAn(String(p.deputy.personality).toLowerCase()))}, skill ${p.deputy.competence} of 10, ${words.loyalty(p.deputy.loyalty)}${depTenure}.</p>
           <div role="list" class="choices">
+            ${choice({ key: key(), label: `Bestow honours on Gen. ${p.general.name}`, note: genHonourNote, act: "military", a: "reward_general", disabled: used(p, "reward_general"), cls: "opt" })}
+            ${choice({ key: key(), label: `Bestow honours on ${K.titled(p.deputy)}`, note: depHonourNote, act: "military", a: "reward_deputy", disabled: used(p, "reward_deputy"), cls: "opt" })}
             ${choice({ key: key(), label: "Commission a new general", note: "35 coin", act: "sub", a: "pickGeneral" })}
             ${choice({ key: key(), label: "Appoint a new deputy", note: "30 coin", act: "sub", a: "pickDeputy" })}
             ${choice({ key: key(), label: "Reform the army to another tradition", note: p.reform_target_name ? "A reform is already under way" : `Now: ${p.doctrine_name}`, act: "sub", a: "pickReform", disabled: Boolean(p.reform_target_name) })}
@@ -477,11 +591,16 @@
     const coming = (p.incoming_campaigns || []).length;
     const homing = (p.returning_armies || []).length;
     const fieldNote = [abroad ? `${abroad} of ours on campaign` : "", homing ? `${homing} marching home` : "", coming ? `${coming} marching on us` : ""].filter(Boolean).join(", ");
+    const hasChariots = (p.max_chariots || 0) > 0 || (p.chariots || 0) > 0;
+    const mountedNote = p.chariots > 0
+      ? `${int(p.fast_cavalry || 0)} horsemen, ${p.chariots} ${p.chariots === 1 ? "war-chariot" : "war-chariots"}`
+      : `${int(p.fast_cavalry || 0)} fast horsemen${p.max_chariots > 0 ? `, up to ${p.max_chariots} war-chariots` : ""}`;
     return doorPage(ui, {
       title: "The marshal", who, status,
       body: `<div role="list" class="choices">
         ${threat ? choice({ key: key(), label: "Call out the militia", flag: "An enemy is marching on us", act: "sub", a: "militia" }) : ""}
         ${choice({ key: key(), label: "Soldiers and ships", note: "Raise or dismiss soldiers, build warships", act: "sub", a: "muster" })}
+        ${choice({ key: key(), label: hasChariots ? "Horsemen and war-chariots" : "Fast horsemen", note: mountedNote, act: "sub", a: "mounted" })}
         ${choice({ key: key(), label: "Drill, walls and terms of service", note: `${K.cap(words.drill(p.army_training))} soldiers, ${words.forts(p.fortifications)} walls`, act: "sub", a: "readiness" })}
         ${choice({ key: key(), label: "Send an army", note: p.home_troops >= 1000 ? `${int(p.home_troops)} soldiers are free to march` : "Too few soldiers at home", act: "campStart" })}
         ${abroad || coming || homing ? choice({ key: key(), label: "Armies in the field", note: K.cap(fieldNote), act: "sub", a: "field" }) : ""}
@@ -502,6 +621,7 @@
   actions.militia = (d) => post("military/action", { action: "raise_militia", amount: Number(d.a), value: state.ui.player.militia_threat_obj })
     .then(() => { if (state.ui.feedback?.ok) { state.sub = null; render(); } });
   actions.recall = (d) => post("military/action", { action: "recall_campaign", value: d.a });
+  actions.campSupply = (d) => post("military/action", { action: "campaign_supply", value: d.a });
 
   function startCampaign(targetID) {
     const t = (state.ui.nations || []).find((n) => n.id === targetID);

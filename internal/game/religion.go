@@ -612,6 +612,7 @@ func RunAnnualReligion(nation *Nation, world *WorldState, rng *RNG, weatherName 
 		r.TempleNetwork = Clamp(r.TempleNetwork+3.5, 5.0, 100.0)
 		r.PriesthoodInfluence = Clamp(r.PriesthoodInfluence+1.2, 5.0, 100.0)
 		nation.Greer.Capital = Clamp(nation.Greer.Capital+0.5, 12.0, 160.0)
+		nation.Greer.SyncWorks(nation.ID)
 		if nation.ID == world.PlayerID {
 			notes = append(notes, fmt.Sprintf(
 				"Temple works: %s devoted %.0f in popular offerings to enlarge local sanctuaries (Temple Network %.0f).",
@@ -997,6 +998,7 @@ func SponsorTempleProjectAction(nation *Nation, world *WorldState) (bool, string
 	nation.Stability = Clamp(nation.Stability+4.0, 0.0, 100.0)
 	nation.Prestige = Clamp(nation.Prestige+3.0, 0.0, 100.0)
 	nation.Greer.Capital = Clamp(nation.Greer.Capital+2.0, 12.0, 160.0)
+	nation.Greer.SyncWorks(nation.ID)
 	if world != nil {
 		world.TurnActionsUsed = append(world.TurnActionsUsed, "temple_project")
 	}
@@ -1094,6 +1096,7 @@ func AnswerReligiousRequestAction(nation *Nation, world *WorldState, accept bool
 		nation.Stability = Clamp(nation.Stability+4.0, 0.0, 100.0)
 		nation.Prestige = Clamp(nation.Prestige+3.0, 0.0, 100.0)
 		nation.Greer.Capital = Clamp(nation.Greer.Capital+2.0, 12.0, 160.0)
+		nation.Greer.SyncWorks(nation.ID)
 		nation.Religion.PendingRequest = nil
 		return true, fmt.Sprintf("Fulfilled temple project for %s! Temple Network %.0f, Satisfaction %.0f, Stability %.0f (+2.0 Capital).",
 			nation.Religion.PriesthoodName, nation.Religion.TempleNetwork, nation.Religion.PriesthoodSatisfaction, nation.Stability)

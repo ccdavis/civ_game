@@ -75,28 +75,34 @@ type WorldMeta struct {
 
 // CampaignDTO describes an active campaign for UI display.
 type CampaignDTO struct {
-	ID              string  `json:"id"`
-	AttackerID      string  `json:"attacker_id"`
-	AttackerName    string  `json:"attacker_name"`
-	DefenderID      string  `json:"defender_id"`
-	DefenderName    string  `json:"defender_name"`
-	Objective       string  `json:"objective"`
-	ObjectiveLabel  string  `json:"objective_label"`
-	TroopsCommitted int     `json:"troops_committed"`
-	FleetCommitted  int     `json:"fleet_committed"`
-	Progress        float64 `json:"progress"`
-	DistanceYears   int     `json:"distance_years"`
-	Terrain         string  `json:"terrain"`
-	RulerPresent    bool    `json:"ruler_present"`
-	GeneralName     string  `json:"general_name"`
-	DeadOfSickness  int     `json:"dead_of_sickness"`
-	MarchYearsLeft  int     `json:"march_years_left"` // above zero: still on the road, no battle yet
+	ID                string  `json:"id"`
+	AttackerID        string  `json:"attacker_id"`
+	AttackerName      string  `json:"attacker_name"`
+	DefenderID        string  `json:"defender_id"`
+	DefenderName      string  `json:"defender_name"`
+	Objective         string  `json:"objective"`
+	ObjectiveLabel    string  `json:"objective_label"`
+	TroopsCommitted   int     `json:"troops_committed"`
+	CavalryCommitted  int     `json:"cavalry_committed,omitempty"`
+	ChariotsCommitted int     `json:"chariots_committed,omitempty"`
+	FleetCommitted    int     `json:"fleet_committed"`
+	Progress          float64 `json:"progress"`
+	DistanceYears     int     `json:"distance_years"`
+	Terrain           string  `json:"terrain"`
+	RulerPresent      bool    `json:"ruler_present"`
+	GeneralName       string  `json:"general_name"`
+	DeadOfSickness    int     `json:"dead_of_sickness"`
+	MarchYearsLeft    int     `json:"march_years_left"` // above zero: still on the road, no battle yet
+	SupplyLevel       float64 `json:"supply_level"`
+	SupplyMode        string  `json:"supply_mode"`
 }
 
 // ReturningArmyDTO is a force of the player's on the road home from a distant campaign.
 type ReturningArmyDTO struct {
 	From      string `json:"from"`
 	Troops    int    `json:"troops"`
+	Cavalry   int    `json:"cavalry,omitempty"`
+	Chariots  int    `json:"chariots,omitempty"`
 	Fleet     int    `json:"fleet"`
 	YearsLeft int    `json:"years_left"`
 }
@@ -118,6 +124,14 @@ type CaptivePriestHolderDTO struct {
 	Count      int    `json:"count"`
 }
 
+// ProvinceInfoDTO describes one controlled province and its geographic specialty.
+type ProvinceInfoDTO struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	KindLabel string `json:"kind_label"`
+}
+
 // PlayerSnapshot contains the full visual dashboard and council state for the player's nation.
 type PlayerSnapshot struct {
 	ID                 string              `json:"id"`
@@ -132,6 +146,7 @@ type PlayerSnapshot struct {
 	IsCoastal          bool                `json:"is_coastal"`
 	Provinces          int                 `json:"provinces"`
 	ProvinceNames      []string            `json:"province_names"`
+	ProvinceDetails    []ProvinceInfoDTO   `json:"province_details,omitempty"`
 	LastWeather        string              `json:"last_weather"`
 	RulerLocation      string              `json:"ruler_location"`
 	RulerLocationLabel string              `json:"ruler_location_label"`
@@ -164,6 +179,11 @@ type PlayerSnapshot struct {
 	MineReserves        float64          `json:"mine_reserves"`
 	VirginLand          float64          `json:"virgin_land"`
 	CapitalLevel        float64          `json:"capital_level"`
+	Roads               float64          `json:"roads"`
+	Canals              float64          `json:"canals"`
+	Aqueducts           float64          `json:"aqueducts"`
+	Harbors             float64          `json:"harbors"`
+	AqueductCoveragePct float64          `json:"aqueduct_coverage_pct"`
 	Waste               float64          `json:"waste"`
 	LastProduction      float64          `json:"last_production"`
 	LastMaintenance     float64          `json:"last_maintenance"`
@@ -229,6 +249,17 @@ type PlayerSnapshot struct {
 	SustainableTroops   int                    `json:"sustainable_troops"`
 	DeployedTroops      int                    `json:"deployed_troops"`
 	HomeTroops          int                    `json:"home_troops"`
+	FastCavalry         int                    `json:"fast_cavalry"`
+	MaxFastCavalry      int                    `json:"max_fast_cavalry"`
+	HomeCavalry         int                    `json:"home_cavalry"`
+	DeployedCavalry     int                    `json:"deployed_cavalry"`
+	CavalryCoinPer1K    float64                `json:"cavalry_coin_per_1k"`
+	CavalryGrainPer1K   float64                `json:"cavalry_grain_per_1k"`
+	HasHorseTrade       bool                   `json:"has_horse_trade"`
+	Chariots            int                    `json:"chariots"`
+	MaxChariots         int                    `json:"max_chariots"`
+	HomeChariots        int                    `json:"home_chariots"`
+	DeployedChariots    int                    `json:"deployed_chariots"`
 	DeployedFleet       int                    `json:"deployed_fleet"`
 	HomeFleet           int                    `json:"home_fleet"`
 	SoldiersPerShip     int                    `json:"soldiers_per_ship"`
@@ -257,6 +288,8 @@ type PlayerSnapshot struct {
 	ReturningArmies     []ReturningArmyDTO     `json:"returning_armies,omitempty"`
 	MyCampaigns         []CampaignDTO          `json:"my_campaigns"`
 	IncomingCampaigns   []CampaignDTO          `json:"incoming_campaigns"`
+	BlockadeSeverityPct float64                `json:"blockade_severity_pct"`
+	BlockaderName       string                 `json:"blockader_name,omitempty"`
 
 	// Religion
 	StateReligionID        string                   `json:"state_religion_id"`
@@ -380,6 +413,8 @@ type NationReport struct {
 	SlaveUnrest     float64 `json:"slave_unrest"`
 	Prestige        float64 `json:"prestige"`
 	StandingTroops  int     `json:"standing_troops"`
+	FastCavalry     int     `json:"fast_cavalry"`
+	Chariots        int     `json:"chariots"`
 	Fleet           int     `json:"fleet"`
 	Fortifications  float64 `json:"fortifications"`
 	ArmyTraining    float64 `json:"army_training"`

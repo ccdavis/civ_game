@@ -440,7 +440,7 @@ type valueOrder struct {
 // orders are everything that can change a game, by address.
 var orders = map[string]orderHandler{
 	"domestic/policy": as(func(g *GameSession, q valueOrder) UIState { return g.SetDomesticPolicy(q.Field, q.Value) }),
-	"domestic/action": as(func(g *GameSession, q valueOrder) UIState { return g.DomesticAction(q.Action) }),
+	"domestic/action": as(func(g *GameSession, q valueOrder) UIState { return g.DomesticAction(q.Action, q.Value) }),
 	"domestic/buy-grain": as(func(g *GameSession, q struct {
 		AmountK float64 `json:"amount_k"`
 	}) UIState {

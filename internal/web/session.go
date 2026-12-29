@@ -458,6 +458,13 @@ func (s *GameSession) SetDomesticPolicy(field, value string) UIState {
 		} else {
 			s.setFeedbackLocked(false, "Invalid capital stance.")
 		}
+	case "works_focus":
+		if game.ValidWorksFocus(value) {
+			p.Policy.WorksFocus = value
+			s.setFeedbackLocked(true, fmt.Sprintf("Public Works Focus set to %s.", value))
+		} else {
+			s.setFeedbackLocked(false, "Invalid public works focus.")
+		}
 	case "slavery_policy":
 		if slices.Contains([]string{"expand_slavery", "status_quo", "restrict_manumit"}, value) {
 			p.Policy.SlaveryPolicy = value
@@ -499,7 +506,7 @@ func (s *GameSession) BuyGrain(amountK float64) UIState {
 }
 
 // DomesticAction runs one of the discrete domestic/captive actions.
-func (s *GameSession) DomesticAction(action string) UIState {
+func (s *GameSession) DomesticAction(action string, value ...string) UIState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.inCouncilLocked() {
@@ -515,6 +522,12 @@ func (s *GameSession) DomesticAction(action string) UIState {
 		ok, msg = game.HoldCivicFestival(p, s.World)
 	case "repairs":
 		ok, msg = game.PayForRepairs(p, s.World)
+	case "commission_work":
+		kind := ""
+		if len(value) > 0 {
+			kind = value[0]
+		}
+		ok, msg = game.CommissionPublicWork(p, s.World, kind)
 	case "enslave_prisoners":
 		ok, msg = game.EnslavePrisonersAction(s.World, p.ID)
 	case "free_prisoners":
@@ -565,7 +578,8 @@ func (s *GameSession) SetTech(focus, patronage string) UIState {
 func (s *GameSession) MilitaryAction(action string, amount int, strVal string) UIState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.inCouncilLocked() {
+	inFieldSupply := action == "campaign_supply" && s.World != nil && s.Phase == "field_camp"
+	if !s.inCouncilLocked() && !inFieldSupply {
 		return s.buildStateLocked(false)
 	}
 	w := s.World
@@ -577,8 +591,16 @@ func (s *GameSession) MilitaryAction(action string, amount int, strVal string) U
 		ok, msg = game.RecruitTroops(p, amount)
 	case "disband":
 		ok, msg = game.DisbandTroops(p, w, amount)
+	case "recruit_cavalry":
+		ok, msg = game.RecruitFastCavalry(p, w, amount)
+	case "disband_cavalry":
+		ok, msg = game.DisbandFastCavalry(p, w, amount)
+	case "build_chariots":
+		ok, msg = game.BuildChariots(p, w, amount)
+	case "disband_chariots":
+		ok, msg = game.DisbandChariots(p, w, amount)
 	case "build_ships":
-		ok, msg = game.BuildWarships(p, amount)
+		ok, msg = game.BuildWarships(p, amount, w)
 	case "drill":
 		ok, msg = game.DrillArmy(p, w)
 	case "fortify":
@@ -601,6 +623,19 @@ func (s *GameSession) MilitaryAction(action string, amount int, strVal string) U
 		ok, msg = game.AppointNewDeputy(p, amount)
 	case "appoint_general":
 		ok, msg = game.AppointNewGeneral(p, amount)
+	case "reward_general":
+		ok, msg = game.RewardOfficer(p, w, "general")
+	case "reward_deputy":
+		ok, msg = game.RewardOfficer(p, w, "deputy")
+	case "campaign_supply":
+		campID, mode, found := strings.Cut(strVal, ":")
+		if !found {
+			ok, msg = false, "Invalid campaign supply order."
+		} else if inFieldSupply && campID != p.RulerLocation {
+			ok, msg = false, "From camp you may only direct provisions for the army you lead."
+		} else {
+			ok, msg = game.SetCampaignSupplyMode(w, campID, mode)
+		}
 	case "recall_campaign":
 		var target *game.Campaign
 		for _, cp := range w.Campaigns {
@@ -1177,23 +1212,35 @@ func (s *GameSession) inCouncilLocked() bool {
 // ---------------------------------------------------------------------------
 
 func campaignToDTO(w *game.WorldState, cp *game.Campaign) CampaignDTO {
+	supLevel := cp.SupplyLevel
+	if supLevel <= 0 {
+		supLevel = 100.0
+	}
+	supMode := cp.SupplyMode
+	if supMode != "depot" && supMode != "forage" {
+		supMode = "depot"
+	}
 	return CampaignDTO{
-		ID:              cp.ID,
-		AttackerID:      cp.AttackerID,
-		AttackerName:    w.Nations[cp.AttackerID].ShortName,
-		DefenderID:      cp.DefenderID,
-		DefenderName:    w.Nations[cp.DefenderID].ShortName,
-		Objective:       cp.Objective,
-		ObjectiveLabel:  game.FormatObjective(cp.Objective),
-		TroopsCommitted: cp.TroopsCommitted,
-		FleetCommitted:  cp.FleetCommitted,
-		Progress:        cp.Progress,
-		DistanceYears:   cp.DistanceYears,
-		Terrain:         cp.Terrain,
-		RulerPresent:    cp.RulerPresent,
-		GeneralName:     cp.GeneralName,
-		MarchYearsLeft:  cp.MarchYearsLeft,
-		DeadOfSickness:  cp.DeadOfSickness,
+		ID:                cp.ID,
+		AttackerID:        cp.AttackerID,
+		AttackerName:      w.Nations[cp.AttackerID].ShortName,
+		DefenderID:        cp.DefenderID,
+		DefenderName:      w.Nations[cp.DefenderID].ShortName,
+		Objective:         cp.Objective,
+		ObjectiveLabel:    game.FormatObjective(cp.Objective),
+		TroopsCommitted:   cp.TroopsCommitted,
+		CavalryCommitted:  cp.CavalryCommitted,
+		ChariotsCommitted: cp.ChariotsCommitted,
+		FleetCommitted:    cp.FleetCommitted,
+		Progress:          cp.Progress,
+		DistanceYears:     cp.DistanceYears,
+		Terrain:           cp.Terrain,
+		RulerPresent:      cp.RulerPresent,
+		GeneralName:       cp.GeneralName,
+		MarchYearsLeft:    cp.MarchYearsLeft,
+		DeadOfSickness:    cp.DeadOfSickness,
+		SupplyLevel:       game.RoundTo(supLevel, 1),
+		SupplyMode:        supMode,
 	}
 }
 
@@ -1209,7 +1256,7 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 
 	grainPrice := game.RoundTo(game.GrainPrice(p, w), 2)
 
-	var deployed, deployedFleet int
+	var deployed, deployedFleet, deployedCav, deployedCh int
 	var myCamps, incoming []CampaignDTO
 	var rulerCamp *CampaignDTO
 	for _, cp := range w.Campaigns {
@@ -1217,6 +1264,8 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 		if cp.AttackerID == p.ID {
 			deployed += cp.TroopsCommitted
 			deployedFleet += cp.FleetCommitted
+			deployedCav += cp.CavalryCommitted
+			deployedCh += cp.ChariotsCommitted
 			myCamps = append(myCamps, dto)
 			if cp.ID == p.RulerLocation {
 				copyDTO := dto
@@ -1231,9 +1280,17 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 	var returning []ReturningArmyDTO
 	for _, r := range w.ReturningArmies {
 		if r.NationID == p.ID {
-			returning = append(returning, ReturningArmyDTO{From: w.Nations[r.From].ShortName, Troops: r.Troops, Fleet: r.Fleet, YearsLeft: r.YearsLeft})
+			returning = append(returning, ReturningArmyDTO{
+				From:      w.Nations[r.From].ShortName,
+				Troops:    r.Troops,
+				Cavalry:   r.Cavalry,
+				Chariots:  r.Chariots,
+				Fleet:     r.Fleet,
+				YearsLeft: r.YearsLeft,
+			})
 		}
 	}
+	cavCoinK, cavGrainK := game.QuoteFastCavalryCost(p, w, 1000)
 
 	locLabel := fmt.Sprintf("In Capital (%s)", p.Capital)
 	if p.RulerLocation == "returning" {
@@ -1279,6 +1336,24 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 	}
 
 	slaveDrag := game.Clamp((p.SlaveRatio()-0.15)*95.0, 0.0, 52.0)
+	syncedGreer := p.Greer
+	syncedGreer.SyncWorks(p.ID)
+	blockSev, blockID := game.NavalBlockadeSeverity(p, w)
+	blockaderName := ""
+	if blockSev > 0 && w.Nations[blockID] != nil {
+		blockaderName = w.Nations[blockID].ShortName
+	}
+
+	provSpecs := w.ProvincesSpecControlledBy(p.ID)
+	provDetails := make([]ProvinceInfoDTO, 0, len(provSpecs))
+	for _, ps := range provSpecs {
+		provDetails = append(provDetails, ProvinceInfoDTO{
+			ID:        ps.ID,
+			Name:      ps.Name,
+			Kind:      ps.Kind,
+			KindLabel: game.ProvinceKindLabel(ps.Kind),
+		})
+	}
 
 	return &PlayerSnapshot{
 		ID:                     p.ID,
@@ -1293,6 +1368,7 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 		IsCoastal:              p.IsCoastal,
 		Provinces:              p.Provinces,
 		ProvinceNames:          w.ProvincesControlledBy(p.ID),
+		ProvinceDetails:        provDetails,
 		LastWeather:            p.LastWeather,
 		RulerLocation:          p.RulerLocation,
 		RulerLocationLabel:     locLabel,
@@ -1318,7 +1394,12 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 		Forests:                game.RoundTo(p.Greer.Forests, 1),
 		MineReserves:           game.RoundTo(p.Greer.MineReserves, 1),
 		VirginLand:             game.RoundTo(p.Greer.VirginLand, 1),
-		CapitalLevel:           game.RoundTo(p.Greer.Capital, 1),
+		CapitalLevel:           game.RoundTo(syncedGreer.Capital, 1),
+		Roads:                  game.RoundTo(syncedGreer.Roads, 1),
+		Canals:                 game.RoundTo(syncedGreer.Canals, 1),
+		Aqueducts:              game.RoundTo(syncedGreer.Aqueducts, 1),
+		Harbors:                game.RoundTo(syncedGreer.Harbors, 1),
+		AqueductCoveragePct:    game.RoundTo(game.AqueductCoverage(p)*100.0, 0),
 		Waste:                  game.RoundTo(p.Greer.Waste, 1),
 		LastProduction:         game.RoundTo(p.Greer.LastProduction, 1),
 		LastMaintenance:        game.RoundTo(p.Greer.LastMaintenance, 1),
@@ -1376,6 +1457,17 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 		SustainableTroops:      p.SustainableTroops(w),
 		DeployedTroops:         deployed,
 		HomeTroops:             w.HomeTroops(p.ID),
+		FastCavalry:            p.FastCavalry,
+		MaxFastCavalry:         game.MaxFastCavalry(p, w),
+		HomeCavalry:            w.HomeCavalry(p.ID),
+		DeployedCavalry:        deployedCav + w.CavalryOnRoadHome(p.ID),
+		CavalryCoinPer1K:       cavCoinK,
+		CavalryGrainPer1K:      cavGrainK,
+		HasHorseTrade:          game.HasHorseTradePartner(p, w),
+		Chariots:               p.Chariots,
+		MaxChariots:            game.MaxChariots(p),
+		HomeChariots:           w.HomeChariots(p.ID),
+		DeployedChariots:       deployedCh + w.ChariotsOnRoadHome(p.ID),
 		ReturningTroops:        w.TroopsOnRoadHome(p.ID),
 		ReturningArmies:        returning,
 		DeployedFleet:          deployedFleet,
@@ -1404,6 +1496,8 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 		Deputy:                 p.Deputy,
 		MyCampaigns:            myCamps,
 		IncomingCampaigns:      incoming,
+		BlockadeSeverityPct:    game.RoundTo(blockSev*100.0, 0),
+		BlockaderName:          blockaderName,
 		StateReligionID:        p.Religion.StateReligionID,
 		StateReligionName:      relSpec.Name,
 		StateReligionShort:     relSpec.ShortName,
@@ -1500,6 +1594,8 @@ func buildNationReports(w *game.WorldState, p *game.Nation) []NationReport {
 			SlaveUnrest:            game.RoundTo(n.SlaveUnrest, 1),
 			Prestige:               game.RoundTo(n.Prestige, 1),
 			StandingTroops:         n.StandingTroops,
+			FastCavalry:            n.FastCavalry,
+			Chariots:               n.Chariots,
 			Fleet:                  n.Fleet,
 			Fortifications:         game.RoundTo(n.Fortifications, 1),
 			ArmyTraining:           game.RoundTo(n.ArmyTraining, 1),

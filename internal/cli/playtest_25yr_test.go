@@ -37,6 +37,17 @@ func checkWorldInvariants(t *testing.T, context string, w *game.WorldState) {
 		checkFloat(nid+".Stability", n.Stability)
 		checkFloat(nid+".SlaveUnrest", n.SlaveUnrest)
 		checkFloat(nid+".Prestige", n.Prestige)
+		checkFloat(nid+".General.Loyalty", n.General.Loyalty)
+		checkFloat(nid+".Deputy.Loyalty", n.Deputy.Loyalty)
+		if n.General.Loyalty < -0.001 || n.General.Loyalty > 100.001 {
+			t.Errorf("[%s] %s general loyalty out of range: %.2f", context, nid, n.General.Loyalty)
+		}
+		if n.Deputy.Loyalty < -0.001 || n.Deputy.Loyalty > 100.001 {
+			t.Errorf("[%s] %s deputy loyalty out of range: %.2f", context, nid, n.Deputy.Loyalty)
+		}
+		if n.General.YearsInPost < 0 || n.Deputy.YearsInPost < 0 {
+			t.Errorf("[%s] %s negative officer YearsInPost: gen=%d dep=%d", context, nid, n.General.YearsInPost, n.Deputy.YearsInPost)
+		}
 		checkFloat(nid+".Greer.Capital", n.Greer.Capital)
 		checkFloat(nid+".Greer.Waste", n.Greer.Waste)
 		checkFloat(nid+".Greer.SoilFertility", n.Greer.SoilFertility)
@@ -85,6 +96,12 @@ func checkWorldInvariants(t *testing.T, context string, w *game.WorldState) {
 		}
 		if n.Fleet < 0 {
 			t.Errorf("[%s] %s negative fleet: %d", context, nid, n.Fleet)
+		}
+		if n.FastCavalry < 0 {
+			t.Errorf("[%s] %s negative fast_cavalry: %d", context, nid, n.FastCavalry)
+		}
+		if n.Chariots < 0 {
+			t.Errorf("[%s] %s negative chariots: %d", context, nid, n.Chariots)
 		}
 		if n.Alive && n.Provinces <= 0 {
 			t.Errorf("[%s] %s alive with %d provinces", context, nid, n.Provinces)
@@ -164,11 +181,15 @@ func checkWorldInvariants(t *testing.T, context string, w *game.WorldState) {
 	// Campaign sanity
 	committedTroops := make(map[string]int)
 	committedFleet := make(map[string]int)
+	committedCav := make(map[string]int)
+	committedCh := make(map[string]int)
 	for _, c := range w.Campaigns {
 		committedTroops[c.AttackerID] += c.TroopsCommitted
 		committedFleet[c.AttackerID] += c.FleetCommitted
-		if c.TroopsCommitted < 0 || c.FleetCommitted < 0 {
-			t.Errorf("[%s] campaign %s negative force: troops=%d fleet=%d", context, c.ID, c.TroopsCommitted, c.FleetCommitted)
+		committedCav[c.AttackerID] += c.CavalryCommitted
+		committedCh[c.AttackerID] += c.ChariotsCommitted
+		if c.TroopsCommitted < 0 || c.FleetCommitted < 0 || c.CavalryCommitted < 0 || c.ChariotsCommitted < 0 {
+			t.Errorf("[%s] campaign %s negative force: troops=%d fleet=%d cav=%d ch=%d", context, c.ID, c.TroopsCommitted, c.FleetCommitted, c.CavalryCommitted, c.ChariotsCommitted)
 		}
 		if !w.Nations[c.AttackerID].Alive || !w.Nations[c.DefenderID].Alive {
 			t.Errorf("[%s] campaign %s involves dead nation: %s->%s", context, c.ID, c.AttackerID, c.DefenderID)
@@ -185,6 +206,14 @@ func checkWorldInvariants(t *testing.T, context string, w *game.WorldState) {
 	for nid, fl := range committedFleet {
 		if fl > w.Nations[nid].Fleet {
 			t.Errorf("[%s] %s committed fleet (%d) > fleet (%d)", context, nid, fl, w.Nations[nid].Fleet)
+		}
+	}
+	for nid, n := range w.AllNations() {
+		if cavTot := committedCav[nid] + w.CavalryOnRoadHome(nid); cavTot > n.FastCavalry {
+			t.Errorf("[%s] %s committed+returning cavalry (%d) > fast_cavalry (%d)", context, nid, cavTot, n.FastCavalry)
+		}
+		if chTot := committedCh[nid] + w.ChariotsOnRoadHome(nid); chTot > n.Chariots {
+			t.Errorf("[%s] %s committed+returning chariots (%d) > chariots (%d)", context, nid, chTot, n.Chariots)
 		}
 	}
 
@@ -231,7 +260,12 @@ var (
 func checkOutputQuality(t *testing.T, nationID, out string) {
 	t.Helper()
 	if m := badFmtRe.FindString(out); m != "" {
-		t.Errorf("[%s] bad formatting token %q in CLI output", nationID, m)
+		for line := range strings.SplitSeq(out, "\n") {
+			if badFmtRe.MatchString(line) {
+				t.Errorf("[%s] bad formatting token %q in CLI output: %q", nationID, m, strings.TrimSpace(line))
+				break
+			}
+		}
 	}
 	for line := range strings.SplitSeq(out, "\n") {
 		if negZeroRe.MatchString(line) {

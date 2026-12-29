@@ -48,6 +48,11 @@ window.K = (() => {
     return `${a.slice(0, -1).join(", ")} and ${a[a.length - 1]}`;
   };
   const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
+  const aOrAn = (s) => {
+    const t = String(s || "").trim();
+    if (!t) return "";
+    return `${/^[aeiou]/i.test(t) ? "an" : "a"} ${t}`;
+  };
 
   // Words for quantities: the interface prefers a word to a number wherever the word is enough.
   const pick = (v, steps, last) => {
@@ -66,6 +71,7 @@ window.K = (() => {
     mood: (v) => pick(v, [[70, "content"], [50, "watchful"], [30, "displeased"]], "angry"),
     sway: (v) => pick(v, [[75, "commanding"], [55, "strong"], [35, "moderate"]], "slight"),
     purity: (v) => pick(v, [[90, "sound"], [75, "clipped"], [60, "debased"]], "nearly worthless"),
+    loyalty: (v) => pick(v, [[82, "devoted"], [64, "loyal"], [46, "steady"], [30, "wavering"]], "disloyal"),
   };
 
   const terrainWords = {
@@ -288,12 +294,13 @@ window.K = (() => {
       const owner = poly.getAttribute("data-owner-id");
       poly.addEventListener("mouseenter", () => {
         const prov = poly.getAttribute("data-province-name");
+        const kind = poly.getAttribute("data-province-kind");
         const ownerName = poly.getAttribute("data-owner-name");
         const rep = state.ui?.nations?.find((n) => n.id === owner);
         let tail = "";
         if (rep && !rep.is_player) tail = rep.alive ? (rep.at_war ? ", with whom we are at war" : `, ${words.relation(rep.relation)}`) : ", a fallen realm";
         if (rep && rep.is_player) tail = ", ours";
-        captionEl.textContent = `${prov}, held by ${ownerName}${tail}`;
+        captionEl.textContent = `${prov}${kind ? ` (${kind})` : ""}, held by ${ownerName}${tail}`;
       });
       poly.addEventListener("mouseleave", () => { captionEl.textContent = state.caption; });
       poly.addEventListener("click", () => {
@@ -564,7 +571,7 @@ window.K = (() => {
   };
 
   return {
-    state, screens, actions, esc, int, kilo, signed, list, cap, words, terrainWords,
+    state, screens, actions, esc, int, kilo, signed, list, cap, aOrAn, words, terrainWords,
     keys, uid, say, titled, choice, sure, page, frieze, resultLine, post, call, render, openRealm,
     gamePath, goTitle, goToAddress, openGame,
   };

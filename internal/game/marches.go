@@ -198,6 +198,8 @@ type ReturningArmy struct {
 	NationID  string `json:"nation_id"`
 	From      string `json:"from"` // the realm it is marching home from
 	Troops    int    `json:"troops"`
+	Cavalry   int    `json:"cavalry,omitempty"`
+	Chariots  int    `json:"chariots,omitempty"`
 	Fleet     int    `json:"fleet"`
 	YearsLeft int    `json:"years_left"`
 }
@@ -208,6 +210,28 @@ func (w *WorldState) TroopsOnRoadHome(nationID string) int {
 	for _, r := range w.ReturningArmies {
 		if r.NationID == nationID {
 			total += r.Troops
+		}
+	}
+	return total
+}
+
+// CavalryOnRoadHome returns the fast horsemen a realm has riding home from distant campaigns.
+func (w *WorldState) CavalryOnRoadHome(nationID string) int {
+	total := 0
+	for _, r := range w.ReturningArmies {
+		if r.NationID == nationID {
+			total += r.Cavalry
+		}
+	}
+	return total
+}
+
+// ChariotsOnRoadHome returns the war-chariots a realm has returning from distant campaigns.
+func (w *WorldState) ChariotsOnRoadHome(nationID string) int {
+	total := 0
+	for _, r := range w.ReturningArmies {
+		if r.NationID == nationID {
+			total += r.Chariots
 		}
 	}
 	return total
@@ -232,23 +256,35 @@ func (w *WorldState) trimReturningArmies() {
 	}
 	campaignTroops := map[string]int{}
 	campaignFleet := map[string]int{}
+	campaignCav := map[string]int{}
+	campaignChariots := map[string]int{}
 	for _, c := range w.Campaigns {
 		campaignTroops[c.AttackerID] += c.TroopsCommitted
 		campaignFleet[c.AttackerID] += c.FleetCommitted
+		campaignCav[c.AttackerID] += c.CavalryCommitted
+		campaignChariots[c.AttackerID] += c.ChariotsCommitted
 	}
 	roomTroops := map[string]int{}
 	roomFleet := map[string]int{}
+	roomCav := map[string]int{}
+	roomChariots := map[string]int{}
 	for id, n := range w.Nations {
 		roomTroops[id] = max(0, n.StandingTroops-campaignTroops[id])
 		roomFleet[id] = max(0, n.Fleet-campaignFleet[id])
+		roomCav[id] = max(0, n.FastCavalry-campaignCav[id])
+		roomChariots[id] = max(0, n.Chariots-campaignChariots[id])
 	}
 	kept := w.ReturningArmies[:0]
 	for _, r := range w.ReturningArmies {
-		r.Troops = min(r.Troops, roomTroops[r.NationID])
-		r.Fleet = min(r.Fleet, roomFleet[r.NationID])
+		r.Troops = min(max(0, r.Troops), roomTroops[r.NationID])
+		r.Fleet = min(max(0, r.Fleet), roomFleet[r.NationID])
+		r.Cavalry = min(max(0, r.Cavalry), roomCav[r.NationID])
+		r.Chariots = min(max(0, r.Chariots), roomChariots[r.NationID])
 		roomTroops[r.NationID] -= r.Troops
 		roomFleet[r.NationID] -= r.Fleet
-		if r.Troops > 0 || r.Fleet > 0 {
+		roomCav[r.NationID] -= r.Cavalry
+		roomChariots[r.NationID] -= r.Chariots
+		if r.Troops > 0 || r.Fleet > 0 || r.Cavalry > 0 || r.Chariots > 0 {
 			kept = append(kept, r)
 		}
 	}
@@ -271,6 +307,8 @@ func (w *WorldState) sendHome(c *Campaign) {
 		NationID:  c.AttackerID,
 		From:      c.DefenderID,
 		Troops:    c.TroopsCommitted,
+		Cavalry:   c.CavalryCommitted,
+		Chariots:  c.ChariotsCommitted,
 		Fleet:     c.FleetCommitted,
 		YearsLeft: 1,
 	})

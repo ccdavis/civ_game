@@ -28,7 +28,7 @@ type Battle struct {
 
 const battleW, battleH, groundY = 1000.0, 176.0, 158.0
 
-var aggressive = map[string]bool{"phalanx_push": true, "flank_cavalry": true, "irregular_ambush": true}
+var aggressive = map[string]bool{"phalanx_push": true, "flank_cavalry": true, "irregular_ambush": true, "chariot_shock": true}
 var givingWay = map[string]bool{"feigned_retreat": true, "orderly_withdraw": true}
 
 func (c *canvas) open(w, h float64) {
@@ -271,6 +271,16 @@ func (c *canvas) formation(s, foe Side, n int, home string, d *dice) {
 		if s.Ruler {
 			c.standard(s, -330)
 		}
+	case "chariot_shock":
+		hk, _ := horseKit(s.Doctrine, s.Nation)
+		for i := 4; i >= 2; i-- { // foot advancing behind the chariot screen
+			man(who(i, heavy), "march", -232-float64(i)*32, 0, 1, 1)
+		}
+		c.at(-168, -8, 0.84, 0.84, func() { c.chariot(hk, s.Nation) })
+		c.at(-36, 0, 0.94, 0.94, func() { c.chariot(hk, s.Nation) })
+		if s.Ruler {
+			c.standard(s, -340)
+		}
 	case "feigned_retreat":
 		c.standard(s, -430)
 		for i := min(3, n-1); i >= 0; i-- { // the hidden men
@@ -462,6 +472,12 @@ func (s Side) doing(us bool) string {
 		return fmt.Sprintf("%s %s shooting from open order: %s", who, are, light)
 	case "flank_cavalry":
 		return fmt.Sprintf("%s %s charging with %s while one wing sweeps round over the high ground", who, are, horse)
+	case "chariot_shock":
+		cars := "two-wheeled war-chariots"
+		if s.Nation == "ardasha" || s.Doctrine == "persian" {
+			cars = "scythed war-chariots"
+		}
+		return fmt.Sprintf("%s %s thundering forward in %s with levelled weapons and spinning wheels", who, are, cars)
 	case "feigned_retreat":
 		return fmt.Sprintf("%s %s running, glancing back, while the rest of %s men crouch behind bushes and rocks", who, are, their)
 	case "irregular_ambush":
@@ -502,6 +518,14 @@ var meeting = map[[2]string]string{
 	{"irregular_ambush", "irregular_ambush"}: "Farmers fight farmers from tree to tree.",
 	{"irregular_ambush", "orderly_withdraw"}: "A's farmers come out of hiding to find B already on the road.",
 	{"orderly_withdraw", "orderly_withdraw"}: "Both hosts break off the engagement in good order, turning their standards from the field.",
+	{"chariot_shock", "chariot_shock"}:       "War-chariots thunder headlong against war-chariots amidst clouds of dust and splintered spokes.",
+	{"chariot_shock", "phalanx_push"}:        "A's war-chariots crash into the front of B's close-packed line, tearing wide gaps through the shields.",
+	{"chariot_shock", "shield_wall"}:         "A's chariot teams swerve hard before B's locked shields and bristling stakes.",
+	{"chariot_shock", "skirmish_harass"}:     "B's bowmen and javelineers pour darts into A's charging chariot teams, bringing horses and wheels down in the dust.",
+	{"chariot_shock", "flank_cavalry"}:       "A's war-chariots cleave through the center as B's horsemen wheel round to strike the flanks.",
+	{"chariot_shock", "feigned_retreat"}:     "A's chariots race after B's fleeing bait, plunging straight toward the men waiting in ambush.",
+	{"chariot_shock", "irregular_ambush"}:    "A's chariot wheels snag and splinter as B's countrymen leap from the rough cover.",
+	{"chariot_shock", "orderly_withdraw"}:    "A's war-chariots sweep across the ground B has already yielded in good order.",
 }
 
 // Words describes the picture.

@@ -160,8 +160,10 @@ func TestEveryCouncilOrderWorksInBothAlike(t *testing.T) {
 	}{
 		{"tax", func(s *web.GameSession) { s.SetDomesticPolicy("tax_level", "low") }, []string{"1", "1", "1", "0"}},
 		{"land", func(s *web.GameSession) { s.SetDomesticPolicy("land_policy", "fallow_restoration") }, []string{"1", "2", "4", "0"}},
-		{"works", func(s *web.GameSession) { s.SetDomesticPolicy("capital_stance", "maintain") }, []string{"1", "3", "2", "0"}},
-		{"repairs", func(s *web.GameSession) { s.DomesticAction("repairs") }, []string{"1", "10", "0"}},
+		{"works", func(s *web.GameSession) { s.SetDomesticPolicy("capital_stance", "maintain") }, []string{"1", "3", "1", "2", "0", "0"}},
+		{"works focus", func(s *web.GameSession) { s.SetDomesticPolicy("works_focus", "aqueducts") }, []string{"1", "3", "2", "4", "0", "0"}},
+		{"commission work", func(s *web.GameSession) { s.DomesticAction("commission_work", "aqueducts") }, []string{"1", "3", "4", "3", "0", "0"}},
+		{"repairs", func(s *web.GameSession) { s.DomesticAction("repairs") }, []string{"1", "3", "3", "0", "0"}},
 		{"slavery", func(s *web.GameSession) { s.SetDomesticPolicy("slavery_policy", "restrict_manumit") }, []string{"1", "4", "3", "0"}},
 		{"coin", func(s *web.GameSession) { s.SetDomesticPolicy("coin_policy", "mild_debase") }, []string{"1", "5", "2", "0"}},
 		{"grain", func(s *web.GameSession) { s.BuyGrain(20) }, []string{"1", "6", "20", "0"}},
@@ -175,14 +177,20 @@ func TestEveryCouncilOrderWorksInBothAlike(t *testing.T) {
 		{"patronage", func(s *web.GameSession) { s.SetTech("", "generous") }, []string{"2", "2", "3", "0"}},
 		{"recruit", func(s *web.GameSession) { s.MilitaryAction("recruit", 1000, "") }, []string{"3", "1", "1000", "0"}},
 		{"dismiss", func(s *web.GameSession) { s.MilitaryAction("disband", 500, "") }, []string{"3", "2", "500", "0"}},
+		{"recruit cavalry", func(s *web.GameSession) { s.MilitaryAction("recruit_cavalry", 250, "") }, []string{"3", "10", "1", "250", "0", "0"}},
+		{"disband cavalry", func(s *web.GameSession) { s.MilitaryAction("disband_cavalry", 250, "") }, []string{"3", "10", "2", "250", "0", "0"}},
+		{"build chariots", func(s *web.GameSession) { s.MilitaryAction("build_chariots", 5, "") }, []string{"3", "10", "3", "5", "0", "0"}},
+		{"disband chariots", func(s *web.GameSession) { s.MilitaryAction("disband_chariots", 5, "") }, []string{"3", "10", "4", "5", "0", "0"}},
 		{"ships", func(s *web.GameSession) { s.MilitaryAction("build_ships", 5, "") }, []string{"3", "3", "5", "0"}},
 		{"drill", func(s *web.GameSession) { s.MilitaryAction("drill", 0, "") }, []string{"3", "4", "1", "0"}},
 		{"walls", func(s *web.GameSession) { s.MilitaryAction("fortify", 0, "") }, []string{"3", "4", "2", "0"}},
 		{"service", func(s *web.GameSession) { s.MilitaryAction("service_term", 0, "career") }, []string{"3", "9", "2", "0"}},
 		{"deputy", func(s *web.GameSession) { s.MilitaryAction("appoint_deputy", 1, "") }, []string{"3", "7", "1", "2", "0"}},
 		{"general", func(s *web.GameSession) { s.MilitaryAction("appoint_general", 1, "") }, []string{"3", "7", "2", "2", "0"}},
+		{"reward general", func(s *web.GameSession) { s.MilitaryAction("reward_general", 0, "") }, []string{"3", "7", "3", "0"}},
+		{"reward deputy", func(s *web.GameSession) { s.MilitaryAction("reward_deputy", 0, "") }, []string{"3", "7", "4", "0"}},
 		{"reform", func(s *web.GameSession) { s.MilitaryAction("reform", 0, "athenian") }, []string{"3", "6", "1", "0"}},
-		{"militia", func(s *web.GameSession) { s.MilitaryAction("raise_militia", 400, "") }, []string{"3", "10", "400", "0"}},
+		{"militia", func(s *web.GameSession) { s.MilitaryAction("raise_militia", 400, "") }, []string{"3", "m", "400", "0"}},
 		{"gift", func(s *web.GameSession) { s.DiplomacyAction("veldria", "gift") }, []string{"4", "5", "1", "0"}},
 		{"trade", func(s *web.GameSession) { s.DiplomacyAction("veldria", "trade") }, []string{"4", "5", "2", "0"}},
 		{"alliance", func(s *web.GameSession) { s.DiplomacyAction("veldria", "alliance") }, []string{"4", "5", "3", "0"}},
@@ -198,6 +206,9 @@ func TestEveryCouncilOrderWorksInBothAlike(t *testing.T) {
 		{"rites", func(s *web.GameSession) { s.ReligionAction("rites", "", false) }, []string{"8", "5", "0"}},
 		{"missionaries", func(s *web.GameSession) { s.ReligionAction("missionary", "", false) }, []string{"8", "6", "0"}},
 		{"campaign", func(s *web.GameSession) { s.LaunchCampaign("kratos", "raid", 2000, 0, false, "", false) }, []string{"3", "5", "2", "1", "2000", "n", "0"}},
+		{"campaign supply", func(s *web.GameSession) {
+			s.MilitaryAction("campaign_supply", 0, s.World.Campaigns[len(s.World.Campaigns)-1].ID+":forage")
+		}, []string{"3", "s", "1", "2", "0"}},
 		{"recall", func(s *web.GameSession) {
 			s.MilitaryAction("recall_campaign", 0, s.World.Campaigns[len(s.World.Campaigns)-1].ID)
 		}, []string{"3", "8", "1", "0"}},
@@ -214,7 +225,8 @@ func TestEveryCouncilOrderWorksInBothAlike(t *testing.T) {
 	// A rich realm with a war, captives on both sides, an invader at the border, a request from the
 	// priests and a strong minority faith, so that every order has something to act on.
 	p := w.Nations["orestia"]
-	p.Treasury, p.GrainStores, p.StandingTroops = 5000, 60, 6000
+	p.Treasury, p.GrainStores, p.StandingTroops = 5000, 120, 6000
+	p.Tech.Mechanics = 1
 	w.Wars = append(w.Wars, game.MakePair("orestia", "ardasha"))
 	w.Campaigns = append(w.Campaigns, &game.Campaign{ID: "C90", AttackerID: "ardasha", DefenderID: "orestia", Objective: "conquer_border", TroopsCommitted: 4000, DistanceYears: 1, Terrain: "plain", GeneralName: "Artabanes", SupplyLevel: 100})
 	w.CaptureMilitary("ardasha", "orestia", 600)

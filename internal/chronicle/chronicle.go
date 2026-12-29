@@ -298,6 +298,27 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 		}
 	}
 
+	// 2b. Naval blockade & starving armies in the field.
+	if sev, bID := game.NavalBlockadeSeverity(p, w); sev >= 0.18 && w.Nations[bID] != nil {
+		tone := "warn"
+		if sev >= 0.40 || p.IsIsland {
+			tone = "bad"
+		}
+		add(tone, "marshal", "Warships of %s are blockading our ports, cutting off sea trade, fisheries, and grain imports.", w.Nations[bID].ShortName)
+	}
+	for _, cp := range mine {
+		if cp.SupplyLevel > 0 && cp.SupplyLevel < 60.0 {
+			dfn := w.Nations[cp.DefenderID]
+			tone := "warn"
+			text := fmt.Sprintf("Our army under %s against %s is running short of supplies in the field.", cp.GeneralName, dfn.ShortName)
+			if cp.SupplyLevel < 38.0 {
+				tone = "bad"
+				text = fmt.Sprintf("Our army under %s against %s is starving in the field; soldiers are deserting unless supply lines are secured or it forages the countryside.", cp.GeneralName, dfn.ShortName)
+			}
+			out = append(out, BriefItem{Tone: tone, Door: "marshal", Page: "field", Text: text})
+		}
+	}
+
 	// 3. Food.
 	gb := game.EstimateGrainBalance(p, w, 1.0, -1.0)
 	switch {
@@ -338,6 +359,21 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 		aboutWorks("good", "The realm is recovering its footing; our yearly output once more covers the upkeep of our public works.")
 	case works.Tone == "good" && p.Policy.CapitalStance == "retrench":
 		aboutWorks("good", "Retrenchment has done its work: having relinquished our costliest obligations, we can readily maintain what remains.")
+	}
+	if p.UrbanFree > 35.0 && game.AqueductCoverage(p) < 0.55 {
+		out = append(out, BriefItem{
+			Tone: "warn",
+			Door: "steward",
+			Page: "works_projects",
+			Text: fmt.Sprintf("Crowded quarters in %s are outgrowing our aqueducts and sewers; without fresh waterworks, fever and pestilence threaten.", p.Capital),
+		})
+	} else if p.GrainStores >= p.GranaryCapacity()*0.92 && gb.Net >= 20.0 {
+		out = append(out, BriefItem{
+			Tone: "",
+			Door: "steward",
+			Page: "works_projects",
+			Text: "Our public granaries stand nearly full; surplus grain will spoil unless we enlarge our storehouses or sign new trade pacts.",
+		})
 	}
 
 	// 6. Order.
@@ -407,6 +443,30 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 	}
 	if p.ReformTargetID != nil && p.ReformYearsLeft > 0 {
 		add("", "marshal", "Reorganization of the army proceeds (%d %s remaining).", p.ReformYearsLeft, plural(p.ReformYearsLeft, "year", "years"))
+	}
+	if p.General.Loyalty < 38.0 {
+		tone := "warn"
+		if p.General.Loyalty < 24.0 {
+			tone = "bad"
+		}
+		out = append(out, BriefItem{
+			Tone: tone,
+			Door: "marshal",
+			Page: "officers",
+			Text: fmt.Sprintf("Gen. %s grows dangerously disaffected; without honors or a change of command, the cohorts may turn mutinous.", p.General.Name),
+		})
+	}
+	if p.Deputy.Loyalty < 38.0 {
+		tone := "warn"
+		if p.Deputy.Loyalty < 24.0 {
+			tone = "bad"
+		}
+		out = append(out, BriefItem{
+			Tone: tone,
+			Door: "marshal",
+			Page: "officers",
+			Text: fmt.Sprintf("%s schemes in %s; leaving the capital unguarded invites factional intrigue.", p.Deputy.Titled(), p.Capital),
+		})
 	}
 
 	if len(out) == 0 {
@@ -643,8 +703,14 @@ func rankPlayerNote(raw string, p *game.Nation) (int, string) {
 		return 1, "good"
 	case containsAny(raw, "PROVINCE CONQUERED", "DECISIVE COLLAPSE"):
 		return sided(1)
-	case containsAny(raw, "FAMINE", "SLAVE UPRISING", "TREASURY EMPTY", "DECLINE", "MAINTENANCE CRISIS", "CONTRACTION"):
+	case containsAny(raw, "FAMINE", "SLAVE UPRISING", "TREASURY EMPTY", "DECLINE", "MAINTENANCE CRISIS", "CONTRACTION", "MILITARY MUTINY", "PALACE COUP"):
 		return 1, "bad"
+	case containsAny(raw, "VETERAN LAND CRISIS", "GENERAL FALLEN"):
+		return 2, "bad"
+	case containsAny(raw, "CAPITAL INTRIGUE"):
+		return 2, "warn"
+	case containsAny(raw, "OFFICER SUCCESSION"):
+		return 3, ""
 	case strings.Contains(raw, "failed three times running"):
 		return 2, "good"
 	case strings.Contains(raw, "FIFTH COLUMN"):
@@ -677,7 +743,12 @@ func rankPlayerNote(raw string, p *game.Nation) (int, string) {
 		return 2, "good"
 	case containsAny(raw, "RAID SUCCEEDED", "TEMPLE RAIDED"):
 		return sided(2)
-	case strings.Contains(raw, "SICKNESS IN THE CAMP"):
+	case strings.Contains(raw, "SICKNESS IN THE CAMP"), strings.Contains(raw, "SHORTAGE IN CAMP"):
+		return 2, "bad"
+	case strings.Contains(raw, "NAVAL BLOCKADE"):
+		if strings.Contains(raw, "Warships of "+p.ShortName) {
+			return 2, "good"
+		}
 		return 2, "bad"
 	case containsAny(raw, "WAR DECLARED", "SURPRISE ATTACK", "CAPTIVE PRIESTS", "RELIGIOUS DISCORD", "ALLIANCE BROKEN", "ALLIANCE SHATTERED", "EXPOSED", "BLOW-BACK", "RETALIATION"):
 		return 2, "bad"
@@ -705,11 +776,11 @@ func rankWorldNote(raw string) int {
 		return 0
 	case containsAny(raw, "PROVINCE CONQUERED", "collapsed", "COLLAPSE", "fallen", "VICTOR'S PEACE"):
 		return 1
-	case containsAny(raw, "WAR DECLARED", "ALLIANCE HONORED", "PEACE", "ALLIANCE SHATTERED", "ALLIANCE BROKEN", "SURPRISE ATTACK"):
+	case containsAny(raw, "WAR DECLARED", "ALLIANCE HONORED", "PEACE", "ALLIANCE SHATTERED", "ALLIANCE BROKEN", "SURPRISE ATTACK", "TRIBUTARY DEFIANCE"):
 		return 2
-	case containsAny(raw, "DECLINE", "CRISIS", "FAMINE", "plague", "Plague", "PLAGUE", "EARTHQUAKE", "UPRISING", "FLOOD"):
+	case containsAny(raw, "DECLINE", "CRISIS", "FAMINE", "plague", "Plague", "PLAGUE", "EARTHQUAKE", "UPRISING", "FLOOD", "MILITARY MUTINY", "PALACE COUP", "GENERAL FALLEN"):
 		return 3
-	case containsAny(raw, "FIFTH COLUMN", "RELIGIOUS STRIFE", "SICKNESS IN THE CAMP"):
+	case containsAny(raw, "FIFTH COLUMN", "RELIGIOUS STRIFE", "SICKNESS IN THE CAMP", "SHORTAGE IN CAMP", "NAVAL BLOCKADE"):
 		return 3
 	case containsAny(raw, "ALLIANCE FORGED", "failed three times running", "SABOTAGE:", "MISSION:"):
 		return 5

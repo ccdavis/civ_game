@@ -10,7 +10,7 @@ import (
 	"kalyria/internal/game"
 )
 
-var allTactics = []string{"", "phalanx_push", "shield_wall", "skirmish_harass", "flank_cavalry", "feigned_retreat", "irregular_ambush", "orderly_withdraw"}
+var allTactics = []string{"", "phalanx_push", "shield_wall", "skirmish_harass", "flank_cavalry", "feigned_retreat", "irregular_ambush", "chariot_shock", "orderly_withdraw"}
 
 func wellFormed(t *testing.T, name, svg string) {
 	t.Helper()
@@ -84,8 +84,8 @@ func TestEveryMeetingOfTacticsIsToldApart(t *testing.T) {
 			told[text] = pair
 		}
 	}
-	if len(told) != 28 {
-		t.Fatalf("expected 28 different meetings, got %d", len(told))
+	if len(told) != 36 {
+		t.Fatalf("expected 36 different meetings, got %d", len(told))
 	}
 }
 

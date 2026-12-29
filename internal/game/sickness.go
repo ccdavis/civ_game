@@ -63,8 +63,15 @@ func (w *WorldState) campaignSickness() (player, news []string) {
 			continue
 		}
 		risk, care := riskFor(c), campCare(atk)
-		share := rng.Uniform(risk.low, risk.high)
-		epidemic := rng.Float64() < risk.outbreak*care
+		hungerMult := 1.0
+		if c.SupplyLevel > 0 && c.SupplyLevel < 68.0 {
+			hungerMult = 1.0 + (68.0-c.SupplyLevel)*0.015
+		}
+		if c.SupplyMode == "forage" {
+			hungerMult *= 1.15
+		}
+		share := rng.Uniform(risk.low, risk.high) * hungerMult
+		epidemic := rng.Float64() < math.Min(0.85, risk.outbreak*care*hungerMult)
 		if epidemic {
 			share += rng.Uniform(outbreakLow, outbreakHigh)
 		}

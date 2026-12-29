@@ -288,4 +288,46 @@ func (c *canvas) elephant(k kit) {
 	c.stroke("M-50-54C-56-46-56-38-54-32", "line", 1.6)
 }
 
+// chariot draws a classical two-wheeled war-chariot with galloping team, spoked wheel,
+// and scythed axle-blade for eastern chariot traditions, standing on 0,0 and facing right.
+func (c *canvas) chariot(k kit, nation string) {
+	// Galloping war-horse harnessed ahead of the yoke.
+	c.at(48, 0, 0.96, 0.96, func() { c.horse(k.horse(), "", k.trim) })
+	// Draught pole & yoke binding horse to chariot bed.
+	c.stroke("M-12-24C16-24 44-34 72-50", "line", 4.0)
+	c.stroke("M-12-24C16-24 44-34 72-50", "wood", 2.4)
+	c.stroke(line(44, -56, 44, -40), k.trim, 2.2)
+	// Charioteer / warrior standing in the car.
+	wk := k
+	wk.greave = false
+	wk.shield = "none"
+	how := "thrust"
+	if wk.weapon == "bow" {
+		how = "shoot"
+	} else {
+		wk.weapon = "spear"
+	}
+	c.at(-22, -23, 0.72, 0.72, func() { c.soldier(wk, how) })
+	// Chariot box with curved breastwork in national colours.
+	c.shape("M-46-22H-4C-2-36-4-48-10-54C-20-52-32-50-44-46L-46-22Z", k.cloth)
+	c.stroke("M-44-46C-32-50-20-52-10-54", k.trim, 2.6)
+	c.stroke(line(-45, -34, -4, -36), k.trim, 1.8)
+	c.at(-22, -37, 0.52, 0.52, func() { c.emblem(k.emblem, 1) })
+	// Spoked wheel.
+	wx, wy, wr := -26.0, -20.0, 19.0
+	c.stroke(ell(wx, wy, wr, wr), "line", 4.6)
+	c.stroke(ell(wx, wy, wr, wr), "metal", 3.0)
+	c.stroke(ell(wx, wy, wr-2.4, wr-2.4), "wood", 1.8)
+	for i := range 8 {
+		a := float64(i) * math.Pi / 4
+		c.stroke(line(wx, wy, wx+math.Cos(a)*(wr-2.2), wy+math.Sin(a)*(wr-2.2)), "wood", 1.6)
+	}
+	c.shape(ell(wx, wy, 4.2, 4.2), "metal")
+	// Scythed axle-blade for Ardasha / Persian war-chariots.
+	if nation == "ardasha" || k.helmet == "tiara" {
+		c.shape(fmt.Sprintf("M%.1f %.1fL%.1f %.1fC%.1f %.1f %.1f %.1f %.1f %.1fL%.1f %.1fZ",
+			wx+2, wy-2, wx+24, wy-5, wx+31, wy-3, wx+33, wy+4, wx+26, wy+6, wx+2, wy+2), "metal")
+	}
+}
+
 func (k kit) with(weapon string) kit { k.weapon = weapon; return k }

@@ -154,9 +154,13 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 	if len(world.EnemiesOf(nation.ID)) > 0 {
 		atWarBonus = 0.018
 	}
-	plagueChance := 0.012 + urbanShare*0.028 + tradeCnt*0.006 + atWarBonus - float64(nation.Tech.Philosophy)*0.009
+	cov := AqueductCoverage(nation)
+	plagueChance := 0.012 + urbanShare*0.028 + tradeCnt*0.006 + atWarBonus - float64(nation.Tech.Philosophy)*0.009 - 0.016*math.Min(1.25, cov)
+	if nation.UrbanFree > 35.0 && cov < 0.55 {
+		plagueChance += (0.55 - cov) * 0.024
+	}
 	if nation.PlagueCooldown == 0 && rng.Float64() < math.Max(0.005, plagueChance) {
-		medMitigation := 1.0 - float64(nation.Tech.Philosophy)*0.12
+		medMitigation := (1.0 - float64(nation.Tech.Philosophy)*0.12) * (1.05 - 0.28*math.Min(1.2, cov))
 		relSpec := Religions[nation.Religion.StateReligionID]
 		if relSpec.ScholarRelation == "unified" && nation.Religion.PriesthoodSatisfaction >= 60.0 {
 			// Unified temple-physicians (e.g. Sun-Scribes) aid plague care
@@ -177,6 +181,12 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 		world.SyncCaptiveMaps()
 		nation.LastDeathsK = RoundTo(nation.LastDeathsK+lostUrban+lostSmall+lostSlaves+float64(troopsLost)/1000.0, 2)
 		stabLoss := 8.0 * medMitigation
+		aqPlagueNote := ""
+		if cov >= 0.90 {
+			aqPlagueNote = " Clean aqueduct water and covered sewers spared many wards from the worst of the contagion."
+		} else if nation.UrbanFree > 35.0 && cov < 0.55 {
+			aqPlagueNote = " Foul alleys and dry cisterns worsened the pestilence across the overcrowded quarters."
+		}
 		relPlagueNote := ""
 		if relSpec.SeasonalBelief >= 0.50 && nation.Religion.PriesthoodInfluence >= 40.0 {
 			nation.Religion.TempleWealth += 18.0
@@ -194,8 +204,8 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 		nation.Stability = Clamp(nation.Stability-stabLoss, 0.0, 100.0)
 		nation.PlagueCooldown = 3
 		notes = append(notes, fmt.Sprintf(
-			"PLAGUE in %s! Pestilence swept the crowded wards, carrying off ~%.1f%% of the people along with %s soldiers and shaking public order.%s",
-			nation.Capital, share*100, FormatComma(troopsLost), relPlagueNote,
+			"PLAGUE in %s! Pestilence swept the crowded wards, carrying off ~%.1f%% of the people along with %s soldiers and shaking public order.%s%s",
+			nation.Capital, share*100, FormatComma(troopsLost), aqPlagueNote, relPlagueNote,
 		))
 		return notes
 	}
@@ -228,6 +238,7 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 		nation.GrainStores = math.Max(0.0, nation.GrainStores-28.0)
 		capLoss := math.Min(3.5, math.Max(0.0, nation.Greer.Capital-12.0))
 		nation.Greer.Capital -= capLoss
+		nation.Greer.SyncWorks(nation.ID)
 		nation.Greer.Waste += capLoss
 		nation.Stability = Clamp(nation.Stability-10.0, 0.0, 100.0)
 		nation.SlaveUnrest = Clamp(nation.SlaveUnrest-16.0, 5.0, 100.0)
@@ -243,6 +254,7 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 	if disasterRoll < 0.045 {
 		dmgCap := math.Min(math.Max(0.0, nation.Greer.Capital-12.0), rng.Uniform(3.0, 7.5))
 		nation.Greer.Capital -= dmgCap
+		nation.Greer.SyncWorks(nation.ID)
 		nation.Greer.Waste += dmgCap
 		nation.Fortifications = math.Max(10.0, nation.Fortifications-rng.Uniform(6.0, 14.0))
 		nation.Stability = Clamp(nation.Stability-5.0, 0.0, 100.0)
@@ -279,9 +291,18 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 		))
 		return notes
 	} else if disasterRoll < 0.130 && !nation.IsIsland {
-		nation.GrainStores = math.Max(0.0, nation.GrainStores-15.0)
-		floodLoss := math.Min(2.0, math.Max(0.0, nation.Greer.Capital-12.0))
+		nation.Greer.SyncWorks(nation.ID)
+		dikesHeld := nation.Greer.Canals >= 14.0
+		grainLoss := 15.0
+		maxFloodCapLoss := 2.0
+		if dikesHeld {
+			grainLoss = 3.0
+			maxFloodCapLoss = 0.4
+		}
+		nation.GrainStores = math.Max(0.0, nation.GrainStores-grainLoss)
+		floodLoss := math.Min(maxFloodCapLoss, math.Max(0.0, nation.Greer.Capital-12.0))
 		nation.Greer.Capital -= floodLoss
+		nation.Greer.SyncWorks(nation.ID)
 		nation.Greer.Waste += floodLoss
 		nation.Greer.SoilFertility = Clamp(nation.Greer.SoilFertility+8.5, 15.0, 120.0)
 		relFloodNote := ""
@@ -289,10 +310,17 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 			nation.Religion.PriesthoodSatisfaction = Clamp(nation.Religion.PriesthoodSatisfaction+2.5, 0.0, 100.0)
 			relFloodNote = fmt.Sprintf(" Priests hailed the dark river-silt as a blessing of %s.", relSpec.ShortName)
 		}
-		notes = append(notes, fmt.Sprintf(
-			"GREAT FLOOD inundated %s's valleys, breaching dikes and wetting grain stores while leaving a rich coat of river silt behind (+8.5 soil fertility)!%s",
-			nation.ShortName, relFloodNote,
-		))
+		if dikesHeld {
+			notes = append(notes, fmt.Sprintf(
+				"GREAT FLOOD swelled %s's valleys, yet stout flood-dikes and irrigation sluices held the waters in check, sparing the granaries while leaving a rich coat of river silt behind (+8.5 soil fertility)!%s",
+				nation.ShortName, relFloodNote,
+			))
+		} else {
+			notes = append(notes, fmt.Sprintf(
+				"GREAT FLOOD inundated %s's valleys, breaching dikes and wetting grain stores while leaving a rich coat of river silt behind (+8.5 soil fertility)!%s",
+				nation.ShortName, relFloodNote,
+			))
+		}
 		return notes
 	}
 
@@ -307,8 +335,11 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 			"NEW ORE VEIN discovered in the hills of %s! (+%.0f mine reserves, +%.0f %s).",
 			nation.ShortName, seam, bonusCoin, nation.CurrencyName,
 		))
-	} else if windfallRoll < 0.085 && nation.Attractiveness >= 7 {
+	} else if windfallRoll < 0.085 && nation.Attractiveness >= 7 && nation.Prestige >= 45.0 {
 		migrants := rng.Uniform(2.5, 6.0)
+		if nation.Prestige >= 75.0 {
+			migrants *= 1.25
+		}
 		nation.UrbanFree += migrants
 		nation.Prestige = Clamp(nation.Prestige+2.0, 0.0, 100.0)
 		notes = append(notes, fmt.Sprintf(

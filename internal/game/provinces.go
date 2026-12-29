@@ -44,10 +44,31 @@ func GetNationMapColor(nationID string) NationMapColor {
 type ProvinceSpec struct {
 	ID           string
 	Name         string
+	Kind         string // "breadbasket", "timber", "mining", "steppe", "port", "fortress"
 	InitialOwner string
 	IsCapital    bool
 	Neighbors    []string
 	Polygon      []pt
+}
+
+// ProvinceKindLabel returns a plain classical English description for a province's geographic specialty.
+func ProvinceKindLabel(kind string) string {
+	switch kind {
+	case "breadbasket":
+		return "fertile valley"
+	case "timber":
+		return "timberlands"
+	case "mining":
+		return "mining hills"
+	case "steppe":
+		return "horse steppe"
+	case "port":
+		return "harbor coast"
+	case "fortress":
+		return "mountain fortress"
+	default:
+		return "province"
+	}
 }
 
 // landmass names the body of land a province stands on. Thalassos and Qart-Melqart are islands; the
@@ -79,169 +100,169 @@ func (w *WorldState) bordersByLand(p ProvinceSpec, nationID string) bool {
 var KalyriaProvinces = []ProvinceSpec{
 	// --- THALASSOS (4) ---
 	{
-		ID: "thal_ostrakon", Name: "Ostrakon Isle", InitialOwner: "thalassos",
+		ID: "thal_ostrakon", Name: "Ostrakon Isle", Kind: "mining", InitialOwner: "thalassos",
 		Neighbors: []string{"thal_sound", "thal_kyme", "vel_west"},
 		Polygon:   []pt{{95, 200}, {215, 200}, {215, 268}, {155, 268}, {95, 268}},
 	},
 	{
-		ID: "thal_sound", Name: "Sound of Kyme", InitialOwner: "thalassos",
+		ID: "thal_sound", Name: "Sound of Kyme", Kind: "port", InitialOwner: "thalassos",
 		Neighbors: []string{"thal_ostrakon", "thal_kyme", "vel_west", "ore_west"},
 		Polygon:   []pt{{215, 200}, {318, 200}, {318, 302}, {215, 302}, {215, 268}},
 	},
 	{
-		ID: "thal_kyme", Name: "Kyme-on-the-Sound", InitialOwner: "thalassos", IsCapital: true,
+		ID: "thal_kyme", Name: "Kyme-on-the-Sound", Kind: "port", InitialOwner: "thalassos", IsCapital: true,
 		Neighbors: []string{"thal_ostrakon", "thal_sound", "thal_lykos", "ore_west"},
 		Polygon:   []pt{{155, 268}, {215, 268}, {215, 302}, {318, 302}, {318, 358}, {155, 358}},
 	},
 	{
-		ID: "thal_lykos", Name: "Cape Lykos", InitialOwner: "thalassos",
+		ID: "thal_lykos", Name: "Cape Lykos", Kind: "fortress", InitialOwner: "thalassos",
 		Neighbors: []string{"thal_kyme", "ore_west", "kra_crags", "qart_west"},
 		Polygon:   []pt{{155, 358}, {318, 358}, {318, 434}, {155, 434}},
 	},
 
 	// --- VELDRIA (4) ---
 	{
-		ID: "vel_west", Name: "West Timberlands", InitialOwner: "veldria",
+		ID: "vel_west", Name: "West Timberlands", Kind: "timber", InitialOwner: "veldria",
 		Neighbors: []string{"vel_branford", "ore_west", "thal_sound", "thal_ostrakon"},
 		Polygon:   []pt{{300, 95}, {422, 95}, {422, 259}, {398, 256}, {352, 260}, {300, 260}},
 	},
 	{
-		ID: "vel_branford", Name: "Branford", InitialOwner: "veldria", IsCapital: true,
+		ID: "vel_branford", Name: "Branford", Kind: "timber", InitialOwner: "veldria", IsCapital: true,
 		Neighbors: []string{"vel_west", "vel_twin", "ore_west", "ore_north"},
 		Polygon:   []pt{{422, 95}, {534, 95}, {534, 254}, {492, 252}, {458, 259}, {446, 262}, {422, 259}},
 	},
 	{
-		ID: "vel_twin", Name: "Twin Rivers", InitialOwner: "veldria",
+		ID: "vel_twin", Name: "Twin Rivers", Kind: "breadbasket", InitialOwner: "veldria",
 		Neighbors: []string{"vel_branford", "vel_copper", "ore_north", "ard_plains"},
 		Polygon:   []pt{{534, 95}, {654, 95}, {654, 224}, {594, 240}, {534, 254}},
 	},
 	{
-		ID: "vel_copper", Name: "Copper Hills", InitialOwner: "veldria",
+		ID: "vel_copper", Name: "Copper Hills", Kind: "mining", InitialOwner: "veldria",
 		Neighbors: []string{"vel_twin", "ard_plains", "ard_north"},
 		Polygon:   []pt{{654, 95}, {825, 95}, {825, 140}, {804, 174}, {762, 188}, {712, 204}, {654, 224}},
 	},
 
 	// --- ORESTIA (5) ---
 	{
-		ID: "ore_west", Name: "Saronian Coast", InitialOwner: "orestia",
+		ID: "ore_west", Name: "Saronian Coast", Kind: "port", InitialOwner: "orestia",
 		Neighbors: []string{"ore_north", "ore_orestium", "ore_halyx", "vel_west", "vel_branford", "kra_crags", "thal_kyme", "thal_sound"},
 		Polygon:   []pt{{300, 260}, {352, 260}, {398, 256}, {422, 259}, {446, 262}, {458, 259}, {463, 308}, {468, 348}, {454, 441}, {424, 444}, {350, 444}, {300, 444}},
 	},
 	{
-		ID: "ore_north", Name: "Upper Halyx", InitialOwner: "orestia",
+		ID: "ore_north", Name: "Upper Halyx", Kind: "breadbasket", InitialOwner: "orestia",
 		Neighbors: []string{"ore_west", "ore_orestium", "ore_royal", "vel_branford", "vel_twin", "ard_plains"},
 		Polygon:   []pt{{458, 259}, {492, 252}, {534, 254}, {596, 276}, {586, 314}, {463, 308}},
 	},
 	{
-		ID: "ore_orestium", Name: "Orestium", InitialOwner: "orestia", IsCapital: true,
+		ID: "ore_orestium", Name: "Orestium", Kind: "breadbasket", InitialOwner: "orestia", IsCapital: true,
 		Neighbors: []string{"ore_west", "ore_north", "ore_royal", "ore_halyx"},
 		Polygon:   []pt{{463, 308}, {586, 314}, {586, 376}, {468, 348}},
 	},
 	{
-		ID: "ore_royal", Name: "Royal Road Marches", InitialOwner: "orestia",
+		ID: "ore_royal", Name: "Royal Road Marches", Kind: "steppe", InitialOwner: "orestia",
 		Neighbors: []string{"ore_north", "ore_orestium", "ore_halyx", "ard_plains", "sol_foothills"},
 		Polygon:   []pt{{596, 276}, {652, 304}, {682, 356}, {696, 412}, {654, 428}, {612, 442}, {568, 452}, {586, 376}, {586, 314}},
 	},
 	{
-		ID: "ore_halyx", Name: "Lower Halyx Vale", InitialOwner: "orestia",
+		ID: "ore_halyx", Name: "Lower Halyx Vale", Kind: "breadbasket", InitialOwner: "orestia",
 		Neighbors: []string{"ore_west", "ore_orestium", "ore_royal", "kra_crags", "kra_ironpass", "sol_foothills"},
 		Polygon:   []pt{{468, 348}, {586, 376}, {568, 452}, {534, 444}, {498, 438}, {460, 441}, {454, 441}},
 	},
 
 	// --- KRATOS (4) ---
 	{
-		ID: "kra_crags", Name: "West Crags", InitialOwner: "kratos",
+		ID: "kra_crags", Name: "West Crags", Kind: "mining", InitialOwner: "kratos",
 		Neighbors: []string{"kra_ironpass", "kra_lakedor", "ore_west", "ore_halyx", "thal_lykos"},
 		Polygon:   []pt{{350, 444}, {424, 444}, {454, 441}, {460, 441}, {498, 438}, {496, 512}, {350, 512}},
 	},
 	{
-		ID: "kra_ironpass", Name: "Iron Pass", InitialOwner: "kratos",
+		ID: "kra_ironpass", Name: "Iron Pass", Kind: "fortress", InitialOwner: "kratos",
 		Neighbors: []string{"kra_crags", "kra_lakedor", "kra_basin", "ore_halyx", "sol_foothills"},
 		Polygon:   []pt{{498, 438}, {534, 444}, {568, 452}, {572, 496}, {564, 540}, {496, 512}},
 	},
 	{
-		ID: "kra_lakedor", Name: "Lakedor", InitialOwner: "kratos", IsCapital: true,
+		ID: "kra_lakedor", Name: "Lakedor", Kind: "fortress", InitialOwner: "kratos", IsCapital: true,
 		Neighbors: []string{"kra_crags", "kra_ironpass", "kra_basin", "qart_isles", "qart_promontory"},
 		Polygon:   []pt{{350, 512}, {496, 512}, {488, 665}, {406, 665}, {406, 646}, {386, 612}, {375, 588}, {350, 588}},
 	},
 	{
-		ID: "kra_basin", Name: "Highland Basin", InitialOwner: "kratos",
+		ID: "kra_basin", Name: "Highland Basin", Kind: "breadbasket", InitialOwner: "kratos",
 		Neighbors: []string{"kra_ironpass", "kra_lakedor", "sol_foothills", "sol_delta"},
 		Polygon:   []pt{{496, 512}, {564, 540}, {555, 578}, {548, 612}, {548, 665}, {488, 665}},
 	},
 
 	// --- SOLYMA (4) ---
 	{
-		ID: "sol_foothills", Name: "Terraced Foothills", InitialOwner: "solyma",
+		ID: "sol_foothills", Name: "Terraced Foothills", Kind: "mining", InitialOwner: "solyma",
 		Neighbors: []string{"sol_heliopolis", "sol_delta", "ore_royal", "ore_halyx", "kra_ironpass", "kra_basin"},
 		Polygon:   []pt{{568, 452}, {612, 442}, {654, 428}, {696, 412}, {678, 504}, {564, 540}, {572, 496}},
 	},
 	{
-		ID: "sol_heliopolis", Name: "Heliopolis-Solyma", InitialOwner: "solyma", IsCapital: true,
+		ID: "sol_heliopolis", Name: "Heliopolis-Solyma", Kind: "breadbasket", InitialOwner: "solyma", IsCapital: true,
 		Neighbors: []string{"sol_foothills", "sol_delta", "sol_oasis", "ard_steppe", "ard_midsteppe"},
 		Polygon:   []pt{{696, 412}, {748, 450}, {798, 496}, {752, 568}, {656, 574}, {678, 504}},
 	},
 	{
-		ID: "sol_delta", Name: "Halyx Delta", InitialOwner: "solyma",
+		ID: "sol_delta", Name: "Halyx Delta", Kind: "breadbasket", InitialOwner: "solyma",
 		Neighbors: []string{"sol_foothills", "sol_heliopolis", "sol_oasis", "kra_basin", "qart_isles"},
 		Polygon:   []pt{{564, 540}, {678, 504}, {656, 574}, {752, 568}, {754, 665}, {548, 665}, {548, 612}, {555, 578}},
 	},
 	{
-		ID: "sol_oasis", Name: "Oasis Terraces", InitialOwner: "solyma",
+		ID: "sol_oasis", Name: "Oasis Terraces", Kind: "steppe", InitialOwner: "solyma",
 		Neighbors: []string{"sol_heliopolis", "sol_delta", "ard_steppe"},
 		Polygon:   []pt{{798, 496}, {844, 546}, {882, 594}, {910, 665}, {754, 665}, {752, 568}},
 	},
 
 	// --- ARDASHA (6) ---
 	{
-		ID: "ard_plains", Name: "Western Plains", InitialOwner: "ardasha",
+		ID: "ard_plains", Name: "Western Plains", Kind: "breadbasket", InitialOwner: "ardasha",
 		Neighbors: []string{"ard_north", "ard_susa", "ard_midsteppe", "vel_twin", "vel_copper", "ore_north", "ore_royal"},
 		Polygon:   []pt{{534, 254}, {594, 240}, {654, 224}, {712, 204}, {762, 188}, {804, 174}, {825, 140}, {830, 275}, {798, 386}, {696, 412}, {682, 356}, {652, 304}, {596, 276}},
 	},
 	{
-		ID: "ard_north", Name: "Northern Steppe", InitialOwner: "ardasha",
+		ID: "ard_north", Name: "Northern Steppe", Kind: "steppe", InitialOwner: "ardasha",
 		Neighbors: []string{"ard_plains", "ard_susa", "ard_estuary", "vel_copper"},
 		Polygon:   []pt{{825, 140}, {1130, 140}, {1130, 278}, {968, 278}, {830, 275}},
 	},
 	{
-		ID: "ard_susa", Name: "Susa-Kalyr", InitialOwner: "ardasha", IsCapital: true,
+		ID: "ard_susa", Name: "Susa-Kalyr", Kind: "breadbasket", InitialOwner: "ardasha", IsCapital: true,
 		Neighbors: []string{"ard_plains", "ard_north", "ard_estuary", "ard_midsteppe"},
 		Polygon:   []pt{{830, 275}, {968, 278}, {962, 404}, {798, 386}},
 	},
 	{
-		ID: "ard_estuary", Name: "Eastern Estuary", InitialOwner: "ardasha",
+		ID: "ard_estuary", Name: "Eastern Estuary", Kind: "port", InitialOwner: "ardasha",
 		Neighbors: []string{"ard_north", "ard_susa", "ard_steppe"},
 		Polygon:   []pt{{968, 278}, {1130, 278}, {1130, 418}, {962, 404}},
 	},
 	{
-		ID: "ard_midsteppe", Name: "Central Steppe", InitialOwner: "ardasha",
+		ID: "ard_midsteppe", Name: "Central Steppe", Kind: "steppe", InitialOwner: "ardasha",
 		Neighbors: []string{"ard_plains", "ard_susa", "ard_steppe", "sol_heliopolis"},
 		Polygon:   []pt{{696, 412}, {798, 386}, {962, 404}, {910, 514}, {798, 496}, {748, 450}},
 	},
 	{
-		ID: "ard_steppe", Name: "Steppe Marches", InitialOwner: "ardasha",
+		ID: "ard_steppe", Name: "Steppe Marches", Kind: "mining", InitialOwner: "ardasha",
 		Neighbors: []string{"ard_estuary", "ard_midsteppe", "sol_oasis", "qart_isles"},
 		Polygon:   []pt{{798, 496}, {910, 514}, {962, 404}, {1130, 418}, {1130, 665}, {910, 665}, {882, 594}, {844, 546}},
 	},
 
 	// --- QART-MELQART (4) ---
 	{
-		ID: "qart_west", Name: "Western Harbor", InitialOwner: "qart_melqart",
+		ID: "qart_west", Name: "Western Harbor", Kind: "port", InitialOwner: "qart_melqart",
 		Neighbors: []string{"qart_hadasht", "thal_lykos"},
 		Polygon:   []pt{{130, 548}, {222, 548}, {222, 685}, {130, 685}},
 	},
 	{
-		ID: "qart_hadasht", Name: "Qart-Hadasht", InitialOwner: "qart_melqart", IsCapital: true,
+		ID: "qart_hadasht", Name: "Qart-Hadasht", Kind: "port", InitialOwner: "qart_melqart", IsCapital: true,
 		Neighbors: []string{"qart_west", "qart_promontory"},
 		Polygon:   []pt{{222, 548}, {290, 548}, {290, 685}, {222, 685}},
 	},
 	{
-		ID: "qart_promontory", Name: "Eastern Promontory", InitialOwner: "qart_melqart",
+		ID: "qart_promontory", Name: "Eastern Promontory", Kind: "breadbasket", InitialOwner: "qart_melqart",
 		Neighbors: []string{"qart_hadasht", "qart_isles", "kra_lakedor"},
 		Polygon:   []pt{{290, 548}, {348, 548}, {348, 588}, {348, 685}, {290, 685}},
 	},
 	{
-		ID: "qart_isles", Name: "Barrier Isles", InitialOwner: "qart_melqart",
+		ID: "qart_isles", Name: "Barrier Isles", Kind: "mining", InitialOwner: "qart_melqart",
 		Neighbors: []string{"qart_promontory", "kra_lakedor", "sol_delta", "ard_steppe"},
 		Polygon:   []pt{{348, 588}, {350, 588}, {375, 588}, {386, 612}, {406, 646}, {406, 665}, {406, 685}, {348, 685}},
 	},
@@ -358,16 +379,64 @@ func (w *WorldState) TransferBorderProvince(attackerID, defenderID string) strin
 	return provinceByID[pid].Name
 }
 
-// conquerProvince flips on the map the province a campaign has won, and returns its name.
-func (w *WorldState) conquerProvince(c *Campaign) string {
+// conquerProvinceSpec flips on the map the province a campaign has won, returning its full ProvinceSpec.
+func (w *WorldState) conquerProvinceSpec(c *Campaign) (ProvinceSpec, bool) {
+	w.NormalizeProvinces()
 	if c.Frontier {
-		w.NormalizeProvinces()
 		if p, ok := w.frontierProvince(c.AttackerID, c.DefenderID); ok {
 			w.ProvinceOwners[p.ID] = c.AttackerID
-			return p.Name
+			return p, true
 		}
 	}
-	return w.TransferBorderProvince(c.AttackerID, c.DefenderID)
+	pid := w.pickBorderProvinceToTransfer(c.AttackerID, c.DefenderID)
+	if pid == "" {
+		return ProvinceSpec{}, false
+	}
+	w.ProvinceOwners[pid] = c.AttackerID
+	return provinceByID[pid], true
+}
+
+// conquerProvince flips on the map the province a campaign has won, and returns its name.
+func (w *WorldState) conquerProvince(c *Campaign) string {
+	if p, ok := w.conquerProvinceSpec(c); ok {
+		return p.Name
+	}
+	return ""
+}
+
+// ProvinceCountsByKind returns the count of provinces of each specialty kind currently controlled by nationID.
+// When w == nil or w.ProvinceOwners == nil, it counts provinces by InitialOwner.
+func (w *WorldState) ProvinceCountsByKind(nationID string) map[string]int {
+	counts := make(map[string]int, 6)
+	for _, p := range KalyriaProvinces {
+		owner := p.InitialOwner
+		if w != nil && w.ProvinceOwners != nil {
+			if o, ok := w.ProvinceOwners[p.ID]; ok && o != "" {
+				owner = o
+			}
+		}
+		if owner == nationID {
+			counts[p.Kind]++
+		}
+	}
+	return counts
+}
+
+// ProvincesSpecControlledBy returns the ordered ProvinceSpecs currently controlled by nationID.
+func (w *WorldState) ProvincesSpecControlledBy(nationID string) []ProvinceSpec {
+	var out []ProvinceSpec
+	for _, p := range KalyriaProvinces {
+		owner := p.InitialOwner
+		if w != nil && w.ProvinceOwners != nil {
+			if o, ok := w.ProvinceOwners[p.ID]; ok && o != "" {
+				owner = o
+			}
+		}
+		if owner == nationID {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // ProvincesControlledBy returns the ordered names of provinces currently controlled by nationID.
@@ -375,17 +444,10 @@ func (w *WorldState) ProvincesControlledBy(nationID string) []string {
 	if w == nil {
 		return nil
 	}
-	var out []string
-	for _, p := range KalyriaProvinces {
-		owner := p.InitialOwner
-		if w.ProvinceOwners != nil {
-			if o, ok := w.ProvinceOwners[p.ID]; ok && o != "" {
-				owner = o
-			}
-		}
-		if owner == nationID {
-			out = append(out, p.Name)
-		}
+	specs := w.ProvincesSpecControlledBy(nationID)
+	out := make([]string, 0, len(specs))
+	for _, p := range specs {
+		out = append(out, p.Name)
 	}
 	return out
 }

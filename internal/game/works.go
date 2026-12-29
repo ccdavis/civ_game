@@ -24,6 +24,169 @@ const (
 	scarceForests        = 20.0 // below this, timber for repairs is bought abroad, at a price
 )
 
+var workNetworkOrder = []string{"roads", "canals", "aqueducts", "harbors"}
+
+// AqueductCoverage returns the ratio of a realm's aqueduct & sewer network to urban demand (0..1.5).
+func AqueductCoverage(n *Nation) float64 {
+	g := n.Greer
+	g.SyncWorks(n.ID)
+	need := math.Max(10.0, n.UrbanFree*0.34)
+	return Clamp(g.Aqueducts/need, 0.0, 1.5)
+}
+
+// applyWorksChange applies an annual capital delta across the four public works networks according to focus.
+// Positive changes concentrate 70% into a focused network (10% each into the rest); negative changes
+// (retrenchment) draw up to 75% from the focused network first, and the remainder proportionally.
+func applyWorksChange(g *GreerState, nationID, focus string, change float64) float64 {
+	g.SyncWorks(nationID)
+	if change == 0 {
+		return 0
+	}
+	before := g.Capital
+	focused := focus != "" && focus != "balanced" && g.workPtr(focus) != nil
+
+	if change > 0 {
+		add := math.Min(change, math.Max(0.0, 160.0-g.Capital))
+		if add <= 0 {
+			return 0
+		}
+		for _, k := range workNetworkOrder {
+			share := 0.25
+			if focused {
+				if k == focus {
+					share = 0.70
+				} else {
+					share = 0.10
+				}
+			}
+			p := g.workPtr(k)
+			*p = RoundTo(*p+add*share, 2)
+		}
+		g.Capital = Clamp(RoundTo(12.0+g.Roads+g.Canals+g.Aqueducts+g.Harbors, 2), 12.0, 160.0)
+		g.Peak = math.Max(g.Peak, g.Capital)
+		return RoundTo(g.Capital-before, 2)
+	}
+
+	drop := math.Min(-change, math.Max(0.0, g.Capital-12.0))
+	if drop <= 0 {
+		return 0
+	}
+	if focused && *g.workPtr(focus) > 0 {
+		fp := g.workPtr(focus)
+		fromFocus := math.Min(*fp, drop*0.75)
+		*fp = math.Max(0.0, *fp-fromFocus)
+		rem := drop - fromFocus
+		if rem > 0 {
+			otherSum := 0.0
+			for _, k := range workNetworkOrder {
+				if k != focus {
+					otherSum += *g.workPtr(k)
+				}
+			}
+			if otherSum <= rem {
+				for _, k := range workNetworkOrder {
+					if k != focus {
+						*g.workPtr(k) = 0
+					}
+				}
+				rem -= otherSum
+				*fp = math.Max(0.0, *fp-rem)
+			} else if otherSum > 0 {
+				for _, k := range workNetworkOrder {
+					if k != focus {
+						op := g.workPtr(k)
+						*op = math.Max(0.0, *op-rem*(*op/otherSum))
+					}
+				}
+			}
+		}
+	} else {
+		sum := g.Roads + g.Canals + g.Aqueducts + g.Harbors
+		if sum > 0 {
+			for _, k := range workNetworkOrder {
+				op := g.workPtr(k)
+				*op = math.Max(0.0, *op-drop*(*op/sum))
+			}
+		}
+	}
+	for _, k := range workNetworkOrder {
+		op := g.workPtr(k)
+		*op = RoundTo(math.Max(0.0, *op), 2)
+	}
+	g.Capital = Clamp(RoundTo(12.0+g.Roads+g.Canals+g.Aqueducts+g.Harbors, 2), 12.0, 160.0)
+	return RoundTo(g.Capital-before, 2)
+}
+
+// CommissionPublicWork lets the ruler fund a major public works construction project once per year.
+func CommissionPublicWork(nation *Nation, world *WorldState, kind string) (bool, string) {
+	isPlayer := world != nil && nation.ID == world.PlayerID
+	if isPlayer && slices.Contains(world.TurnActionsUsed, "commission_work") {
+		return false, "Your master builders have already undertaken a major public work this year."
+	}
+	if nation.Greer.Capital >= 160.0 {
+		return false, "Your realm's public works have already reached the utmost extent the land can bear."
+	}
+	nation.Greer.SyncWorks(nation.ID)
+
+	var coinCost, timberCost, oreCost, gain, prestigeGain, soilGain float64
+	var label, effectNote string
+	switch kind {
+	case "roads":
+		coinCost, timberCost, gain, prestigeGain = 55.0, 1.5, 4.5, 0.5
+		label = "paved roads, stone bridges, and post-stations"
+		effectNote = "rural and mining dues will flow more freely and armies will muster faster along the highways"
+	case "canals":
+		coinCost, timberCost, gain, soilGain, prestigeGain = 55.0, 2.0, 4.5, 2.5, 0.5
+		label = "irrigation canals, sluices, and flood-dikes"
+		effectNote = "the fields will yield richer harvests and endure drought and high water far better"
+	case "harbors":
+		coinCost, timberCost, gain, prestigeGain = 60.0, 2.0, 4.5, 0.5
+		if nation.IsCoastal {
+			label = "harbors, public granaries, and market halls"
+			effectNote = "granary room is enlarged, sea-borne grain grows cheaper, and harbor commerce thrives"
+		} else {
+			label = "public granaries and market halls"
+			effectNote = "granary room is enlarged, imported grain grows cheaper, and town markets thrive"
+		}
+	case "aqueducts":
+		coinCost, timberCost, oreCost, gain, prestigeGain = 95.0, 2.5, 1.5, 5.0, 1.2
+		label = "aqueducts, cisterns, and urban sewers"
+		effectNote = "clean water will guard the townsfolk against pestilence, though the arches and pipes demand heavy upkeep"
+	default:
+		return false, "Unknown public work (choose roads, canals, aqueducts, or harbors)."
+	}
+
+	if nation.Treasury < coinCost {
+		return false, fmt.Sprintf("Commissioning %s requires %.0f %s (treasury holds %.0f).", label, coinCost, nation.CurrencyName, nation.Treasury)
+	}
+	if nation.Greer.Forests < 14.0+timberCost {
+		return false, fmt.Sprintf("Your woodlands are too thin to supply %.1f timber for %s.", timberCost, label)
+	}
+	if oreCost > 0 && nation.Greer.MineReserves < 5.0 {
+		return false, "Your mines and quarries cannot spare stone and lead piping for new aqueducts."
+	}
+
+	nation.Treasury -= coinCost
+	nation.Greer.Forests = math.Max(12.0, nation.Greer.Forests-timberCost)
+	if oreCost > 0 {
+		nation.Greer.MineReserves = Clamp(nation.Greer.MineReserves-oreCost, 0.0, 120.0)
+	}
+	if soilGain > 0 {
+		nation.Greer.SoilFertility = Clamp(nation.Greer.SoilFertility+soilGain, 15.0, 120.0)
+	}
+	added := nation.Greer.AdjustWork(kind, gain)
+	nation.Prestige = Clamp(nation.Prestige+prestigeGain, 0.0, 100.0)
+	if isPlayer {
+		world.TurnActionsUsed = append(world.TurnActionsUsed, "commission_work")
+	}
+
+	costSummary := fmt.Sprintf("-%.0f %s, -%.1f timber", coinCost, nation.CurrencyName, timberCost)
+	if oreCost > 0 {
+		costSummary += fmt.Sprintf(", -%.1f ore", oreCost)
+	}
+	return true, fmt.Sprintf("Commissioned %s (%s; +%.1f works): %s.", label, costSummary, added, effectNote)
+}
+
 // worksChange is how much a realm's works grow (or shrink) in a year when upkeep is covered.
 func worksChange(g GreerState, stance string, surplus, maint float64) float64 {
 	switch {
@@ -39,12 +202,12 @@ func worksChange(g GreerState, stance string, surplus, maint float64) float64 {
 }
 
 // wearResources takes from the forests and mines what a year of the realm's life uses up.
-func wearResources(nation *Nation, activeWars int) {
+func wearResources(nation *Nation, world *WorldState, activeWars int) {
 	g := &nation.Greer
 	p := nation.Policy
 	forestDrain := g.Capital*0.022 + float64(nation.Fleet)*0.018 + nation.UrbanFree*0.018
 	mineDrain := 0.45 + nation.Monetization*0.95
-	forestRegen := 2.0
+	forestRegen := 2.0 + float64(world.ProvinceCountsByKind(nation.ID)["timber"])*0.45
 	if p.CapitalStance == "expand" {
 		forestDrain += 1.6
 		mineDrain += 0.6
@@ -68,8 +231,13 @@ func quoteRepairs(nation *Nation, world *WorldState) (points, coin, timber float
 	bd := EstimateGreerBreakdown(nation, world, 1.0, -1.0)
 	points = Clamp(bd.Maintenance*safeMargin-bd.Surplus, repairMin, math.Max(repairMin, bd.Maintenance*repairMaxShare))
 	coin, timber = points*repairCoinPerPoint, points*repairTimberPerPoint
+	_, _, hasTimberPartner, _ := TradeEndowmentBonuses(nation, world)
 	if nation.Greer.Forests < scarceForests {
-		coin, timber = coin*1.5, 0
+		if hasTimberPartner {
+			timber = 0
+		} else {
+			coin, timber = coin*1.5, 0
+		}
 	}
 	return points, math.Round(coin), timber
 }
@@ -116,9 +284,9 @@ func projectMargins(nation *Nation, world *WorldState, stance string, years int)
 	for range years {
 		bd := EstimateGreerBreakdown(&n, world, 1.0, -1.0)
 		if bd.Surplus >= 0 || stance == "retrench" {
-			n.Greer.Capital += worksChange(n.Greer, stance, bd.Surplus, bd.Maintenance)
+			applyWorksChange(&n.Greer, n.ID, n.Policy.WorksFocus, worksChange(n.Greer, stance, bd.Surplus, bd.Maintenance))
 		}
-		wearResources(&n, wars)
+		wearResources(&n, world, wars)
 		n.RepairFund = 0 // hired for this year only
 		out = append(out, margin(&n, world))
 	}
@@ -132,15 +300,41 @@ type WorksHelp struct {
 	gain float64
 }
 
+// WorksNetworkItem summarizes one of the four public works networks in plain language.
+type WorksNetworkItem struct {
+	ID     string  `json:"id"`
+	Name   string  `json:"name"`
+	Extent float64 `json:"extent"`
+	Note   string  `json:"note"`
+}
+
 // WorksReport is the steward's account of the public works, in words. Both interfaces show it.
 type WorksReport struct {
-	Tone       string            `json:"tone"` // good, warn or bad
-	State      string            `json:"state"`
-	Weighs     string            `json:"weighs"`
-	Help       []WorksHelp       `json:"help,omitempty"` // most useful first
-	Stances    map[string]string `json:"stances"`        // what to expect of each policy
-	RepairCoin float64           `json:"repair_coin"`
-	RepairNote string            `json:"repair_note"`
+	Tone       string             `json:"tone"` // good, warn or bad
+	State      string             `json:"state"`
+	Weighs     string             `json:"weighs"`
+	Highlight  string             `json:"highlight,omitempty"` // single noteworthy observation for top-line reports
+	Breakdown  string             `json:"breakdown,omitempty"`
+	Networks   []WorksNetworkItem `json:"networks,omitempty"`
+	Help       []WorksHelp        `json:"help,omitempty"` // most useful first
+	Stances    map[string]string  `json:"stances"`        // what to expect of each policy
+	RepairCoin float64            `json:"repair_coin"`
+	RepairNote string             `json:"repair_note"`
+}
+
+func networkExtentWord(v float64) string {
+	switch {
+	case v >= 24:
+		return "vast"
+	case v >= 16:
+		return "extensive"
+	case v >= 10:
+		return "sound"
+	case v >= 5:
+		return "modest"
+	default:
+		return "scant"
+	}
 }
 
 // ReportOnWorks has the steward say how the works stand, what weighs on them and what would help.
@@ -148,10 +342,105 @@ func ReportOnWorks(world *WorldState, nation *Nation) WorksReport {
 	// Judged without any repairs paid for, which last only the year.
 	lasting := *nation
 	lasting.RepairFund = 0
+	lasting.Greer.SyncWorks(lasting.ID)
 	n := &lasting
 	bd := EstimateGreerBreakdown(n, world, 1.0, -1.0)
 	m := bd.Surplus / math.Max(1.0, bd.Maintenance)
 	r := WorksReport{Tone: "good", Stances: map[string]string{}}
+
+	cov := AqueductCoverage(n)
+	aqHealth := "dangerously wanting for our townsfolk; squalor invites pestilence"
+	if n.UrbanFree <= 35.0 {
+		switch {
+		case cov >= 1.0:
+			aqHealth = "ample for our towns, warding off fever"
+		case cov >= 0.45:
+			aqHealth = "sufficient for our small towns"
+		default:
+			aqHealth = "wells and cisterns suffice while our towns remain small"
+		}
+	} else {
+		switch {
+		case cov >= 1.0:
+			aqHealth = "ample for our townsfolk, warding off urban pestilence"
+		case cov >= 0.70:
+			aqHealth = "adequate for the townsfolk, though growing wards will soon need more"
+		case cov >= 0.45:
+			aqHealth = "thin for our townsfolk; crowded quarters risk fever"
+		}
+	}
+	canalNote := fmt.Sprintf("%s; enriches harvests and cushions drought", networkExtentWord(n.Greer.Canals))
+	if n.Greer.Canals >= 14.0 {
+		canalNote = fmt.Sprintf("%s; enriches harvests, cushions drought, and holds river floods", networkExtentWord(n.Greer.Canals))
+	}
+	harborName := "Harbors, granaries and markets"
+	harborNote := fmt.Sprintf("%s; enlarges granaries, trims sea-grain cost, and lifts trade", networkExtentWord(n.Greer.Harbors))
+	if !n.IsCoastal {
+		harborName = "Public granaries and markets"
+		harborNote = fmt.Sprintf("%s; enlarges granaries, eases import cost, and lifts town trade", networkExtentWord(n.Greer.Harbors))
+	}
+	aqNote := fmt.Sprintf("%s (%.0f%% of urban need); %s", networkExtentWord(n.Greer.Aqueducts), cov*100, aqHealth)
+	if n.UrbanFree <= 35.0 {
+		aqNote = fmt.Sprintf("%s; %s", networkExtentWord(n.Greer.Aqueducts), aqHealth)
+	}
+	r.Networks = []WorksNetworkItem{
+		{
+			ID:     "roads",
+			Name:   "Paved roads and bridges",
+			Extent: RoundTo(n.Greer.Roads, 1),
+			Note:   fmt.Sprintf("%s; speeds rural taxes, coinage, and overland traffic", networkExtentWord(n.Greer.Roads)),
+		},
+		{
+			ID:     "canals",
+			Name:   "Irrigation canals and dikes",
+			Extent: RoundTo(n.Greer.Canals, 1),
+			Note:   canalNote,
+		},
+		{
+			ID:     "aqueducts",
+			Name:   "Aqueducts, cisterns and sewers",
+			Extent: RoundTo(n.Greer.Aqueducts, 1),
+			Note:   aqNote,
+		},
+		{
+			ID:     "harbors",
+			Name:   harborName,
+			Extent: RoundTo(n.Greer.Harbors, 1),
+			Note:   harborNote,
+		},
+	}
+	r.Breakdown = fmt.Sprintf(
+		"Our roads are %s, our irrigation canals %s, our aqueducts and sewers %s (%s), and our %s %s.",
+		networkExtentWord(n.Greer.Roads),
+		networkExtentWord(n.Greer.Canals),
+		networkExtentWord(n.Greer.Aqueducts),
+		aqHealth,
+		strings.ToLower(harborName),
+		networkExtentWord(n.Greer.Harbors),
+	)
+
+	// One-line highlight: only mention what a human steward would actually flag to the ruler.
+	gb := EstimateGrainBalance(n, world, 1.0, -1.0)
+	switch {
+	case n.UrbanFree > 35.0 && cov < 0.55:
+		r.Highlight = "Crowded quarters are outgrowing our aqueducts and sewers; squalor invites pestilence."
+	case n.GrainStores >= n.GranaryCapacity()*0.90 && gb.Net >= 20.0:
+		r.Highlight = fmt.Sprintf("Public granaries are nearly full; wider %s would keep surplus grain from spoiling.", strings.ToLower(harborName))
+	case n.Greer.Canals >= 14.0 && world != nil && world.ClimatePhase == "Arid Drift":
+		r.Highlight = "Our irrigation canals and dikes are cushioning the dry years."
+	case n.Greer.Aqueducts >= 14.0 && m < safeMargin:
+		r.Highlight = "Our aqueducts guard the city against pestilence, though they claim a heavy share of upkeep."
+	case n.Policy.WorksFocus != "" && n.Policy.WorksFocus != "balanced":
+		focusNames := map[string]string{
+			"roads":     "paved roads and bridges",
+			"canals":    "irrigation canals and dikes",
+			"aqueducts": "aqueducts and sewers",
+			"harbors":   strings.ToLower(harborName),
+		}
+		if fn, ok := focusNames[n.Policy.WorksFocus]; ok {
+			r.Highlight = fmt.Sprintf("Public works are directed chiefly toward %s.", fn)
+		}
+	}
 
 	// How they stand and which way they are going.
 	size := "modest"
@@ -208,6 +497,9 @@ func ReportOnWorks(world *WorldState, nation *Nation) WorksReport {
 		return "very little"
 	}
 	r.Weighs = fmt.Sprintf("The greater part of our upkeep goes to roads, canals, and public halls; the army, fleet, and walls claim %s of the whole.", part(bd.MaintMilitary))
+	if n.Greer.Aqueducts >= 14.0 || (n.Greer.Capital > 12.0 && n.Greer.Aqueducts*0.96 >= (n.Greer.Capital-n.Greer.Aqueducts)*0.70*0.32) {
+		r.Weighs += " Our aqueducts and sewers claim a heavy share of upkeep, though they guard the city against pestilence."
+	}
 	if bd.MaintComplexity >= bd.Maintenance*0.06 {
 		r.Weighs += " So wide has the fabric of the state grown that its administration has become a burden in itself."
 	}
@@ -256,7 +548,7 @@ func worksHelp(world *WorldState, n *Nation, now GreerBreakdown) []WorksHelp {
 	if n.Policy.CapitalStance != "retrench" {
 		add("Letting some works go. Abandoning lesser roads and buildings steadily lightens our yearly burden.", false, func(c *Nation) {
 			for range 2 {
-				c.Greer.Capital += worksChange(c.Greer, "retrench", 0, 1)
+				applyWorksChange(&c.Greer, c.ID, c.Policy.WorksFocus, worksChange(c.Greer, "retrench", 0, 1))
 			}
 		})
 	}

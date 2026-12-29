@@ -14,7 +14,7 @@ func OfCity(w *game.WorldState, n *game.Nation) City {
 	return City{
 		Nation: n.ID, Name: n.Capital,
 		Works: n.Greer.Capital, Peak: math.Max(n.Greer.Peak, n.Greer.Capital),
-		Building: n.RepairFund > 0 || n.Policy.CapitalStance == "expand" && n.Greer.LastSurplus > 3 || did("temple_project"),
+		Building: n.RepairFund > 0 || n.Policy.CapitalStance == "expand" && n.Greer.LastSurplus > 3 || did("temple_project") || did("commission_work"),
 		Walls:    n.Fortifications, Temples: n.Religion.TempleNetwork, GreatTemples: n.Religion.GreatTemples,
 		Ships: w.FleetAtHome(n.ID), People: n.TotalPopulation(), Soil: n.Greer.SoilFertility, Forests: n.Greer.Forests,
 		Fallow: n.Policy.LandPolicy == "fallow_restoration", Order: n.Stability,
