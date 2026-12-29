@@ -597,7 +597,7 @@ func RunAnnualReligion(nation *Nation, world *WorldState, rng *RNG, weatherName 
 		// Secular clinics measurably cut into temple healing offerings!
 		medicineLoss = math.Max(0.55, 1.0-float64(nation.Tech.Philosophy)*0.09)
 	}
-	offerings := faithfulPop * 0.16 * rel.DonationRate * (0.45 + 0.55*(r.PriesthoodInfluence/100.0)) * (0.65 + 0.35*(nation.Stability/100.0)) * medicineLoss
+	offerings := faithfulPop * 0.016 * rel.DonationRate * (0.45 + 0.55*(r.PriesthoodInfluence/100.0)) * (0.65 + 0.35*(nation.Stability/100.0)) * medicineLoss
 	if weatherMult < 0.85 && rel.SeasonalBelief >= 0.50 {
 		// Frightened faithful bring extra propitiation offerings in bad seasons
 		offerings *= 1.18
@@ -769,7 +769,7 @@ func RunAnnualReligion(nation *Nation, world *WorldState, rng *RNG, weatherName 
 				pFaith := pN.Religion.StateReligionID
 				if r.FaithShares[pFaith] < 0.18 {
 					// One in a hundred: a smaller quarter would be pruned as negligible.
-					pop := math.Max(20.0, nation.TotalPopulation())
+					pop := math.Max(200.0, nation.TotalPopulation())
 					r.BlendForeignPopulation(pFaith, pop*0.01, pop)
 				}
 			}

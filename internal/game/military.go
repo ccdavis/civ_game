@@ -454,7 +454,7 @@ func RunDeputyCapitalTurn(nation *Nation, world *WorldState, rng *RNG) []string 
 	case "Cautious Steward":
 		if g.LastSurplus < 2.0 || g.CollapseStage >= 2 {
 			p.CapitalStance = "retrench"
-			if p.WorksFocus == "aqueducts" && nation.UrbanFree >= 35.0 && AqueductCoverage(nation) < 0.95 {
+			if p.WorksFocus == "aqueducts" && nation.UrbanFree >= 350.0 && AqueductCoverage(nation) < 0.95 {
 				p.WorksFocus = "roads"
 			}
 			actions = append(actions, "  - Ordered prudent retrenchment to safeguard the treasury and arrest the decay of public works.")
@@ -2440,7 +2440,7 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 	} else if (campaign.Objective == "raid" || campaign.Objective == "naval_raid") && result.WinnerSide == "attacker" {
 		plunderCoin := math.Min(dfn.Treasury*0.25, rng.Uniform(35.0, 85.0))
 		plunderGrain := math.Min(dfn.GrainStores*0.22, rng.Uniform(18.0, 42.0))
-		captives := RoundTo(math.Min(rng.Uniform(1.8, 4.5), math.Max(0.0, dfn.Smallholders-5.0)), 3)
+		captives := RoundTo(math.Min(rng.Uniform(1.8, 4.5), math.Max(0.0, dfn.Smallholders-50.0)), 3)
 		dfn.Treasury = math.Max(0.0, dfn.Treasury-plunderCoin)
 		atk.Treasury += plunderCoin
 		dfn.GrainStores = math.Max(0.0, dfn.GrainStores-plunderGrain)
@@ -2529,18 +2529,37 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 			dfn.Provinces--
 			atk.Provinces++
 
-			// Freeholders & war captives
-			shiftedFarmers := RoundTo(math.Min(dfn.Smallholders*0.16, math.Max(0.0, dfn.Smallholders-6.0)), 3)
+			// Population shifts proportionally to the conquered province's share of the realm.
+			// Outer provinces carry most rural labor (freeholders + domestic estate slaves/helots)
+			// while the capital retains a larger share of urban folk.
+			ruralShare := Clamp(provShare*0.85, 0.12, 0.48)
+			if conqueredProv.Kind == "breadbasket" {
+				ruralShare = math.Min(0.55, ruralShare*1.15)
+			}
+			urbanShare := provShare * 0.55
+			if conqueredProv.Kind == "port" {
+				urbanShare = math.Min(0.55, provShare*0.75)
+			}
+
+			// Freeholders & realistic war captives (~4%, capped at 12k; most peasants stay on their farms)
+			shiftedFarmers := RoundTo(math.Min(dfn.Smallholders*ruralShare, math.Max(0.0, dfn.Smallholders-60.0)), 3)
 			dfn.Smallholders -= shiftedFarmers
-			capturedK := RoundTo(shiftedFarmers*0.35, 3)
-			annexedK := shiftedFarmers - capturedK
+			capturedK := RoundTo(math.Min(12.0, shiftedFarmers*0.04), 3)
+			annexedK := RoundTo(shiftedFarmers-capturedK, 3)
 			atk.Smallholders += annexedK
 
+			// Domestic slaves / estate laborers transfer with the annexed countryside (foreign captive cohorts remain tracked)
+			foreignSlaves, _, _ := dfn.ForeignSlaveCounts()
+			domesticSlaves := math.Max(0.0, dfn.Slaves-foreignSlaves)
+			shiftedSlaves := RoundTo(domesticSlaves*ruralShare, 3)
+			dfn.Slaves = math.Max(0.0, dfn.Slaves-shiftedSlaves)
+			atk.Slaves += shiftedSlaves
+
 			// Townsfolk & provincial public works transfer (conquest brings real maintenance burden!)
-			shiftedUrban := RoundTo(math.Min(dfn.UrbanFree*provShare*0.55, math.Max(0.0, dfn.UrbanFree-3.0)), 3)
+			shiftedUrban := RoundTo(math.Min(dfn.UrbanFree*urbanShare, math.Max(0.0, dfn.UrbanFree-30.0)), 3)
 			dfn.UrbanFree -= shiftedUrban
 			atk.UrbanFree += shiftedUrban
-			atk.Religion.BlendForeignPopulation(dfn.Religion.StateReligionID, annexedK+shiftedUrban, atk.TotalPopulation())
+			atk.Religion.BlendForeignPopulation(dfn.Religion.StateReligionID, annexedK+shiftedUrban+shiftedSlaves, atk.TotalPopulation())
 
 			worksPool := math.Max(0.0, dfn.Greer.Capital-12.0)
 			lostWorks := RoundTo(worksPool*provShare*0.65, 2)
@@ -2565,11 +2584,17 @@ func ApplyBattleAndCampaignOutcome(world *WorldState, campaign *Campaign, result
 
 			// Provincial specialty resource & asset transfer
 			var bountyNotes []string
+			if annexedK >= 1.0 {
+				bountyNotes = append(bountyNotes, fmt.Sprintf("+%s farmers", FormatPopK(annexedK)))
+			}
+			if shiftedUrban >= 1.0 {
+				bountyNotes = append(bountyNotes, fmt.Sprintf("+%s townsfolk", FormatPopK(shiftedUrban)))
+			}
+			if shiftedSlaves >= 1.0 {
+				bountyNotes = append(bountyNotes, fmt.Sprintf("+%s bondmen", FormatPopK(shiftedSlaves)))
+			}
 			if actualGainedWorks >= 0.5 {
 				bountyNotes = append(bountyNotes, fmt.Sprintf("+%.1f provincial works", actualGainedWorks))
-			}
-			if shiftedUrban >= 0.1 {
-				bountyNotes = append(bountyNotes, fmt.Sprintf("+%.1fk townsfolk", shiftedUrban))
 			}
 			switch conqueredProv.Kind {
 			case "mining":
@@ -2700,7 +2725,17 @@ func ConquerRealm(world *WorldState, atk, dfn *Nation) []string {
 	atk.Smallholders += farmers
 	atk.UrbanFree += townsfolk
 	atk.Slaves += slaves
-	atk.Religion.BlendForeignPopulation(dfn.Religion.StateReligionID, farmers+townsfolk, atk.TotalPopulation())
+	atk.Religion.BlendForeignPopulation(dfn.Religion.StateReligionID, farmers+townsfolk+slaves, atk.TotalPopulation())
+
+	// Annex surviving public works of the fallen capital (with war ruin)
+	worksPool := math.Max(0.0, dfn.Greer.Capital-12.0)
+	if worksPool > 0 {
+		gainedWorks := RoundTo(worksPool*0.50, 2)
+		atk.Greer.Capital = Clamp(atk.Greer.Capital+gainedWorks, 12.0, 160.0)
+		atk.Greer.SyncWorks(atk.ID)
+		atk.Greer.Peak = math.Max(atk.Greer.Peak, atk.Greer.Capital)
+		atk.Greer.Waste = RoundTo(atk.Greer.Waste+RoundTo(worksPool*0.25, 2), 2)
+	}
 
 	world.NormalizeProvinces()
 	for _, p := range KalyriaProvinces {

@@ -41,7 +41,7 @@
 
     const doorNames = { steward: "See the steward", scholars: "See the scholars", marshal: "See the marshal", envoys: "See the envoys", temple: "Go to the temple" };
     const urgency = { bad: "Urgent. ", warn: "", good: "" };
-    const briefing = shown.map((b) => `<li class="said ${esc(b.tone)}"><span class="sr-only">${urgency[b.tone] || ""}</span>${esc(b.text)}${b.door ? ` <button type="button" class="link" data-act="door" data-a="${esc(b.door)}" data-b="${esc(b.page || "")}" data-fid="brief:${esc(b.door)}:${esc(b.text.slice(0, 24))}">${b.page === "works" || b.page === "works_projects" ? "See the public works" : b.page === "field" ? "See armies in the field" : b.page === "officers" ? "See commanders" : doorNames[b.door]}</button>` : ""}</li>`).join("");
+    const briefing = shown.map((b) => `<li class="said ${esc(b.tone)}"><span class="sr-only">${urgency[b.tone] || ""}</span>${esc(b.text)}${b.door ? ` <button type="button" class="link" data-act="door" data-a="${esc(b.door)}" data-b="${esc(b.page || "")}" data-fid="brief:${esc(b.door)}:${esc(b.text.slice(0, 24))}">${b.page === "works" || b.page === "works_projects" ? "See the public works" : b.page === "granary" ? "See the granary" : b.page === "field" ? "See armies in the field" : b.page === "officers" ? "See commanders" : doorNames[b.door]}</button>` : ""}</li>`).join("");
 
     const html = page({
           cls: "hall",
@@ -102,6 +102,7 @@
           ${pillar("Treasury and grain", purse, [
             `${int(p.treasury)} ${p.currency_name} in the treasury${Math.abs(p.last_coin_net) >= 1 ? ` (${signed(p.last_coin_net)} last year)` : ""}.`,
             `The granaries stand ${words.granary(p.grain_stores, p.granary_capacity)} (${kilo(p.grain_stores)} of ${kilo(p.granary_capacity)}), ${p.grain_est_net >= 0 ? "gaining" : "drawing down"} roughly ${kilo(Math.abs(p.grain_est_net))} a year.`,
+            p.grain_trade_pacts <= -2 ? `Trade pacts ship roughly ${kilo(-p.grain_trade_pacts)} of our surplus grain abroad each year for coin.` : p.grain_trade_pacts >= 2 ? `Trade pacts bring roughly ${kilo(p.grain_trade_pacts)} foreign grain into our granaries each year.` : "",
             `The coinage is ${words.purity(p.coin_purity)}.`,
             trade.length ? `Trade pacts with ${list(trade)}.` : "No foreign trade pacts are in force.",
           ])}

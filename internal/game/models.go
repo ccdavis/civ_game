@@ -340,11 +340,13 @@ type Nation struct {
 	EstateShare  float64 `json:"estate_share"` // 0.05..0.75
 
 	// Economy
-	Monetization float64 `json:"monetization"` // 0.10..0.85
-	Treasury     float64 `json:"treasury"`
-	CoinPurity   float64 `json:"coin_purity"` // 0.40..1.00
-	GrainStores  float64 `json:"grain_stores"`
-	Provinces    int     `json:"provinces"`
+	Monetization      float64 `json:"monetization"` // 0.10..0.85
+	Treasury          float64 `json:"treasury"`
+	CoinPurity        float64 `json:"coin_purity"` // 0.40..1.00
+	GrainStores       float64 `json:"grain_stores"`
+	Granaries         int     `json:"granaries,omitempty"`            // dedicated public granary complexes beyond general civic works
+	GrainSoldThisYear float64 `json:"grain_sold_this_year,omitempty"` // excess grain sold on the open market this year (depresses prices)
+	Provinces         int     `json:"provinces"`
 
 	// Military
 	DoctrineID              string        `json:"doctrine_id"`
@@ -420,14 +422,23 @@ func (n *Nation) SlaveRatio() float64 {
 	return n.Slaves / total
 }
 
+const (
+	MaxDedicatedGranaries    = 12
+	GranaryStoragePerComplex = 60.0
+	GranaryBuildCoin         = 40.0
+	GranaryBuildTimber       = 1.5
+	GranaryUpkeepCoin        = 1.5
+	GranaryUpkeepGreer       = 0.5
+)
+
 func (n *Nation) GranaryCapacity() float64 {
 	g := n.Greer
 	g.SyncWorks(n.ID)
-	return math.Max(40.0, g.Capital*1.6+g.Harbors*5.2+float64(n.Tech.Civic)*25.0+float64(n.Provinces)*18.0)
+	return math.Max(40.0, g.Capital*1.6+g.Harbors*5.2+float64(n.Tech.Civic)*25.0+float64(n.Provinces)*18.0+float64(max(0, n.Granaries))*GranaryStoragePerComplex)
 }
 
 func (n *Nation) MaxLevyPool(doc MilitaryDoctrine) int {
-	citizenBase := n.Smallholders*120.0 + n.UrbanFree*75.0
+	citizenBase := n.Smallholders*12.0 + n.UrbanFree*7.5
 	mercBonus := doc.MercenaryReliance * (n.Treasury * 14.0)
 	switch doc.ID {
 	case "spartan":
@@ -440,13 +451,24 @@ func (n *Nation) MaxLevyPool(doc MilitaryDoctrine) int {
 	return int(math.Max(1500.0, citizenBase+mercBonus))
 }
 
+// FormatPopK formats a population count stored in thousands (e.g. 1760 -> "1.76M", 420 -> "420k", 4.5 -> "4.5k").
+func FormatPopK(k float64) string {
+	if k >= 999.5 {
+		return fmt.Sprintf("%.2fM", k/1000.0)
+	}
+	if k >= 10.0 {
+		return fmt.Sprintf("%.0fk", k)
+	}
+	return fmt.Sprintf("%.1fk", k)
+}
+
 const (
 	ShortTermServiceYears = 4
 	CareerServiceYears    = 25
 	MinPrisonerFreeYears  = 2
 	MinSlaveManumitYears  = 3
 	ForeignSlaveRestYears = 4
-	MaxMilitiaPopFraction = 0.40 // Absolute upper bound: 60% of men + 20% of women
+	MaxMilitiaPopFraction = 0.04 // Upper bound: ~4% of threatened local free populace (~15-20% of fit adult free men)
 )
 
 // MilitiaCapability describes a nation's emergency home-defense militia potential for an invasion objective.
@@ -467,52 +489,52 @@ func (n *Nation) EstimateMilitiaCapability(objective string) MilitiaCapability {
 	var docCap, docTrain, docEff float64
 	switch n.DoctrineID {
 	case "frontier":
-		docCap, docTrain, docEff = 0.32, 44.0, 0.78
+		docCap, docTrain, docEff = 0.032, 44.0, 0.78
 	case "roman":
-		docCap, docTrain, docEff = 0.20, 36.0, 0.62
+		docCap, docTrain, docEff = 0.020, 36.0, 0.62
 	case "athenian":
-		docCap, docTrain, docEff = 0.18, 33.0, 0.58
+		docCap, docTrain, docEff = 0.018, 33.0, 0.58
 	case "persian":
-		docCap, docTrain, docEff = 0.14, 26.0, 0.50
+		docCap, docTrain, docEff = 0.014, 26.0, 0.50
 	case "macedonian":
-		docCap, docTrain, docEff = 0.14, 28.0, 0.52
+		docCap, docTrain, docEff = 0.014, 28.0, 0.52
 	case "carthaginian":
-		docCap, docTrain, docEff = 0.12, 25.0, 0.48
+		docCap, docTrain, docEff = 0.012, 25.0, 0.48
 	case "spartan":
-		docCap, docTrain, docEff = 0.12, 34.0, 0.55
+		docCap, docTrain, docEff = 0.012, 34.0, 0.55
 	default:
-		docCap, docTrain, docEff = 0.15, 28.0, 0.52
+		docCap, docTrain, docEff = 0.015, 28.0, 0.52
 	}
 
 	// 2. Country cultural / societal modifier
 	var cCap, cTrain, cEff float64
 	switch n.ID {
 	case "veldria":
-		cCap, cTrain, cEff = 0.08, 4.0, 0.06
+		cCap, cTrain, cEff = 0.008, 4.0, 0.06
 	case "orestia":
-		cCap, cTrain, cEff = 0.02, 2.0, 0.03
+		cCap, cTrain, cEff = 0.002, 2.0, 0.03
 	case "thalassos":
-		cCap, cTrain, cEff = 0.01, 0.0, 0.02
+		cCap, cTrain, cEff = 0.001, 0.0, 0.02
 	case "solyma":
-		cCap, cTrain, cEff = 0.01, 0.0, 0.00
+		cCap, cTrain, cEff = 0.001, 0.0, 0.00
 	case "ardasha":
-		cCap, cTrain, cEff = -0.01, -2.0, -0.02
+		cCap, cTrain, cEff = -0.001, -2.0, -0.02
 	case "qart_melqart":
-		cCap, cTrain, cEff = -0.02, -2.0, -0.03
+		cCap, cTrain, cEff = -0.002, -2.0, -0.03
 	case "kratos":
-		cCap, cTrain, cEff = -0.02, 2.0, 0.00
+		cCap, cTrain, cEff = -0.002, 2.0, 0.00
 	}
 
 	// Social cohesion adjustments (severe instability or extreme latifundia hurts turnout)
 	socPen := 0.0
 	if n.Stability < 45.0 {
-		socPen += (45.0 - n.Stability) * 0.0015
+		socPen += (45.0 - n.Stability) * 0.00015
 	}
 	if n.EstateShare > 0.55 {
-		socPen += (n.EstateShare - 0.55) * 0.15
+		socPen += (n.EstateShare - 0.55) * 0.015
 	}
 
-	maxFrac := Clamp(docCap+cCap-socPen, 0.06, MaxMilitiaPopFraction)
+	maxFrac := Clamp(docCap+cCap-socPen, 0.006, MaxMilitiaPopFraction)
 	train := Clamp(docTrain+cTrain, 18.0, 50.0)
 	eff := Clamp(docEff+cEff, 0.40, 0.86)
 
@@ -525,17 +547,17 @@ func (n *Nation) EstimateMilitiaCapability(objective string) MilitiaCapability {
 	}
 
 	maxFromScope := int(math.Floor(scopePopK * 1000.0 * maxFrac))
-	// Enforce absolute 40% ceiling of total free population AND preserve minimum civil society (10k free pop)
+	// Enforce absolute 4% ceiling of total free population AND preserve minimum civil society (100k free pop)
 	absPopCap := int(math.Floor(freePopK * 1000.0 * MaxMilitiaPopFraction))
-	civilFloorCap := max(0, int(math.Floor((freePopK-10.0)*1000.0)))
+	civilFloorCap := max(0, int(math.Floor((freePopK-100.0)*1000.0)))
 	maxTroops := min(maxFromScope, min(absPopCap, civilFloorCap))
 	if maxTroops < 0 {
 		maxTroops = 0
 	}
 
 	summary := fmt.Sprintf(
-		"Up to %s militia (%.0f%% of %.1fk local free folk | Training %.0f, Effectiveness %.0f%%)",
-		FormatComma(maxTroops), maxFrac*100, scopePopK, train, eff*100,
+		"Up to %s militia (%.1f%% of %s local free folk | Training %.0f, Effectiveness %.0f%%)",
+		FormatComma(maxTroops), maxFrac*100, FormatPopK(scopePopK), train, eff*100,
 	)
 	return MilitiaCapability{
 		MaxPopFraction: RoundTo(maxFrac, 3),
@@ -878,7 +900,7 @@ func (n *Nation) DrawCiviliansForTroops(amount int) (bool, string) {
 		return false, "The number of recruits must be greater than zero."
 	}
 	amtK := float64(amount) / 1000.0
-	const minFreePopK = 10.0
+	const minFreePopK = 100.0
 	availK := n.FreePopulation() - minFreePopK
 	if availK < amtK {
 		maxRecruit := max(0, int(math.Floor(availK*1000.0)))
@@ -889,14 +911,14 @@ func (n *Nation) DrawCiviliansForTroops(amount int) (bool, string) {
 	if free > 0 {
 		smallShare = n.Smallholders / free
 	}
-	takeSmall := math.Min(amtK*smallShare, math.Max(0.0, n.Smallholders-6.0))
+	takeSmall := math.Min(amtK*smallShare, math.Max(0.0, n.Smallholders-60.0))
 	takeUrban := amtK - takeSmall
 	if takeUrban > n.UrbanFree {
 		overflow := takeUrban - n.UrbanFree
 		takeUrban = n.UrbanFree
-		takeSmall = math.Min(n.Smallholders-4.0, takeSmall+overflow)
+		takeSmall = math.Min(n.Smallholders-40.0, takeSmall+overflow)
 	}
-	n.Smallholders = math.Max(4.0, n.Smallholders-takeSmall)
+	n.Smallholders = math.Max(40.0, n.Smallholders-takeSmall)
 	n.UrbanFree = math.Max(0.0, n.UrbanFree-takeUrban)
 	return true, ""
 }
@@ -1002,7 +1024,7 @@ func (n *Nation) PrisonerUpkeep() (float64, float64) {
 	mil, civK := n.HeldPrisonerCounts()
 	milK := float64(mil) / 1000.0
 	coin := milK*4.0 + civK*1.8
-	grain := milK*1.05 + civK*0.88
+	grain := milK*1.05 + civK*0.30
 	return RoundTo(coin, 2), RoundTo(grain, 2)
 }
 
@@ -1139,6 +1161,8 @@ type WorldState struct {
 	// unfitAtHome is the share of each invaded realm's garrison sick this season; never saved.
 	unfitAtHome map[string]float64
 	tributeYear int
+	// annualTrade caches settled bilateral grain/coin trade flows during SimulateYear's economy pass; never saved.
+	annualTrade map[string]NationTradeFlow
 }
 
 // maxRulerName is the most characters a ruler's name may have.
@@ -1327,6 +1351,10 @@ func (w *WorldState) Normalize() {
 	for id, n := range w.Nations {
 		n.FastCavalry = max(0, n.FastCavalry)
 		n.Chariots = max(0, n.Chariots)
+		n.Granaries = min(MaxDedicatedGranaries, max(0, n.Granaries))
+		if n.GrainSoldThisYear < 0 {
+			n.GrainSoldThisYear = 0
+		}
 		n.Greer.CollapseStage = max(0, n.Greer.CollapseStage)
 		if n.Greer.Peak == 0 { // a save from before it was remembered
 			n.Greer.Peak = n.Greer.Capital

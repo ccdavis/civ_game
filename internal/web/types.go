@@ -159,19 +159,29 @@ type PlayerSnapshot struct {
 	GrainPriceK float64 `json:"grain_price_k"`
 
 	// Grain & Food Balance
-	GrainStores     float64 `json:"grain_stores"`
-	GranaryCapacity float64 `json:"granary_capacity"`
-	LastGrainNet    float64 `json:"last_grain_net"`
-	GrainHarvest    float64 `json:"grain_harvest"`
-	GrainTradeSea   float64 `json:"grain_trade_sea"`
-	GrainTradePacts float64 `json:"grain_trade_pacts"`
-	GrainFisheries  float64 `json:"grain_fisheries"`
-	GrainPopNeed    float64 `json:"grain_pop_need"`
-	GrainArmyNeed   float64 `json:"grain_army_need"`
-	GrainPrisNeed   float64 `json:"grain_pris_need"`
-	GrainTotalNeed  float64 `json:"grain_total_need"`
-	GrainEstNet     float64 `json:"grain_est_net"`
-	WarDisruptPct   float64 `json:"war_disrupt_pct"`
+	GrainStores       float64 `json:"grain_stores"`
+	GranaryCapacity   float64 `json:"granary_capacity"`
+	Granaries         int     `json:"granaries"`
+	MaxGranaries      int     `json:"max_granaries"`
+	GranaryBuildCoin  float64 `json:"granary_build_coin"`
+	GranaryBuildGain  float64 `json:"granary_build_gain"`
+	GrainSoldThisYear float64 `json:"grain_sold_this_year"`
+	GrainSell20Coin   float64 `json:"grain_sell_20_coin"`
+	GrainSell40Coin   float64 `json:"grain_sell_40_coin"`
+	GrainSell80Coin   float64 `json:"grain_sell_80_coin"`
+	GrainMarketNote   string  `json:"grain_market_note,omitempty"`
+	LastGrainNet      float64 `json:"last_grain_net"`
+	GrainHarvest      float64 `json:"grain_harvest"`
+	GrainTradeSea     float64 `json:"grain_trade_sea"`
+	GrainTradePacts   float64 `json:"grain_trade_pacts"`
+	GrainTradeCoin    float64 `json:"grain_trade_coin"`
+	GrainFisheries    float64 `json:"grain_fisheries"`
+	GrainPopNeed      float64 `json:"grain_pop_need"`
+	GrainArmyNeed     float64 `json:"grain_army_need"`
+	GrainPrisNeed     float64 `json:"grain_pris_need"`
+	GrainTotalNeed    float64 `json:"grain_total_need"`
+	GrainEstNet       float64 `json:"grain_est_net"`
+	WarDisruptPct     float64 `json:"war_disrupt_pct"`
 
 	// Greer Civic & Ecological Balance
 	SoilFertility       float64          `json:"soil_fertility"`
@@ -200,6 +210,7 @@ type PlayerSnapshot struct {
 	MaintBase           float64          `json:"maint_base"`
 	MaintComplexity     float64          `json:"maint_complexity"`
 	MaintMilitary       float64          `json:"maint_military"`
+	MaintPopStrain      float64          `json:"maint_pop_strain"`
 	DepletionOverheadPc float64          `json:"depletion_overhead_pct"`
 	CrisisStreak        int              `json:"crisis_streak"`
 	CollapseStage       int              `json:"collapse_stage"`
@@ -437,10 +448,17 @@ type NationReport struct {
 	TempleWealth           float64 `json:"temple_wealth"`
 
 	// Diplomatic relationship with Player
-	Relation      int      `json:"relation"`
-	AtWar         bool     `json:"at_war"`
-	HasTrade      bool     `json:"has_trade"`
-	IsAllied      bool     `json:"is_allied"`
+	Relation       int      `json:"relation"`
+	AtWar          bool     `json:"at_war"`
+	HasTrade       bool     `json:"has_trade"`
+	TradeGrainFlow float64  `json:"trade_grain_flow"`
+	TradeMerchCoin float64  `json:"trade_merch_coin"`
+	TradeGrainCoin float64  `json:"trade_grain_coin"`
+	TradeNetCoin   float64  `json:"trade_net_coin"`
+	TradeSummary   string   `json:"trade_summary,omitempty"`
+	TradeShortTag  string   `json:"trade_short_tag,omitempty"`
+	GrainSituation string   `json:"grain_situation,omitempty"`
+	IsAllied       bool     `json:"is_allied"`
 	TruceYears    int      `json:"truce_years"`
 	IsTributary   bool     `json:"is_tributary"`
 	TributeAmount float64  `json:"tribute_amount"`

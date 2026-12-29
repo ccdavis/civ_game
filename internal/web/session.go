@@ -505,6 +505,19 @@ func (s *GameSession) BuyGrain(amountK float64) UIState {
 	return s.buildStateLocked(false)
 }
 
+// SellGrain unloads excess grain from the granaries onto the market for coin.
+func (s *GameSession) SellGrain(amountK float64) UIState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.inCouncilLocked() {
+		return s.buildStateLocked(false)
+	}
+	p := s.World.Nations[s.World.PlayerID]
+	ok, msg := game.SellGrain(p, s.World, amountK)
+	s.setFeedbackLocked(ok, msg)
+	return s.buildStateLocked(false)
+}
+
 // DomesticAction runs one of the discrete domestic/captive actions.
 func (s *GameSession) DomesticAction(action string, value ...string) UIState {
 	s.mu.Lock()
@@ -522,6 +535,8 @@ func (s *GameSession) DomesticAction(action string, value ...string) UIState {
 		ok, msg = game.HoldCivicFestival(p, s.World)
 	case "repairs":
 		ok, msg = game.PayForRepairs(p, s.World)
+	case "build_granaries":
+		ok, msg = game.BuildGranaries(p, s.World)
 	case "commission_work":
 		kind := ""
 		if len(value) > 0 {
@@ -1255,6 +1270,9 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 	recCoin, recGrain := p.QuoteRecruitCost(1000, p.ServiceTerm)
 
 	grainPrice := game.RoundTo(game.GrainPrice(p, w), 2)
+	_, sell20Coin, _, _ := game.QuoteGrainSale(p, w, 20.0)
+	_, sell40Coin, _, _ := game.QuoteGrainSale(p, w, 40.0)
+	_, sell80Coin, _, _ := game.QuoteGrainSale(p, w, 80.0)
 
 	var deployed, deployedFleet, deployedCav, deployedCh int
 	var myCamps, incoming []CampaignDTO
@@ -1379,10 +1397,20 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 		GrainPriceK:            grainPrice,
 		GrainStores:            game.RoundTo(p.GrainStores, 1),
 		GranaryCapacity:        game.RoundTo(p.GranaryCapacity(), 1),
+		Granaries:              p.Granaries,
+		MaxGranaries:           game.MaxDedicatedGranaries,
+		GranaryBuildCoin:       game.GranaryBuildCoin,
+		GranaryBuildGain:       game.GranaryStoragePerComplex,
+		GrainSoldThisYear:      game.RoundTo(p.GrainSoldThisYear, 1),
+		GrainSell20Coin:        sell20Coin,
+		GrainSell40Coin:        sell40Coin,
+		GrainSell80Coin:        sell80Coin,
+		GrainMarketNote:        game.GrainMarketNote(p, w),
 		LastGrainNet:           game.RoundTo(p.LastGrainNet, 1),
 		GrainHarvest:           game.RoundTo(gb.Harvest, 1),
 		GrainTradeSea:          game.RoundTo(gb.TradeInflow, 1),
 		GrainTradePacts:        game.RoundTo(gb.TradePactsGrain, 1),
+		GrainTradeCoin:         game.RoundTo(gb.TradePactsCoin, 1),
 		GrainFisheries:         game.RoundTo(gb.Fisheries, 1),
 		GrainPopNeed:           game.RoundTo(gb.PopNeed, 1),
 		GrainArmyNeed:          game.RoundTo(gb.ArmyNeed, 1),
@@ -1416,6 +1444,7 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 		MaintBase:              game.RoundTo(greerBD.MaintBase, 1),
 		MaintComplexity:        game.RoundTo(greerBD.MaintComplexity, 1),
 		MaintMilitary:          game.RoundTo(greerBD.MaintMilitary, 1),
+		MaintPopStrain:         game.RoundTo(greerBD.MaintPopStrain, 1),
 		DepletionOverheadPc:    game.RoundTo(greerBD.DepletionOverheadPct, 0),
 		CrisisStreak:           p.Greer.CrisisStreak,
 		CollapseStage:          p.Greer.CollapseStage,
@@ -1627,6 +1656,16 @@ func buildNationReports(w *game.WorldState, p *game.Nation) []NationReport {
 			rep.Relation = w.Relations[p.ID][nid]
 			rep.AtWar = w.AtWar(p.ID, nid)
 			rep.HasTrade = w.HasTradePact(p.ID, nid)
+			if n.Alive {
+				tr := game.EvaluateTradeWith(w, p.ID, nid)
+				rep.TradeGrainFlow = tr.GrainFlow
+				rep.TradeMerchCoin = tr.MerchCoin
+				rep.TradeGrainCoin = tr.GrainCoin
+				rep.TradeNetCoin = tr.NetCoin
+				rep.TradeSummary = tr.Summary
+				rep.TradeShortTag = tr.ShortTag
+				rep.GrainSituation = tr.GrainSituation
+			}
 			rep.IsAllied = w.IsAllied(p.ID, nid)
 			rep.TruceYears = w.TruceYears(p.ID, nid)
 			rep.FailedAttacksOnUs = n.FailedAttacksOn(p.ID)

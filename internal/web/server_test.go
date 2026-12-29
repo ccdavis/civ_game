@@ -198,3 +198,63 @@ func TestMapIsSafeToDrawWhileOrdersAreGiven(t *testing.T) {
 	}
 	<-done
 }
+
+func TestGranariesSellGrainAndEnvoyTradeAPI(t *testing.T) {
+	srv, err := NewServer(t.TempDir(), "", nil, Hosting{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	h := srv.Handler()
+
+	var st UIState
+	if err := json.Unmarshal(doJSON(t, h, "POST", "/api/games", map[string]any{"nation_id": "orestia"}).Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	in := "/api/games/" + st.GameID + "/"
+
+	// Envoy trade report is populated for foreign realms (Thalassos is an active grain buyer from Orestia)
+	var thal *NationReport
+	for i := range st.Nations {
+		if st.Nations[i].ID == "thalassos" {
+			thal = &st.Nations[i]
+			break
+		}
+	}
+	if thal == nil || !thal.HasTrade || !(thal.TradeGrainFlow < 0) || thal.TradeSummary == "" {
+		t.Fatalf("expected Thalassos envoy trade report showing grain exports from Orestia, got %+v", thal)
+	}
+
+	// Build dedicated granaries (+60k capacity)
+	capBefore := st.Player.GranaryCapacity
+	if err := json.Unmarshal(doJSON(t, h, "POST", in+"domestic/action", map[string]any{"action": "build_granaries"}).Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Feedback == nil || !st.Feedback.OK || st.Player.Granaries != 1 || st.Player.GranaryCapacity <= capBefore+50 {
+		t.Fatalf("build_granaries failed: feedback=%+v granaries=%d cap=%.1f->%.1f", st.Feedback, st.Player.Granaries, capBefore, st.Player.GranaryCapacity)
+	}
+
+	// Sell excess grain (depresses subsequent sell price)
+	sell20Before := st.Player.GrainSell20Coin
+	treasBefore := st.Player.Treasury
+	if err := json.Unmarshal(doJSON(t, h, "POST", in+"domestic/sell-grain", map[string]any{"amount_k": 40}).Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Feedback == nil || !st.Feedback.OK || !(st.Player.Treasury > treasBefore) || !(st.Player.GrainSell20Coin < sell20Before) {
+		t.Fatalf("sell-grain failed or did not depress prices: feedback=%+v treas=%.1f->%.1f sell20=%.1f->%.1f",
+			st.Feedback, treasBefore, st.Player.Treasury, sell20Before, st.Player.GrainSell20Coin)
+	}
+
+	// End an active trade pact
+	if err := json.Unmarshal(doJSON(t, h, "POST", in+"diplomacy/action", map[string]any{"target_id": "thalassos", "action": "cancel_trade"}).Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Feedback == nil || !st.Feedback.OK {
+		t.Fatalf("cancel_trade failed: %+v", st.Feedback)
+	}
+	for _, n := range st.Nations {
+		if n.ID == "thalassos" && n.HasTrade {
+			t.Fatalf("expected trade pact with Thalassos to be ended")
+		}
+	}
+}

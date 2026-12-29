@@ -30,7 +30,7 @@ var workNetworkOrder = []string{"roads", "canals", "aqueducts", "harbors"}
 func AqueductCoverage(n *Nation) float64 {
 	g := n.Greer
 	g.SyncWorks(n.ID)
-	need := math.Max(10.0, n.UrbanFree*0.34)
+	need := math.Max(10.0, n.UrbanFree*0.034)
 	return Clamp(g.Aqueducts/need, 0.0, 1.5)
 }
 
@@ -205,7 +205,7 @@ func worksChange(g GreerState, stance string, surplus, maint float64) float64 {
 func wearResources(nation *Nation, world *WorldState, activeWars int) {
 	g := &nation.Greer
 	p := nation.Policy
-	forestDrain := g.Capital*0.022 + float64(nation.Fleet)*0.018 + nation.UrbanFree*0.018
+	forestDrain := g.Capital*0.022 + float64(nation.Fleet)*0.018 + nation.UrbanFree*0.0018
 	mineDrain := 0.45 + nation.Monetization*0.95
 	forestRegen := 2.0 + float64(world.ProvinceCountsByKind(nation.ID)["timber"])*0.45
 	if p.CapitalStance == "expand" {
@@ -350,7 +350,7 @@ func ReportOnWorks(world *WorldState, nation *Nation) WorksReport {
 
 	cov := AqueductCoverage(n)
 	aqHealth := "dangerously wanting for our townsfolk; squalor invites pestilence"
-	if n.UrbanFree <= 35.0 {
+	if n.UrbanFree <= 350.0 {
 		switch {
 		case cov >= 1.0:
 			aqHealth = "ample for our towns, warding off fever"
@@ -380,7 +380,7 @@ func ReportOnWorks(world *WorldState, nation *Nation) WorksReport {
 		harborNote = fmt.Sprintf("%s; enlarges granaries, eases import cost, and lifts town trade", networkExtentWord(n.Greer.Harbors))
 	}
 	aqNote := fmt.Sprintf("%s (%.0f%% of urban need); %s", networkExtentWord(n.Greer.Aqueducts), cov*100, aqHealth)
-	if n.UrbanFree <= 35.0 {
+	if n.UrbanFree <= 350.0 {
 		aqNote = fmt.Sprintf("%s; %s", networkExtentWord(n.Greer.Aqueducts), aqHealth)
 	}
 	r.Networks = []WorksNetworkItem{
@@ -422,10 +422,10 @@ func ReportOnWorks(world *WorldState, nation *Nation) WorksReport {
 	// One-line highlight: only mention what a human steward would actually flag to the ruler.
 	gb := EstimateGrainBalance(n, world, 1.0, -1.0)
 	switch {
-	case n.UrbanFree > 35.0 && cov < 0.55:
+	case n.UrbanFree > 350.0 && cov < 0.55:
 		r.Highlight = "Crowded quarters are outgrowing our aqueducts and sewers; squalor invites pestilence."
 	case n.GrainStores >= n.GranaryCapacity()*0.90 && gb.Net >= 20.0:
-		r.Highlight = fmt.Sprintf("Public granaries are nearly full; wider %s would keep surplus grain from spoiling.", strings.ToLower(harborName))
+		r.Highlight = "Public granaries are nearly full; build more granaries, sell excess grain on the market, or trade with grain-hungry realms to prevent spoilage."
 	case n.Greer.Canals >= 14.0 && world != nil && world.ClimatePhase == "Arid Drift":
 		r.Highlight = "Our irrigation canals and dikes are cushioning the dry years."
 	case n.Greer.Aqueducts >= 14.0 && m < safeMargin:
@@ -502,6 +502,9 @@ func ReportOnWorks(world *WorldState, nation *Nation) WorksReport {
 	}
 	if bd.MaintComplexity >= bd.Maintenance*0.06 {
 		r.Weighs += " So wide has the fabric of the state grown that its administration has become a burden in itself."
+	}
+	if bd.MaintPopStrain >= bd.Maintenance*0.04 {
+		r.Weighs += " A swelling population wears heavily upon our roads, waterworks, and civic halls."
 	}
 	if bd.DepletionOverheadPct >= 4 {
 		scarce := "ore"

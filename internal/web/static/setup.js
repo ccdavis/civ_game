@@ -98,7 +98,7 @@
           <h2 class="sr-only">About ${esc(n.name)}</h2>
           <p>${esc(n.society_desc)}</p>
           <p class="soft">${esc(n.capital)}. ${esc(n.region_desc)}.</p>
-          <p>${n.total_pop}k souls, ${n.slave_pct}% in bondage. Its soil is ${words.soil(n.soil)}, its public works ${words.works(n.capital_level)}, and its people ${temper(n)} by character.</p>
+          <p>${K.kilo(n.total_pop)} souls, ${n.slave_pct}% in bondage. Its soil is ${words.soil(n.soil)}, its public works ${words.works(n.capital_level)}, and its people ${temper(n)} by character.</p>
           <p>Its army fights in the ${esc(d.name)} tradition${changed ? ", by your choice" : ""}.</p>
         </div>`,
       foot: `

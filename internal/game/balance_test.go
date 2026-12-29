@@ -288,3 +288,34 @@ func TestLegacySavesAdvanceThreeYearsCleanly(t *testing.T) {
 		}
 	}
 }
+
+func TestRealisticPopulationScaleArmyRatioAndMapScale(t *testing.T) {
+	w := mustNewWorld(t, "orestia", "", 42, 50)
+	totalPopK := 0.0
+	for _, nid := range NationOrder {
+		n := w.Nations[nid]
+		popK := n.TotalPopulation()
+		totalPopK += popK
+		if popK < 1000.0 || popK > 3000.0 {
+			t.Errorf("%s Year-1 population %.0fk outside realistic 1M-3M realm range", nid, popK)
+		}
+		armyPct := (float64(n.StandingTroops) / (popK * 1000.0)) * 100.0
+		if armyPct < 0.20 || armyPct > 0.85 {
+			t.Errorf("%s Year-1 standing army %.2f%% of population (%d / %s) outside classical peacetime range 0.20%%-0.85%%",
+				nid, armyPct, n.StandingTroops, FormatPopK(popK))
+		}
+	}
+	if totalPopK < 10000.0 {
+		t.Errorf("total continent population %.0fk should exceed 10M", totalPopK)
+	}
+	svg := RenderSVGMap(w)
+	if !strings.Contains(svg, ">50</text>") || !strings.Contains(svg, ">25</text>") {
+		t.Errorf("expected 50-league map scale bar in SVG")
+	}
+	if strings.Contains(svg, ">200</text>") {
+		t.Errorf("old 200-league scale bar should be replaced by 50 leagues")
+	}
+	if !strings.Contains(svg, "1.76M") {
+		t.Errorf("expected million-formatted population (1.76M) on SVG map")
+	}
+}

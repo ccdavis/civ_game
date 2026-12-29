@@ -350,6 +350,185 @@ func BuyGrain(nation *Nation, world *WorldState, amountK float64) (bool, string)
 	)
 }
 
+// grainMarketDepth returns the annual volume (in k grain) a realm's accessible markets can absorb
+// before grain prices slump sharply.
+func grainMarketDepth(nation *Nation, world *WorldState) float64 {
+	if nation == nil {
+		return 45.0
+	}
+	g := nation.Greer
+	g.SyncWorks(nation.ID)
+	partners := 0
+	if world != nil {
+		partners = len(world.TradePartnersOf(nation.ID))
+	}
+	return 45.0 + float64(partners)*25.0 + g.Harbors*1.5 + g.Roads*0.8
+}
+
+// baseGrainSellPrice returns the pre-saturation price per 1k grain sold on the open market,
+// strictly below GrainPrice to prevent buy-then-sell arbitrage.
+func baseGrainSellPrice(nation *Nation, world *WorldState) float64 {
+	g := nation.Greer
+	g.SyncWorks(nation.ID)
+	partners := 0
+	var avgFill float64
+	fillCount := 0
+	if world != nil {
+		pList := world.TradePartnersOf(nation.ID)
+		partners = len(pList)
+		for _, pid := range pList {
+			if o := world.Nations[pid]; o != nil && o.Alive {
+				avgFill += Clamp(o.GrainStores/math.Max(1.0, o.GranaryCapacity()), 0.0, 1.0)
+				fillCount++
+			}
+		}
+		if fillCount == 0 {
+			for _, nb := range OrderedNeighbors(nation.ID) {
+				if o := world.Nations[nb]; o != nil && o.Alive && !world.AtWar(nation.ID, nb) {
+					avgFill += Clamp(o.GrainStores/math.Max(1.0, o.GranaryCapacity()), 0.0, 1.0)
+					fillCount++
+				}
+			}
+		}
+	}
+	base := 0.78 + math.Min(0.24, float64(partners)*0.08) + math.Min(0.10, g.Harbors*0.004+g.Roads*0.002)
+	if fillCount > 0 {
+		meanFill := avgFill / float64(fillCount)
+		// Hungry neighbors lift export prices; glutted neighbors soften them
+		base *= Clamp(1.0+(0.55-meanFill)*0.22, 0.88, 1.14)
+	}
+	sev := 0.0
+	if world != nil {
+		sev, _ = NavalBlockadeSeverity(nation, world)
+	}
+	price := base * (0.70 + 0.30*nation.CoinPurity) * (1.0 - sev*0.65)
+	if world != nil {
+		buyP := GrainPrice(nation, world)
+		if price > buyP*0.85 {
+			price = buyP * 0.85
+		}
+	}
+	return math.Max(0.20, price)
+}
+
+// QuoteGrainSale calculates the exact coin proceeds for selling amountK grain along a smooth,
+// path-independent downward-sloping demand curve (so splitting sales yields no extra coin).
+func QuoteGrainSale(nation *Nation, world *WorldState, amountK float64) (sellAmt, proceeds, avgPrice, endFactor float64) {
+	if nation == nil || !(amountK > 0) || math.IsInf(amountK, 0) || nation.GrainStores < 1.0 {
+		return 0, 0, 0, 1.0
+	}
+	sellAmt = math.Min(amountK, nation.GrainStores)
+	depth := math.Max(10.0, grainMarketDepth(nation, world))
+	base := baseGrainSellPrice(nation, world)
+
+	q0 := math.Max(0.0, nation.GrainSoldThisYear)
+	q1 := q0 + sellAmt
+	qFloor := 3.0 * depth // marginal factor hits 0.25 floor here
+
+	integral := 0.0
+	if q0 < qFloor {
+		hi := math.Min(q1, qFloor)
+		integral += depth * math.Log((depth+hi)/(depth+q0))
+	}
+	if q1 > qFloor {
+		lo := math.Max(q0, qFloor)
+		integral += 0.25 * (q1 - lo)
+	}
+	proceeds = RoundTo(base*integral, 1)
+	avgPrice = RoundTo(proceeds/sellAmt, 2)
+	endFactor = math.Max(0.25, 1.0/(1.0+q1/depth))
+	return sellAmt, proceeds, avgPrice, endFactor
+}
+
+// GrainMarketNote describes whether heavy sales this year have depressed open-market grain prices.
+func GrainMarketNote(nation *Nation, world *WorldState) string {
+	if nation == nil || nation.GrainSoldThisYear <= 0 {
+		return ""
+	}
+	depth := math.Max(10.0, grainMarketDepth(nation, world))
+	factor := math.Max(0.25, 1.0/(1.0+nation.GrainSoldThisYear/depth))
+	switch {
+	case factor < 0.45:
+		return fmt.Sprintf("After unloading %.0fk grain this year, the market is glutted and prices are steeply depressed.", nation.GrainSoldThisYear)
+	case factor < 0.72:
+		return fmt.Sprintf("Having sold %.0fk grain this year, heavy supply has softened market prices.", nation.GrainSoldThisYear)
+	default:
+		return fmt.Sprintf("You have sold %.0fk grain so far this year; market prices remain steady.", nation.GrainSoldThisYear)
+	}
+}
+
+// SellGrain unloads excess grain from the granaries onto the market for coin, depressing prices as volume mounts.
+func SellGrain(nation *Nation, world *WorldState, amountK float64) (bool, string) {
+	partners := 0
+	if world != nil {
+		partners = len(world.TradePartnersOf(nation.ID))
+	}
+	if !nation.IsCoastal && partners == 0 {
+		return false, "No coastal ports or trade pacts available to export grain."
+	}
+	if !(amountK > 0) || math.IsInf(amountK, 0) {
+		return false, "Grain amount must be positive."
+	}
+	if world != nil {
+		sev, blockaderID := NavalBlockadeSeverity(nation, world)
+		if nation.IsIsland && sev >= 0.55 {
+			bName := "enemy warships"
+			if world.Nations[blockaderID] != nil {
+				bName = world.Nations[blockaderID].ShortName + "'s warships"
+			}
+			return false, fmt.Sprintf("Under tight naval blockade by %s (%.0f%%), grain transports cannot put to sea to sell surplus cargoes.", bName, sev*100)
+		}
+	}
+	if nation.GrainStores < 1.0 {
+		return false, "Your granaries hold no grain to sell."
+	}
+	sellAmt, proceeds, avgPrice, endFactor := QuoteGrainSale(nation, world, amountK)
+	if sellAmt < 1.0 {
+		return false, "Your granaries hold too little grain to ship."
+	}
+	nation.GrainStores = math.Max(0.0, nation.GrainStores-sellAmt)
+	nation.Treasury += proceeds
+	nation.GrainSoldThisYear += sellAmt
+
+	glutNote := ""
+	if endFactor < 0.48 {
+		glutNote = " Heavy grain shipments have glutted the market and steeply depressed prices for the rest of the year."
+	} else if endFactor < 0.72 {
+		glutNote = " Such volume has softened grain prices on the market for the rest of the year."
+	}
+	return true, fmt.Sprintf(
+		"Sold %.0fk grain on the market for %.0f %s (avg %.2f/k; granaries now %.0f/%.0fk).%s",
+		sellAmt, proceeds, nation.CurrencyName, avgPrice, nation.GrainStores, nation.GranaryCapacity(), glutNote,
+	)
+}
+
+// BuildGranaries constructs dedicated public storehouses apart from other public works to expand grain capacity.
+func BuildGranaries(nation *Nation, world *WorldState) (bool, string) {
+	isPlayer := world != nil && nation.ID == world.PlayerID
+	if isPlayer && slices.Contains(world.TurnActionsUsed, "build_granaries") {
+		return false, "Your builders have already raised new public granaries this year."
+	}
+	if nation.Granaries >= MaxDedicatedGranaries {
+		return false, fmt.Sprintf("Your realm's public granaries have reached their fullest extent (%d storehouse complexes).", MaxDedicatedGranaries)
+	}
+	if nation.Treasury < GranaryBuildCoin {
+		return false, fmt.Sprintf("Building public granaries requires %.0f %s (treasury holds %.0f).", GranaryBuildCoin, nation.CurrencyName, nation.Treasury)
+	}
+	if nation.Greer.Forests < 14.0+GranaryBuildTimber {
+		return false, fmt.Sprintf("Your woodlands are too thin to supply %.1f timber for new granaries.", GranaryBuildTimber)
+	}
+	nation.Treasury -= GranaryBuildCoin
+	nation.Greer.Forests = math.Max(12.0, nation.Greer.Forests-GranaryBuildTimber)
+	nation.Granaries++
+	if isPlayer {
+		world.TurnActionsUsed = append(world.TurnActionsUsed, "build_granaries")
+	}
+	return true, fmt.Sprintf(
+		"Built new public granaries (-%.0f %s, -%.1f timber): storage capacity rose by +%.0fk to %.0fk (modest yearly upkeep).",
+		GranaryBuildCoin, nation.CurrencyName, GranaryBuildTimber, GranaryStoragePerComplex, nation.GranaryCapacity(),
+	)
+}
+
 func InvestInAgriculture(nation *Nation, world *WorldState) (bool, string) {
 	if world != nil && slices.Contains(world.TurnActionsUsed, "ag_invest") {
 		return false, "You have already funded a farmland & irrigation project this year."
@@ -375,7 +554,7 @@ func InvestInAgriculture(nation *Nation, world *WorldState) (bool, string) {
 
 	resettledMsg := ""
 	if nation.UrbanFree > nation.Smallholders {
-		settled := math.Min(4.0, (nation.UrbanFree-nation.Smallholders)*0.18)
+		settled := math.Min(40.0, (nation.UrbanFree-nation.Smallholders)*0.18)
 		if settled >= 0.5 {
 			nation.UrbanFree -= settled
 			nation.Smallholders += settled
@@ -1222,9 +1401,18 @@ func DiplomacyAction(world *WorldState, targetID, action string, rng *RNG) (bool
 		if rel >= threshold || firstAsking(world, "trade:"+targetID) && rng.Float64() < float64(rel-threshold+25)/50.0 {
 			world.TradePacts = append(world.TradePacts, MakePair(player.ID, targetID))
 			world.AdjustRelation(player.ID, targetID, 10)
-			return true, fmt.Sprintf("%s agreed to a Trade Pact! Merchant hulls and caravans now ply the routes between your realms, bringing coin and grain.", target.Name)
+			tr := EvaluateTradeWith(world, player.ID, targetID)
+			return true, fmt.Sprintf("%s agreed to a Trade Pact! %s", target.Name, tr.Summary)
 		}
 		return false, fmt.Sprintf("%s declined our commercial overture (relations: %+d; consider sending gifts first).", target.ShortName, rel)
+
+	case "cancel_trade":
+		if !world.HasTradePact(player.ID, targetID) {
+			return false, "No trade pact is currently in force with them."
+		}
+		world.RemoveTradePact(player.ID, targetID)
+		newRel := world.AdjustRelation(player.ID, targetID, -12)
+		return true, fmt.Sprintf("Ended our Trade Pact with %s (relations cooled to %+d); bilateral grain and merchant convoys cease.", target.Name, newRel)
 
 	case "alliance":
 		if world.AtWar(player.ID, targetID) {
@@ -1651,6 +1839,12 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 	}
 
 	// 5. Economy, Greer collapse, weather, and random events for all nations
+	weatherMults := make(map[string]float64, len(yearWeather))
+	for nid, rw := range yearWeather {
+		weatherMults[nid] = rw.mult
+	}
+	world.PrepareAnnualTrade(weatherMults)
+	defer world.ClearAnnualTrade()
 	for nid, nation := range world.AliveNations() {
 		rw, hasWeather := yearWeather[nid]
 		wName, wMult, wNote := rw.name, rw.mult, rw.note
@@ -1686,7 +1880,7 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 			}
 		}
 
-		if nation.TotalPopulation() < 12.0 || nation.Provinces <= 0 {
+		if nation.TotalPopulation() < 120.0 || nation.Provinces <= 0 {
 			world.DissolveNation(nid)
 			msg := fmt.Sprintf("%s has fractured into unruled villages and passed from the roll of great powers!", nation.Name)
 			world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, msg))

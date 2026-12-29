@@ -360,7 +360,7 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 	case works.Tone == "good" && p.Policy.CapitalStance == "retrench":
 		aboutWorks("good", "Retrenchment has done its work: having relinquished our costliest obligations, we can readily maintain what remains.")
 	}
-	if p.UrbanFree > 35.0 && game.AqueductCoverage(p) < 0.55 {
+	if p.UrbanFree > 350.0 && game.AqueductCoverage(p) < 0.55 {
 		out = append(out, BriefItem{
 			Tone: "warn",
 			Door: "steward",
@@ -371,8 +371,8 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 		out = append(out, BriefItem{
 			Tone: "",
 			Door: "steward",
-			Page: "works_projects",
-			Text: "Our public granaries stand nearly full; surplus grain will spoil unless we enlarge our storehouses or sign new trade pacts.",
+			Page: "granary",
+			Text: "Our public granaries stand nearly full; surplus grain will spoil unless we build more granaries, sell excess on the market, or trade with grain-hungry realms.",
 		})
 	}
 

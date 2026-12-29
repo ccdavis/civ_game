@@ -436,9 +436,9 @@ func initialNations() map[string]*Nation {
 			Warlikeness:     5,
 			Industriousness: 9,
 
-			Smallholders: 52.0,
-			UrbanFree:    62.0,
-			Slaves:       34.0,
+			Smallholders: 520.0,
+			UrbanFree:    620.0,
+			Slaves:       340.0,
 			EstateShare:  0.25,
 
 			Monetization: 0.68,
@@ -494,9 +494,9 @@ func initialNations() map[string]*Nation {
 			Warlikeness:     7,
 			Industriousness: 8,
 
-			Smallholders: 98.0,
-			UrbanFree:    40.0,
-			Slaves:       38.0,
+			Smallholders: 980.0,
+			UrbanFree:    400.0,
+			Slaves:       380.0,
 			EstateShare:  0.35,
 
 			Monetization: 0.45,
@@ -552,9 +552,9 @@ func initialNations() map[string]*Nation {
 			Warlikeness:     9,
 			Industriousness: 5,
 
-			Smallholders: 32.0,
-			UrbanFree:    14.0,
-			Slaves:       78.0,
+			Smallholders: 320.0,
+			UrbanFree:    140.0,
+			Slaves:       780.0,
 			EstateShare:  0.62,
 
 			Monetization: 0.16,
@@ -610,9 +610,9 @@ func initialNations() map[string]*Nation {
 			Warlikeness:     7,
 			Industriousness: 7,
 
-			Smallholders: 108.0,
-			UrbanFree:    58.0,
-			Slaves:       64.0,
+			Smallholders: 1080.0,
+			UrbanFree:    580.0,
+			Slaves:       640.0,
 			EstateShare:  0.48,
 
 			Monetization: 0.52,
@@ -668,9 +668,9 @@ func initialNations() map[string]*Nation {
 			Warlikeness:     6,
 			Industriousness: 9,
 
-			Smallholders: 44.0,
-			UrbanFree:    56.0,
-			Slaves:       58.0,
+			Smallholders: 440.0,
+			UrbanFree:    560.0,
+			Slaves:       580.0,
 			EstateShare:  0.58,
 
 			Monetization: 0.72,
@@ -726,9 +726,9 @@ func initialNations() map[string]*Nation {
 			Warlikeness:     4,
 			Industriousness: 7,
 
-			Smallholders: 94.0,
-			UrbanFree:    20.0,
-			Slaves:       10.0,
+			Smallholders: 940.0,
+			UrbanFree:    200.0,
+			Slaves:       100.0,
 			EstateShare:  0.12,
 
 			Monetization: 0.22,
@@ -784,9 +784,9 @@ func initialNations() map[string]*Nation {
 			Warlikeness:     3,
 			Industriousness: 8,
 
-			Smallholders: 66.0,
-			UrbanFree:    48.0,
-			Slaves:       26.0,
+			Smallholders: 660.0,
+			UrbanFree:    480.0,
+			Slaves:       260.0,
 			EstateShare:  0.32,
 
 			Monetization: 0.50,

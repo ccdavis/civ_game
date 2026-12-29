@@ -27,14 +27,16 @@ type GreerBreakdown struct {
 	MaintBase            float64
 	MaintComplexity      float64
 	MaintMilitary        float64
+	MaintPopStrain       float64
 	DepletionOverheadPct float64
 }
 
 // GrainBalance details annual grain supply, demand, and net balance.
 type GrainBalance struct {
 	Harvest          float64
-	TradeInflow      float64
-	TradePactsGrain  float64
+	TradeInflow      float64 // TradePactsGrain + Fisheries (negative if net grain exporter exceeds fisheries)
+	TradePactsGrain  float64 // positive = importing grain from partners, negative = exporting surplus grain for coin
+	TradePactsCoin   float64 // positive = coin earned from exporting grain, negative = coin paid for imported grain
 	Fisheries        float64
 	PopNeed          float64
 	ArmyNeed         float64
@@ -42,6 +44,43 @@ type GrainBalance struct {
 	TotalNeed        float64
 	WarDisruptionPct float64
 	Net              float64
+}
+
+// PairTradeFlow describes one bilateral trade pact's annual flows from one partner's point of view.
+type PairTradeFlow struct {
+	PartnerID   string   `json:"partner_id"`
+	PartnerName string   `json:"partner_name"`
+	GrainFlow   float64  `json:"grain_flow"`  // >0 = importing grain from partner; <0 = exporting grain to partner
+	GrainPrice  float64  `json:"grain_price"` // coin per 1k grain exchanged
+	GrainCoin   float64  `json:"grain_coin"`  // >0 = coin earned selling grain; <0 = coin paid buying grain
+	MerchCoin   float64  `json:"merch_coin"`  // baseline coin from general merchandise, crafts, timber, ore
+	NetCoin     float64  `json:"net_coin"`    // MerchCoin + GrainCoin
+	LostCoin    float64  `json:"lost_coin"`   // trade coin lost to naval blockade
+	Resources   []string `json:"resources,omitempty"`
+}
+
+// NationTradeFlow aggregates all active trade-pact flows for one nation.
+type NationTradeFlow struct {
+	NetGrain  float64
+	GrainCoin float64
+	MerchCoin float64
+	TotalCoin float64
+	LostCoin  float64
+	Pairs     map[string]PairTradeFlow
+}
+
+// EnvoyTradeReport gives plain-English trade intelligence on one foreign realm for the player.
+type EnvoyTradeReport struct {
+	Active         bool     `json:"active"`
+	GrainFlow      float64  `json:"grain_flow"` // >0 we import from them, <0 we export to them
+	MerchCoin      float64  `json:"merch_coin"`
+	GrainCoin      float64  `json:"grain_coin"`
+	NetCoin        float64  `json:"net_coin"`
+	GrainPrice     float64  `json:"grain_price"`
+	Resources      []string `json:"resources,omitempty"`
+	GrainSituation string   `json:"grain_situation"`
+	Summary        string   `json:"summary"`
+	ShortTag       string   `json:"short_tag"`
 }
 
 func computeWarDisruption(nation *Nation, world *WorldState) (float64, int) {
@@ -66,13 +105,13 @@ func computeWarDisruption(nation *Nation, world *WorldState) (float64, int) {
 	if deployedTroops > 0 && doc.StandingRatio < 0.6 {
 		militiaHarvestHit = math.Min(
 			0.16,
-			(float64(deployedTroops)/math.Max(1.0, nation.Smallholders*1000.0))*(1.0-doc.StandingRatio)*0.45,
+			(float64(deployedTroops)/math.Max(1.0, nation.Smallholders*100.0))*(1.0-doc.StandingRatio)*0.45,
 		)
 	}
 	emergencyMilitiaHit := 0.0
 	if nation.MilitiaInitialThisYear > 0 {
 		totalFreeBefore := nation.FreePopulation() + float64(nation.MilitiaInitialThisYear)/1000.0
-		emergencyMilitiaHit = math.Min(0.22, (float64(nation.MilitiaInitialThisYear)/math.Max(1.0, totalFreeBefore*1000.0))*0.65)
+		emergencyMilitiaHit = math.Min(0.22, (float64(nation.MilitiaInitialThisYear)/math.Max(1.0, totalFreeBefore*100.0))*0.65)
 	}
 	capDisrupt := 0.28
 	if emergencyMilitiaHit > 0 {
@@ -122,105 +161,566 @@ func effectiveWeather(weatherMult, canals float64) float64 {
 	return weatherMult
 }
 
-func computeTradePactGrain(nation *Nation, world *WorldState, g GreerState) float64 {
-	if world == nil || nation == nil {
-		return 0
+type domesticGrainPos struct {
+	Harvest          float64
+	Fisheries        float64
+	PopNeed          float64
+	ArmyNeed         float64
+	PrisonerNeed     float64
+	TotalNeed        float64
+	WarDisruptionPct float64
+	DomesticNet      float64
+	BlockadeSev      float64
+}
+
+func computeDomesticGrain(nation *Nation, world *WorldState, weatherMult, warDisruption float64) domesticGrainPos {
+	g := nation.Greer
+	g.SyncWorks(nation.ID)
+	p := nation.Policy
+	t := nation.Tech
+	doc := Doctrines[nation.DoctrineID]
+
+	if warDisruption < 0 {
+		if world != nil {
+			warDisruption, _ = computeWarDisruption(nation, world)
+		} else {
+			warDisruption = 0
+		}
 	}
-	severity, _ := NavalBlockadeSeverity(nation, world)
+
+	fallowMult := 1.0
+	if p.LandPolicy == "fallow_restoration" {
+		fallowMult = 0.88
+	}
+	estateYieldMult := 1.0 + nation.EstateShare*0.16
+	canalYield := 1.0 + math.Min(0.22, g.Canals*0.008)
+	effWeather := effectiveWeather(weatherMult, g.Canals)
+
+	// Finite arable land per province: excess rural hands beyond 300k/province till marginal plots
+	ruralWorkers := nation.Smallholders + nation.Slaves
+	arableCap := math.Max(300.0, float64(max(1, nation.Provinces))*300.0)
+	crowdMult := 1.0
+	if ruralWorkers > arableCap {
+		effWorkers := arableCap + math.Pow(ruralWorkers-arableCap, 0.72)*math.Pow(10.0, 0.28)
+		crowdMult = effWorkers / ruralWorkers
+	}
+
+	grainHarvest := (nation.Smallholders*0.165 + nation.Slaves*(0.145+0.045*nation.EstateShare)) *
+		(g.SoilFertility / 82.0) *
+		(1.0 + float64(t.Agronomy)*0.085) *
+		canalYield *
+		effWeather *
+		fallowMult *
+		estateYieldMult *
+		(1.0 - warDisruption*0.8) *
+		crowdMult
+
+	blockadeSev := 0.0
+	coastalFisheries := 0.0
+	campGrain := 0.0
+	if world != nil {
+		blockadeSev, _ = NavalBlockadeSeverity(nation, world)
+		if nation.IsCoastal {
+			portCount := world.ProvinceCountsByKind(nation.ID)["port"]
+			coastalFisheries = (6.0 + float64(portCount)*1.8) * (1.0 - blockadeSev*0.85)
+		}
+		campGrain, _ = campaignFieldUpkeep(nation.ID, world)
+	} else if nation.IsCoastal {
+		coastalFisheries = 6.0
+	}
+
+	_, mountedGrain, _ := MountedUpkeep(nation)
+	armyGrain := (float64(nation.StandingTroops)/1000.0)*doc.UpkeepGrainPerK + campGrain + mountedGrain
+	popGrainNeed := nation.TotalPopulation() * 0.088
+	_, prisonerGrain := nation.PrisonerUpkeep()
+	totalNeed := popGrainNeed + armyGrain + prisonerGrain
+
+	return domesticGrainPos{
+		Harvest:          grainHarvest,
+		Fisheries:        coastalFisheries,
+		PopNeed:          popGrainNeed,
+		ArmyNeed:         armyGrain,
+		PrisonerNeed:     prisonerGrain,
+		TotalNeed:        totalNeed,
+		WarDisruptionPct: warDisruption * 80.0,
+		DomesticNet:      grainHarvest + coastalFisheries - totalNeed,
+		BlockadeSev:      blockadeSev,
+	}
+}
+
+func partnerResources(partner *Nation) []string {
+	var res []string
+	if partner.Greer.Forests >= 80.0 {
+		res = append(res, "timber")
+	}
+	if partner.Greer.MineReserves >= 80.0 {
+		res = append(res, "ore")
+	}
+	if partner.ID == "ardasha" || partner.ID == "qart_melqart" || partner.ID == "solyma" {
+		res = append(res, "horses")
+	}
+	return res
+}
+
+func pairMerchCoin(n, partner *Nation, g GreerState, severity float64) (merchCoin, lostCoin float64) {
 	roadBonus := math.Min(0.26, g.Roads*0.009)
-	perPartnerBase := 7.0
-	if nation.IsCoastal {
-		perPartnerBase = 15.0
+	harborBonus := math.Min(0.24, g.Harbors*0.008)
+	amt := 22.0 + n.UrbanFree*0.030
+	if !n.IsIsland && !partner.IsIsland {
+		amt *= 1.0 + roadBonus*0.6
 	}
-	totalGrain := 0.0
-	for _, pid := range NationOrder {
-		if pid == nation.ID || !world.HasTradePact(nation.ID, pid) {
+	extra := 0.0
+	if partner.Greer.Forests >= 80.0 {
+		extra += 4.0
+	}
+	if partner.Greer.MineReserves >= 80.0 {
+		extra += 8.0
+	}
+	full := (amt + extra) * n.CoinPurity * (1.0 + harborBonus)
+	mult := 1.0
+	if severity > 0 {
+		if n.IsIsland || partner.IsIsland {
+			mult = 1.0 - severity
+		} else if n.IsCoastal {
+			mult = 1.0 - severity*0.40
+		}
+	}
+	return full * mult, full * (1.0 - mult)
+}
+
+// ComputeWorldTradeFlows calculates bilateral grain-for-coin and merchandise flows across all active
+// trade pacts in the world, balancing relative grain surpluses and granary levels between partners.
+func ComputeWorldTradeFlows(world *WorldState, weatherOverrides map[string]float64) map[string]NationTradeFlow {
+	flows := make(map[string]NationTradeFlow, len(NationOrder))
+	if world == nil {
+		return flows
+	}
+
+	type nationPos struct {
+		dom          domesticGrainPos
+		g            GreerState
+		fill         float64
+		abundance    float64
+		exportSupply float64
+		needPull     float64
+		maxImportCap float64
+	}
+	pos := make(map[string]nationPos, len(NationOrder))
+
+	for _, id := range NationOrder {
+		n := world.Nations[id]
+		if n == nil || !n.Alive {
 			continue
 		}
-		partner := world.Nations[pid]
-		if partner == nil || !partner.Alive {
+		wm := 1.0
+		if weatherOverrides != nil {
+			if ov, ok := weatherOverrides[id]; ok && ov > 0 {
+				wm = ov
+			}
+		}
+		g := n.Greer
+		g.SyncWorks(id)
+		dom := computeDomesticGrain(n, world, wm, -1.0)
+		capK := math.Max(40.0, n.GranaryCapacity())
+		fill := Clamp(n.GrainStores/capK, 0.0, 1.15)
+		abundance := dom.DomesticNet + (fill-0.50)*90.0
+
+		// Exportable grain: only what the realm can spare without threatening hunger at home
+		exportSupply := math.Max(0.0, dom.DomesticNet*0.48+math.Max(0.0, fill-0.35)*55.0)
+		safeExport := math.Max(0.0, n.GrainStores+dom.DomesticNet-25.0)
+		exportSupply = math.Min(exportSupply, safeExport)
+
+		// Import demand: strong when domestic deficit or low granaries; zero if already overflowing
+		room := math.Max(0.0, capK-n.GrainStores)
+		needPull := 0.0
+		maxImportCap := 0.0
+		if !(fill >= 0.92 && dom.DomesticNet >= 10.0) {
+			needPull = math.Max(0.0, -dom.DomesticNet*0.85) + math.Max(0.0, 0.58-fill)*28.0
+			totalRoomCap := math.Max(0.0, -dom.DomesticNet*1.05) + math.Max(0.0, 0.75-fill)*capK*0.18 + 8.0
+			maxImportCap = math.Min(math.Max(0.0, room+math.Max(0.0, -dom.DomesticNet)), totalRoomCap)
+		}
+
+		pos[id] = nationPos{
+			dom:          dom,
+			g:            g,
+			fill:         fill,
+			abundance:    abundance,
+			exportSupply: exportSupply,
+			needPull:     needPull,
+			maxImportCap: maxImportCap,
+		}
+		flows[id] = NationTradeFlow{Pairs: make(map[string]PairTradeFlow)}
+	}
+
+	// Deterministic list of active living trade pact pairs
+	type provGrain struct {
+		expID, impID string
+		want         float64
+		unitPrice    float64
+		lostGrainVal float64
+	}
+	var activePairs []NationPair
+	for i, a := range NationOrder {
+		if _, ok := pos[a]; !ok {
 			continue
 		}
-		amt := perPartnerBase
-		if !nation.IsIsland && !partner.IsIsland {
-			amt *= 1.0 + roadBonus*0.6
-		}
-		extra := 0.0
-		if partner.Greer.SoilFertility >= 82.0 {
-			if nation.IsCoastal && partner.IsCoastal {
-				extra = 7.0
-			} else {
-				extra = 4.5
+		for _, b := range NationOrder[i+1:] {
+			if _, ok := pos[b]; !ok {
+				continue
+			}
+			if world.HasTradePact(a, b) {
+				activePairs = append(activePairs, MakePair(a, b))
 			}
 		}
-		partnerGrain := amt + extra
-		if severity > 0 {
-			if nation.IsIsland || partner.IsIsland {
-				partnerGrain *= 1.0 - severity
-			} else {
-				partnerGrain *= 1.0 - severity*0.25
-			}
-		}
-		totalGrain += partnerGrain
 	}
-	return totalGrain * nation.CoinPurity
+
+	// First pass: baseline merchandise coin and provisional bilateral grain shipments
+	provisional := make([]provGrain, 0, len(activePairs))
+	for _, pair := range activePairs {
+		a, b := pair[0], pair[1]
+		na, nb := world.Nations[a], world.Nations[b]
+		pa, pb := pos[a], pos[b]
+
+		mcA, lcA := pairMerchCoin(na, nb, pa.g, pa.dom.BlockadeSev)
+		mcB, lcB := pairMerchCoin(nb, na, pb.g, pb.dom.BlockadeSev)
+
+		fa := flows[a]
+		fa.Pairs[b] = PairTradeFlow{
+			PartnerID:   b,
+			PartnerName: nb.ShortName,
+			MerchCoin:   mcA,
+			NetCoin:     mcA,
+			LostCoin:    lcA,
+			Resources:   partnerResources(nb),
+		}
+		fa.MerchCoin += mcA
+		fa.LostCoin += lcA
+		flows[a] = fa
+
+		fb := flows[b]
+		fb.Pairs[a] = PairTradeFlow{
+			PartnerID:   a,
+			PartnerName: na.ShortName,
+			MerchCoin:   mcB,
+			NetCoin:     mcB,
+			LostCoin:    lcB,
+			Resources:   partnerResources(na),
+		}
+		fb.MerchCoin += mcB
+		fb.LostCoin += lcB
+		flows[b] = fb
+
+		// Determine grain direction from relative surplus & granary fullness
+		expID, impID := a, b
+		if pb.abundance > pa.abundance {
+			expID, impID = b, a
+		}
+		pExp, pImp := pos[expID], pos[impID]
+		nExp, nImp := world.Nations[expID], world.Nations[impID]
+		diff := pExp.abundance - pImp.abundance
+		if diff <= 6.0 || pExp.exportSupply <= 0.5 || pImp.maxImportCap <= 0.5 {
+			continue
+		}
+
+		pricePull := math.Max(0.0, (diff-30.0)*0.12) * Clamp((0.88-pImp.fill)/0.45, 0.0, 1.0)
+		pairDemand := math.Min(pImp.maxImportCap, pImp.needPull+pricePull)
+		if pairDemand <= 0.5 {
+			continue
+		}
+
+		// Route transport capacity (harbors carry sea grain, roads carry overland grain)
+		var baseCap float64
+		if nExp.IsCoastal && nImp.IsCoastal {
+			baseCap = 20.0 * (1.0 + math.Min(0.28, (pExp.g.Harbors+pImp.g.Harbors)*0.006))
+			if !nExp.IsIsland && !nImp.IsIsland {
+				baseCap *= 1.0 + math.Min(0.16, (pExp.g.Roads+pImp.g.Roads)*0.004)
+			}
+		} else {
+			baseCap = 15.0 * (1.0 + math.Min(0.32, (pExp.g.Roads+pImp.g.Roads)*0.008))
+		}
+		if nExp.Greer.SoilFertility >= 82.0 {
+			baseCap *= 1.12
+		}
+
+		unblockedWant := math.Min(baseCap, math.Min(pExp.exportSupply, math.Min(pairDemand, diff*0.32)))
+		blockMult := 1.0
+		maxSev := math.Max(pExp.dom.BlockadeSev, pImp.dom.BlockadeSev)
+		if maxSev > 0 {
+			if nExp.IsIsland || nImp.IsIsland {
+				blockMult = 1.0 - maxSev
+			} else {
+				blockMult = 1.0 - maxSev*0.30
+			}
+		}
+		want := unblockedWant * blockMult
+		if want <= 0.5 {
+			continue
+		}
+
+		// Bilateral grain price driven by relative scarcity & coin soundness
+		scarcity := Clamp(1.0+(0.45-pImp.fill)*0.55-(pExp.fill-0.55)*0.40, 0.55, 1.55)
+		if pImp.dom.DomesticNet < 0 {
+			scarcity += math.Min(0.25, -pImp.dom.DomesticNet*0.008)
+		}
+		unitPrice := RoundTo(1.00*scarcity*(0.75+0.25*math.Min(nExp.CoinPurity, nImp.CoinPurity)), 2)
+
+		// Importer can pay from bilateral merchandise earnings + up to 25% of treasury
+		impMerch := flows[impID].Pairs[expID].MerchCoin
+		maxPay := impMerch + math.Max(0.0, nImp.Treasury*0.25)
+		if unitPrice > 0 && want*unitPrice > maxPay {
+			want = maxPay / unitPrice
+		}
+		if want <= 0.5 {
+			continue
+		}
+
+		lostGrainVal := math.Max(0.0, unblockedWant-want) * unitPrice
+		provisional = append(provisional, provGrain{
+			expID:        expID,
+			impID:        impID,
+			want:         want,
+			unitPrice:    unitPrice,
+			lostGrainVal: lostGrainVal,
+		})
+	}
+
+	// Second pass: proportionally scale so no exporter ships more than exportSupply and no importer overflows
+	sumOut := make(map[string]float64)
+	sumIn := make(map[string]float64)
+	for _, pg := range provisional {
+		sumOut[pg.expID] += pg.want
+		sumIn[pg.impID] += pg.want
+	}
+
+	for _, pg := range provisional {
+		scale := 1.0
+		if totOut := sumOut[pg.expID]; totOut > pos[pg.expID].exportSupply && totOut > 0 {
+			scale = math.Min(scale, pos[pg.expID].exportSupply/totOut)
+		}
+		if totIn := sumIn[pg.impID]; totIn > pos[pg.impID].maxImportCap && totIn > 0 {
+			scale = math.Min(scale, pos[pg.impID].maxImportCap/totIn)
+		}
+		moved := RoundTo(pg.want*scale, 1)
+		if moved < 0.5 {
+			continue
+		}
+		coinXfer := RoundTo(moved*pg.unitPrice, 1)
+
+		fExp := flows[pg.expID]
+		pe := fExp.Pairs[pg.impID]
+		pe.GrainFlow = -moved
+		pe.GrainPrice = pg.unitPrice
+		pe.GrainCoin = coinXfer
+		pe.NetCoin = pe.MerchCoin + coinXfer
+		fExp.Pairs[pg.impID] = pe
+		fExp.NetGrain -= moved
+		fExp.GrainCoin += coinXfer
+		flows[pg.expID] = fExp
+
+		fImp := flows[pg.impID]
+		pi := fImp.Pairs[pg.expID]
+		pi.GrainFlow = moved
+		pi.GrainPrice = pg.unitPrice
+		pi.GrainCoin = -coinXfer
+		pi.NetCoin = pi.MerchCoin - coinXfer
+		if pos[pg.impID].dom.BlockadeSev > 0 && pg.lostGrainVal > 0 {
+			pi.LostCoin += pg.lostGrainVal
+			fImp.LostCoin += pg.lostGrainVal
+		}
+		fImp.Pairs[pg.expID] = pi
+		fImp.NetGrain += moved
+		fImp.GrainCoin -= coinXfer
+		flows[pg.impID] = fImp
+	}
+
+	// Third pass: add coastal port commerce and finalize TotalCoin
+	for id, f := range flows {
+		n := world.Nations[id]
+		p := pos[id]
+		if n.IsCoastal {
+			if portCount := world.ProvinceCountsByKind(id)["port"]; portCount > 0 {
+				harborBonus := math.Min(0.24, p.g.Harbors*0.008)
+				fullPort := float64(portCount) * 3.0 * n.CoinPurity * (1.0 + harborBonus)
+				mult := 1.0
+				if p.dom.BlockadeSev > 0 {
+					if n.IsIsland {
+						mult = 1.0 - p.dom.BlockadeSev
+					} else {
+						mult = 1.0 - p.dom.BlockadeSev*0.40
+					}
+				}
+				f.MerchCoin += fullPort * mult
+				f.LostCoin += fullPort * (1.0 - mult)
+			}
+		}
+		f.TotalCoin = f.MerchCoin + f.GrainCoin
+		flows[id] = f
+	}
+	return flows
+}
+
+// PrepareAnnualTrade settles bilateral trade flows once for all nations before SimulateYear's economy pass.
+func (w *WorldState) PrepareAnnualTrade(weatherMap map[string]float64) {
+	if w == nil {
+		return
+	}
+	w.annualTrade = ComputeWorldTradeFlows(w, weatherMap)
+}
+
+// ClearAnnualTrade clears the per-year trade settlement cache after SimulateYear's economy pass.
+func (w *WorldState) ClearAnnualTrade() {
+	if w == nil {
+		return
+	}
+	w.annualTrade = nil
+}
+
+func nationTradeFlow(nation *Nation, world *WorldState, weatherMult float64) NationTradeFlow {
+	if world == nil || nation == nil {
+		return NationTradeFlow{}
+	}
+	if world.annualTrade != nil {
+		if f, ok := world.annualTrade[nation.ID]; ok {
+			return f
+		}
+	}
+	var overrides map[string]float64
+	if weatherMult > 0 && math.Abs(weatherMult-1.0) > 0.001 {
+		overrides = map[string]float64{nation.ID: weatherMult}
+	}
+	return ComputeWorldTradeFlows(world, overrides)[nation.ID]
+}
+
+// EvaluateTradeWith gives an envoy's assessment of active or prospective trade between nationID and partnerID.
+func EvaluateTradeWith(world *WorldState, nationID, partnerID string) EnvoyTradeReport {
+	if world == nil {
+		return EnvoyTradeReport{}
+	}
+	me := world.Nations[nationID]
+	them := world.Nations[partnerID]
+	if me == nil || them == nil || !me.Alive || !them.Alive {
+		return EnvoyTradeReport{}
+	}
+
+	active := world.HasTradePact(nationID, partnerID)
+	var flow PairTradeFlow
+	if active {
+		flow = ComputeWorldTradeFlows(world, nil)[nationID].Pairs[partnerID]
+	} else {
+		// Preview with a shallow copy adding this pact
+		sim := *world
+		sim.annualTrade = nil
+		sim.TradePacts = append(slices.Clone(world.TradePacts), MakePair(nationID, partnerID))
+		flow = ComputeWorldTradeFlows(&sim, nil)[nationID].Pairs[partnerID]
+	}
+
+	domThem := computeDomesticGrain(them, world, 1.0, -1.0)
+	themFill := Clamp(them.GrainStores/math.Max(1.0, them.GranaryCapacity()), 0.0, 1.15)
+	var grainSit string
+	switch {
+	case domThem.DomesticNet < -5.0 && themFill < 0.35:
+		grainSit = "their granaries are running low and their fields fall short of feeding their people"
+	case domThem.DomesticNet < -2.0:
+		grainSit = "their fields fall short of their needs and they look abroad for grain"
+	case themFill < 0.35:
+		grainSit = "their granaries stand low and they are eager buyers of grain"
+	case themFill >= 0.85 && domThem.DomesticNet >= 25.0:
+		grainSit = "their granaries are full and their harvests yield a heavy surplus"
+	case domThem.DomesticNet >= 40.0:
+		grainSit = "their fields yield a large grain surplus"
+	case domThem.DomesticNet >= 10.0:
+		grainSit = "their harvests comfortably feed their realm"
+	default:
+		grainSit = "their grain supply is closely balanced"
+	}
+
+	resClause := ""
+	if len(flow.Resources) > 0 {
+		resClause = " Their merchants also supply " + strings.Join(flow.Resources, " and ") + "."
+	}
+
+	var summary, shortTag string
+	if active {
+		switch {
+		case flow.GrainFlow <= -2.0:
+			shortTag = fmt.Sprintf("buying %.0fk of our grain", -flow.GrainFlow)
+			summary = fmt.Sprintf(
+				"Our merchants ship roughly %.0fk of our surplus grain to %s each year for %.0f %s (about %.0f %s/yr in all with general commerce).%s",
+				-flow.GrainFlow, them.ShortName, flow.GrainCoin, me.CurrencyName, flow.NetCoin, me.CurrencyName, resClause,
+			)
+		case flow.GrainFlow >= 2.0:
+			shortTag = fmt.Sprintf("selling us %.0fk grain", flow.GrainFlow)
+			if flow.NetCoin >= 0 {
+				summary = fmt.Sprintf(
+					"Merchants bring roughly %.0fk grain from %s into our granaries each year; paying %.0f %s for those cargoes leaves about +%.0f %s/yr in net trade coin.%s",
+					flow.GrainFlow, them.ShortName, -flow.GrainCoin, me.CurrencyName, flow.NetCoin, me.CurrencyName, resClause,
+				)
+			} else {
+				summary = fmt.Sprintf(
+					"Merchants bring roughly %.0fk grain from %s into our granaries each year, costing about %.0f %s/yr net after general commerce.%s",
+					flow.GrainFlow, them.ShortName, -flow.NetCoin, me.CurrencyName, resClause,
+				)
+			}
+		default:
+			shortTag = "goods & coin"
+			summary = fmt.Sprintf(
+				"With %s, little grain changes hands; merchants exchange crafts and wares for roughly %.0f %s/yr.%s",
+				grainSit, flow.NetCoin, me.CurrencyName, resClause,
+			)
+		}
+	} else {
+		switch {
+		case flow.GrainFlow <= -2.0:
+			shortTag = fmt.Sprintf("would buy %.0fk of our grain", -flow.GrainFlow)
+			summary = fmt.Sprintf(
+				"Envoys report %s: a trade pact would unload roughly %.0fk of our surplus grain there each year for coin (about %.0f %s/yr total).%s",
+				grainSit, -flow.GrainFlow, flow.NetCoin, me.CurrencyName, resClause,
+			)
+		case flow.GrainFlow >= 2.0:
+			shortTag = fmt.Sprintf("would send us %.0fk grain", flow.GrainFlow)
+			if flow.NetCoin >= 0 {
+				summary = fmt.Sprintf(
+					"Envoys report %s: a trade pact would draw roughly %.0fk grain into our granaries each year, yielding about +%.0f %s/yr net after paying for the grain.%s",
+					grainSit, flow.GrainFlow, flow.NetCoin, me.CurrencyName, resClause,
+				)
+			} else {
+				summary = fmt.Sprintf(
+					"Envoys report %s: a trade pact would draw roughly %.0fk grain into our granaries each year, at a net coin outflow of about %.0f %s/yr.%s",
+					grainSit, flow.GrainFlow, -flow.NetCoin, me.CurrencyName, resClause,
+				)
+			}
+		default:
+			shortTag = "goods & coin only"
+			summary = fmt.Sprintf(
+				"Envoys report %s: little grain would move between us, though general trade would bring roughly %.0f %s/yr.%s",
+				grainSit, flow.NetCoin, me.CurrencyName, resClause,
+			)
+		}
+	}
+
+	return EnvoyTradeReport{
+		Active:         active,
+		GrainFlow:      RoundTo(flow.GrainFlow, 1),
+		MerchCoin:      RoundTo(flow.MerchCoin, 1),
+		GrainCoin:      RoundTo(flow.GrainCoin, 1),
+		NetCoin:        RoundTo(flow.NetCoin, 1),
+		GrainPrice:     flow.GrainPrice,
+		Resources:      flow.Resources,
+		GrainSituation: grainSit,
+		Summary:        summary,
+		ShortTag:       shortTag,
+	}
+}
+
+func computeTradePactGrain(nation *Nation, world *WorldState, g GreerState) float64 {
+	_ = g
+	return nationTradeFlow(nation, world, 1.0).NetGrain
 }
 
 func computeTradeCoinDetailed(nation *Nation, world *WorldState, g GreerState) (tradeCoin, lostTradeCoin float64) {
-	if world == nil || nation == nil {
-		return 0, 0
-	}
-	severity, _ := NavalBlockadeSeverity(nation, world)
-	roadBonus := math.Min(0.26, g.Roads*0.009)
-	harborBonus := math.Min(0.24, g.Harbors*0.008)
-	perCoinBase := 22.0 + nation.UrbanFree*0.30
-	for _, pid := range NationOrder {
-		if pid == nation.ID || !world.HasTradePact(nation.ID, pid) {
-			continue
-		}
-		partner := world.Nations[pid]
-		if partner == nil || !partner.Alive {
-			continue
-		}
-		amt := perCoinBase
-		if !nation.IsIsland && !partner.IsIsland {
-			amt *= 1.0 + roadBonus*0.6
-		}
-		extra := 0.0
-		if partner.Greer.Forests >= 80.0 {
-			extra += 4.0
-		}
-		if partner.Greer.MineReserves >= 80.0 {
-			extra += 8.0
-		}
-		full := (amt + extra) * nation.CoinPurity * (1.0 + harborBonus)
-		mult := 1.0
-		if severity > 0 {
-			if nation.IsIsland || partner.IsIsland {
-				mult = 1.0 - severity
-			} else if nation.IsCoastal {
-				mult = 1.0 - severity*0.40
-			}
-		}
-		tradeCoin += full * mult
-		lostTradeCoin += full * (1.0 - mult)
-	}
-	if nation.IsCoastal {
-		if portCount := world.ProvinceCountsByKind(nation.ID)["port"]; portCount > 0 {
-			fullPort := float64(portCount) * 3.0 * nation.CoinPurity * (1.0 + harborBonus)
-			mult := 1.0
-			if severity > 0 {
-				if nation.IsIsland {
-					mult = 1.0 - severity
-				} else {
-					mult = 1.0 - severity*0.40
-				}
-			}
-			tradeCoin += fullPort * mult
-			lostTradeCoin += fullPort * (1.0 - mult)
-		}
-	}
-	return tradeCoin, lostTradeCoin
+	_ = g
+	f := nationTradeFlow(nation, world, 1.0)
+	return f.TotalCoin, f.LostCoin
 }
 
 func computeTradeCoin(nation *Nation, world *WorldState, g GreerState) float64 {
@@ -243,8 +743,8 @@ func EstimateGreerBreakdown(nation *Nation, world *WorldState, weatherMult float
 	forestFactor := math.Pow(g.Forests/80.0, 0.45)
 	mineFactor := 0.65 + 0.35*math.Pow(g.MineReserves/80.0, 0.6)
 
-	farmLabor := nation.Smallholders*0.95 + nation.Slaves*(0.78+0.30*nation.EstateShare)
-	urbanLabor := nation.UrbanFree * (1.15 + 0.18*float64(t.Mechanics))
+	farmLabor := nation.Smallholders*0.095 + nation.Slaves*(0.078+0.030*nation.EstateShare)
+	urbanLabor := nation.UrbanFree * (0.115 + 0.018*float64(t.Mechanics))
 	capProductivity := math.Pow(g.Capital, 0.70) * 1.45
 
 	techMult := 1.0 + float64(t.Agronomy)*0.06 + float64(t.Mechanics)*0.055 + float64(t.Civic)*0.04
@@ -265,8 +765,12 @@ func EstimateGreerBreakdown(nation *Nation, world *WorldState, weatherMult float
 	production := (rawAgrarian + rawCraft + rawCapital + tradeBonus) * outMult
 
 	nonAqCapital := math.Max(0.0, g.Capital-g.Aqueducts)
-	baseCapMaint := nonAqCapital*0.70 + g.Aqueducts*0.96
+	granaryMaint := float64(max(0, nation.Granaries)) * GranaryUpkeepGreer
+	baseCapMaint := nonAqCapital*0.70 + g.Aqueducts*0.96 + granaryMaint
 	complexityDrag := math.Pow(math.Max(0.0, g.Capital-64.0), 1.24) * 0.25
+	// Growing population above 400k/province puts rising wear on roads, cisterns, and public works
+	popOver := math.Max(0.0, nation.TotalPopulation()-float64(max(1, nation.Provinces))*400.0)
+	popWorksStrain := popOver * (0.0045 + g.Capital*0.00008)
 	_, _, mountedGreer := MountedUpkeep(nation)
 	milMaint := (float64(nation.StandingTroops)/1000.0)*(0.40+doc.StandingRatio*0.55) +
 		float64(nation.Fleet)*0.11 +
@@ -285,7 +789,7 @@ func EstimateGreerBreakdown(nation *Nation, world *WorldState, weatherMult float
 	maintEfficiency := math.Max(0.80, 1.0-float64(t.Civic)*0.03-float64(t.Mechanics)*0.02)
 	maintMult := depletionOverhead * maintEfficiency
 
-	maintenance := math.Max(0.0, (baseCapMaint+complexityDrag+milMaint)*maintMult-nation.RepairFund)
+	maintenance := math.Max(0.0, (baseCapMaint+complexityDrag+popWorksStrain+milMaint)*maintMult-nation.RepairFund)
 	return GreerBreakdown{
 		Production:           RoundTo(production, 2),
 		Maintenance:          RoundTo(maintenance, 2),
@@ -298,6 +802,7 @@ func EstimateGreerBreakdown(nation *Nation, world *WorldState, weatherMult float
 		MaintBase:            RoundTo(baseCapMaint*maintMult, 1),
 		MaintComplexity:      RoundTo(complexityDrag*maintMult, 1),
 		MaintMilitary:        RoundTo(milMaint*maintMult, 1),
+		MaintPopStrain:       RoundTo(popWorksStrain*maintMult, 1),
 		DepletionOverheadPct: RoundTo((depletionOverhead-1.0)*100.0, 1),
 	}
 }
@@ -311,60 +816,23 @@ func CalculateProductionAndMaintenance(nation *Nation, world *WorldState, weathe
 // EstimateGrainBalance computes a transparent breakdown of annual grain supply, demand, and net balance.
 // Pass warDisruption < 0 to auto-compute from current wars/campaigns.
 func EstimateGrainBalance(nation *Nation, world *WorldState, weatherMult float64, warDisruption float64) GrainBalance {
-	g := nation.Greer
-	g.SyncWorks(nation.ID)
-	p := nation.Policy
-	t := nation.Tech
-	doc := Doctrines[nation.DoctrineID]
-
-	calcDisruption, _ := computeWarDisruption(nation, world)
-	if warDisruption < 0 {
-		warDisruption = calcDisruption
-	}
-
-	fallowMult := 1.0
-	if p.LandPolicy == "fallow_restoration" {
-		fallowMult = 0.88
-	}
-	estateYieldMult := 1.0 + nation.EstateShare*0.16
-	canalYield := 1.0 + math.Min(0.22, g.Canals*0.008)
-	effWeather := effectiveWeather(weatherMult, g.Canals)
-	grainHarvest := (nation.Smallholders*1.65 + nation.Slaves*(1.45+0.45*nation.EstateShare)) *
-		(g.SoilFertility / 82.0) *
-		(1.0 + float64(t.Agronomy)*0.085) *
-		canalYield *
-		effWeather *
-		fallowMult *
-		estateYieldMult *
-		(1.0 - warDisruption*0.8)
-
-	blockadeSev, _ := NavalBlockadeSeverity(nation, world)
-	tradeGrainInflow := computeTradePactGrain(nation, world, g)
-	coastalFisheries := 0.0
-	if nation.IsCoastal {
-		portCount := world.ProvinceCountsByKind(nation.ID)["port"]
-		coastalFisheries = (6.0 + float64(portCount)*1.8) * (1.0 - blockadeSev*0.85)
-	}
-	totalTradeInflow := tradeGrainInflow + coastalFisheries
-
-	campGrain, _ := campaignFieldUpkeep(nation.ID, world)
-	_, mountedGrain, _ := MountedUpkeep(nation)
-	armyGrain := (float64(nation.StandingTroops)/1000.0)*doc.UpkeepGrainPerK + campGrain + mountedGrain
-	popGrainNeed := nation.TotalPopulation() * 0.88
-	_, prisonerGrain := nation.PrisonerUpkeep()
-	totalNeed := popGrainNeed + armyGrain + prisonerGrain
-	net := grainHarvest + totalTradeInflow - totalNeed
+	dom := computeDomesticGrain(nation, world, weatherMult, warDisruption)
+	tf := nationTradeFlow(nation, world, weatherMult)
+	tradeGrainInflow := tf.NetGrain
+	totalTradeInflow := tradeGrainInflow + dom.Fisheries
+	net := dom.Harvest + totalTradeInflow - dom.TotalNeed
 
 	return GrainBalance{
-		Harvest:          RoundTo(grainHarvest, 1),
+		Harvest:          RoundTo(dom.Harvest, 1),
 		TradeInflow:      RoundTo(totalTradeInflow, 1),
 		TradePactsGrain:  RoundTo(tradeGrainInflow, 1),
-		Fisheries:        RoundTo(coastalFisheries, 1),
-		PopNeed:          RoundTo(popGrainNeed, 1),
-		ArmyNeed:         RoundTo(armyGrain, 1),
-		PrisonerNeed:     RoundTo(prisonerGrain, 1),
-		TotalNeed:        RoundTo(totalNeed, 1),
-		WarDisruptionPct: RoundTo(warDisruption*80.0, 1),
+		TradePactsCoin:   RoundTo(tf.GrainCoin, 1),
+		Fisheries:        RoundTo(dom.Fisheries, 1),
+		PopNeed:          RoundTo(dom.PopNeed, 1),
+		ArmyNeed:         RoundTo(dom.ArmyNeed, 1),
+		PrisonerNeed:     RoundTo(dom.PrisonerNeed, 1),
+		TotalNeed:        RoundTo(dom.TotalNeed, 1),
+		WarDisruptionPct: RoundTo(dom.WarDisruptionPct, 1),
 		Net:              RoundTo(net, 1),
 	}
 }
@@ -425,15 +893,16 @@ func EstimateArmyCoinBudget(nation *Nation, world *WorldState) float64 {
 	harborBonus := math.Min(0.24, g.Harbors*0.008)
 	indMult := 1.0 + float64(nation.Industriousness-6)*0.025
 
-	ruralCoin := nation.Smallholders * 0.65 * (0.25 + 0.75*nation.Monetization) * (1.0 + roadBonus)
-	urbanCoin := nation.UrbanFree * (1.75 + 0.22*float64(t.Mechanics)) * (0.45 + 0.55*nation.Monetization) * indMult * (1.0 + harborBonus)
-	estateCoin := nation.Slaves * nation.EstateShare * 1.15 * (0.35 + 0.65*nation.Monetization)
+	ruralCoin := nation.Smallholders * 0.065 * (0.25 + 0.75*nation.Monetization) * (1.0 + roadBonus)
+	urbanCoin := nation.UrbanFree * (0.175 + 0.022*float64(t.Mechanics)) * (0.45 + 0.55*nation.Monetization) * indMult * (1.0 + harborBonus)
+	estateCoin := nation.Slaves * nation.EstateShare * 0.115 * (0.35 + 0.65*nation.Monetization)
 	mineCoin := (g.MineReserves/75.0)*42.0*(0.5+0.5*nation.Monetization)*(1.0+roadBonus) +
 		float64(world.ProvinceCountsByKind(nation.ID)["mining"])*3.5
 	tradeCoin := 0.0
 	tributeIn, tributeOut := 0.0, 0.0
 	if world != nil {
-		tradeCoin = computeTradeCoin(nation, world, g)
+		// Use stable baseline merchandise coin (not standing-army-sensitive grain export windfalls)
+		tradeCoin = nationTradeFlow(nation, world, 1.0).MerchCoin
 		for _, tribID := range NationOrder {
 			info, ok := world.Tributes[tribID]
 			if !ok {
@@ -456,7 +925,7 @@ func EstimateArmyCoinBudget(nation *Nation, world *WorldState) float64 {
 		capStanceMult = 0.72
 	}
 	nonAqCapital := math.Max(0.0, g.Capital-g.Aqueducts)
-	capitalCoin := (nonAqCapital*0.44 + g.Aqueducts*0.68) * capStanceMult
+	capitalCoin := (nonAqCapital*0.44+g.Aqueducts*0.68)*capStanceMult + float64(max(0, nation.Granaries))*GranaryUpkeepCoin
 	patronageCoin := patronageCost(nation)
 	reformCoin := reformInstalment(nation)
 	prisonerCoin, _ := nation.PrisonerUpkeep()
@@ -475,7 +944,8 @@ func (n *Nation) SustainableTroops(world *WorldState) int {
 	gb := EstimateGrainBalance(n, world, 1.0, 0.0)
 	_, mountedGrain, _ := MountedUpkeep(n)
 	grainBuf := math.Min(15.0, n.GrainStores*0.05)
-	availGrain := gb.Harvest + gb.TradeInflow - gb.PopNeed - gb.PrisonerNeed - mountedGrain + grainBuf
+	// Exporting surplus grain via trade pacts is optional; when calculating levy capacity, count fisheries and any net imports.
+	availGrain := gb.Harvest + math.Max(gb.Fisheries, gb.TradeInflow) - gb.PopNeed - gb.PrisonerNeed - mountedGrain + grainBuf
 	grainCap := 0
 	if availGrain > 0 && doc.UpkeepGrainPerK > 0 {
 		grainCap = int((availGrain / doc.UpkeepGrainPerK) * 1000.0)
@@ -511,7 +981,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 
 	// 1. ECOLOGICAL DEPLETION & REGENERATION
 	estateErosion := nation.EstateShare * 2.4
-	popPressure := (nation.TotalPopulation() / math.Max(1.0, float64(nation.Provinces)*42.0)) * 1.45
+	popPressure := (nation.TotalPopulation() / math.Max(1.0, float64(nation.Provinces)*420.0)) * 1.45
 	punitiveDrain := 0.0
 	if p.TaxLevel == "punitive" {
 		punitiveDrain = 0.6
@@ -642,12 +1112,13 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 	harborBonus := math.Min(0.24, g.Harbors*0.008)
 	indMult := 1.0 + float64(nation.Industriousness-6)*0.025
 
-	ruralCoin := nation.Smallholders * 0.65 * (0.25 + 0.75*nation.Monetization) * (1.0 + roadBonus)
-	urbanCoin := nation.UrbanFree * (1.75 + 0.22*float64(t.Mechanics)) * (0.45 + 0.55*nation.Monetization) * indMult * (1.0 + harborBonus)
-	estateCoin := nation.Slaves * nation.EstateShare * 1.15 * (0.35 + 0.65*nation.Monetization)
+	ruralCoin := nation.Smallholders * 0.065 * (0.25 + 0.75*nation.Monetization) * (1.0 + roadBonus)
+	urbanCoin := nation.UrbanFree * (0.175 + 0.022*float64(t.Mechanics)) * (0.45 + 0.55*nation.Monetization) * indMult * (1.0 + harborBonus)
+	estateCoin := nation.Slaves * nation.EstateShare * 0.115 * (0.35 + 0.65*nation.Monetization)
 	mineCoin := (g.MineReserves/75.0)*42.0*(0.5+0.5*nation.Monetization)*(1.0+roadBonus) +
 		float64(world.ProvinceCountsByKind(nation.ID)["mining"])*3.5
-	tradeCoin, lostTradeCoin := computeTradeCoinDetailed(nation, world, *g)
+	tradeFlow := nationTradeFlow(nation, world, weatherMult)
+	tradeCoin, lostTradeCoin := tradeFlow.TotalCoin, tradeFlow.LostCoin
 	blockadeSev, blockaderID := NavalBlockadeSeverity(nation, world)
 	if blockadeSev > 0 && blockaderID != "" {
 		if blockader := world.Nations[blockaderID]; blockader != nil && blockader.Alive {
@@ -734,7 +1205,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		capStanceMult = 0.72
 	}
 	nonAqCapital := math.Max(0.0, g.Capital-g.Aqueducts)
-	capitalCoin := (nonAqCapital*0.44 + g.Aqueducts*0.68) * capStanceMult
+	capitalCoin := (nonAqCapital*0.44+g.Aqueducts*0.68)*capStanceMult + float64(max(0, nation.Granaries))*GranaryUpkeepCoin
 	patronageCoin := patronageCost(nation)
 
 	reformCoin := reformInstalment(nation)
@@ -777,6 +1248,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		}
 	}
 
+	preOverflowNet := grainNet
 	nation.GrainStores += grainNet
 	nation.LastGrainNet = RoundTo(grainNet, 1)
 
@@ -791,17 +1263,21 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		}
 		exported := overflow * exportShare
 		spoiled := overflow - exported
-		marketSale := exported * nation.Monetization * 1.10 * nation.CoinPurity
+		// Account for depressed prices if the ruler already unloaded heavy grain on the market this year
+		satDepth := grainMarketDepth(nation, world)
+		satMult := math.Max(0.30, 1.0/(1.0+nation.GrainSoldThisYear/math.Max(1.0, satDepth)))
+		marketSale := exported * nation.Monetization * 1.10 * nation.CoinPurity * satMult
 		nation.Treasury += marketSale
 		coinNet += marketSale
 		nation.GrainStores = capLimit
 		if spoiled >= 12.0 && nation.ID == world.PlayerID {
 			notes = append(notes, fmt.Sprintf(
-				"Granary overflow: %.0fk surplus grain spoiled for want of storehouses and shipping (%.0fk sold abroad for %.0f %s).",
+				"Granary overflow: %.0fk surplus grain spoiled for want of storehouses and shipping (%.0fk sold abroad for %.0f %s). Build more granaries, sell excess on the market, or trade with grain-hungry realms.",
 				spoiled, exported, marketSale, nation.CurrencyName,
 			))
 		}
 	}
+	nation.GrainSoldThisYear = 0.0
 
 	nation.LastCoinNet = RoundTo(coinNet, 1)
 
@@ -812,7 +1288,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		famine = true
 		shortfall := math.Abs(nation.GrainStores)
 		nation.GrainStores = 0.0
-		mortality := math.Min(0.11, 0.025+shortfall/math.Max(80.0, nation.TotalPopulation()*2.5))
+		mortality := math.Min(0.11, 0.025+shortfall/math.Max(80.0, nation.TotalPopulation()*0.25))
 		lostSmall := nation.Smallholders * (mortality * 0.95)
 		lostUrban := nation.UrbanFree * (mortality * 1.15)
 		lostSlaves := nation.Slaves * (mortality * 1.10)
@@ -900,6 +1376,23 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		freeBirthRate -= 0.004
 		freeDeathRate += 0.004
 	}
+	// Sustained grain surpluses & full granaries encourage larger families and urban growth,
+	// which over 10-20 years consume more grain and strain public works.
+	abundanceBirthBoost := 0.0
+	if !famine {
+		fillRatio := Clamp(nation.GrainStores/math.Max(1.0, capLimit), 0.0, 1.0)
+		surplusRatio := preOverflowNet / math.Max(20.0, grainEst.PopNeed)
+		if surplusRatio > 0.10 || fillRatio > 0.55 {
+			abundanceBirthBoost = Clamp(math.Max(0.0, surplusRatio-0.10)*0.020, 0.0, 0.013) +
+				Clamp(math.Max(0.0, fillRatio-0.55)*0.016, 0.0, 0.007)
+			abundanceDeathCut := Clamp(math.Max(0.0, surplusRatio-0.10)*0.004+math.Max(0.0, fillRatio-0.60)*0.004, 0.0, 0.003)
+			freeBirthRate += abundanceBirthBoost
+			freeDeathRate = math.Max(0.010, freeDeathRate-abundanceDeathCut)
+		}
+		if abundanceBirthBoost >= 0.010 && nation.ID == world.PlayerID && world.Year%4 == 0 {
+			notes = append(notes, "Abundant grain and full granaries encouraged larger families and growing towns, which will consume more grain and weigh harder upon our public works in years to come.")
+		}
+	}
 	if famine {
 		freeBirthRate *= 0.50
 	}
@@ -907,7 +1400,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 	if p.LandPolicy == "favor_smallholders" {
 		smallBirthBonus = 0.003
 	}
-	slaveBirthRate := 0.021
+	slaveBirthRate := 0.021 + abundanceBirthBoost*0.35
 	slaveDeathRate := 0.019
 	if p.SlaveryPolicy == "expand_slavery" {
 		slaveDeathRate += 0.004
@@ -927,9 +1420,25 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 	deathsSlaves := nation.Slaves * slaveDeathRate
 
 	if !famine {
-		nation.Smallholders = math.Max(4.0, nation.Smallholders+birthsSmall-deathsSmall)
-		nation.UrbanFree = math.Max(2.0, nation.UrbanFree+birthsUrban-deathsUrban)
+		nation.Smallholders = math.Max(40.0, nation.Smallholders+birthsSmall-deathsSmall)
+		nation.UrbanFree = math.Max(20.0, nation.UrbanFree+birthsUrban-deathsUrban)
 		nation.Slaves = math.Max(0.0, nation.Slaves+birthsSlaves-deathsSlaves)
+		// Cheap abundant grain & crowded rural lands draw surplus country folk into the cities
+		ruralDensity := (nation.Smallholders + nation.Slaves) / math.Max(1.0, float64(max(1, nation.Provinces)))
+		migRate := 0.0
+		if abundanceBirthBoost >= 0.005 {
+			migRate += abundanceBirthBoost * 0.65
+		}
+		if ruralDensity > 240.0 {
+			migRate += math.Min(0.014, (ruralDensity-240.0)*0.00012)
+		}
+		if migRate > 0 && nation.Smallholders > 120.0 {
+			// Healthy, well-watered towns attract rural migrants; pestilent unsewered slums repel them
+			migRate *= Clamp(cov, 0.15, 1.15)
+			migrated := math.Min(nation.Smallholders-120.0, nation.Smallholders*migRate)
+			nation.Smallholders -= migrated
+			nation.UrbanFree += migrated
+		}
 	}
 	totalBirthsK, totalDeathsK := 0.0, famineDeathsK // in a famine, its toll is the whole count
 	if !famine {
@@ -957,7 +1466,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		latifundiaFrac += 0.008
 	}
 	if latifundiaFrac > 0 {
-		disp := math.Min(nation.Smallholders*latifundiaFrac, math.Max(0.0, nation.Smallholders-8.0))
+		disp := math.Min(nation.Smallholders*latifundiaFrac, math.Max(0.0, nation.Smallholders-80.0))
 		nation.Smallholders -= disp
 		nation.UrbanFree += disp * 0.92
 	}
@@ -973,7 +1482,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 			dispFrac = 0.018
 			stabDrop = 1.8
 		}
-		displaced := math.Min(nation.Smallholders*dispFrac, math.Max(0.0, nation.Smallholders-8.0))
+		displaced := math.Min(nation.Smallholders*dispFrac, math.Max(0.0, nation.Smallholders-80.0))
 		nation.Smallholders -= displaced
 		nation.UrbanFree += displaced * 0.85
 		nation.Stability = Clamp(nation.Stability-stabDrop, 0.0, 100.0)
@@ -999,8 +1508,8 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 	case "restrict_manumit":
 		// Free gradual share of domestic (non-foreign-captive) slaves, plus eligible foreign slaves held >= 3 yrs
 		domesticSlaves := math.Max(0.0, nation.Slaves-foreignSlavesK)
-		if domesticSlaves > 2.0 {
-			freedDom := math.Min(domesticSlaves-2.0, domesticSlaves*0.045)
+		if domesticSlaves > 20.0 {
+			freedDom := math.Min(domesticSlaves-20.0, domesticSlaves*0.045)
 			nation.Slaves = math.Max(0.0, nation.Slaves-freedDom)
 			nation.UrbanFree += freedDom * 0.55
 			nation.Smallholders += freedDom * 0.45
@@ -1211,7 +1720,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		lowTaxBonus = 6.0
 	}
 	aqStab := 2.5 * math.Min(1.0, cov)
-	if nation.UrbanFree > 40.0 && cov < 0.45 {
+	if nation.UrbanFree > 400.0 && cov < 0.45 {
 		aqStab -= 2.5
 	}
 	baseStab := 68.0 - nation.SlaveUnrest*0.25 - nation.AssimilationUnrest*0.75 - float64(g.CollapseStage)*4.5 + lowTaxBonus + aqStab

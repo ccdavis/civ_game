@@ -1331,8 +1331,8 @@ func TestMilitiaCapabilityVariesByDoctrineAndCountryAndRespectsFortyPercentCap(t
 	w := mustNewWorld(t, "veldria", "frontier", 42, 50)
 	v := w.Nations["veldria"]
 	vCap := v.EstimateMilitiaCapability("conquer_border")
-	if vCap.MaxPopFraction != 0.40 {
-		t.Fatalf("expected Veldria+Frontier to hit 40%% cap, got %.3f", vCap.MaxPopFraction)
+	if vCap.MaxPopFraction != MaxMilitiaPopFraction {
+		t.Fatalf("expected Veldria+Frontier to hit %.1f%% cap, got %.3f", MaxMilitiaPopFraction*100, vCap.MaxPopFraction)
 	}
 
 	// Changing doctrine away from Frontier lowers capability on the same country
@@ -1342,7 +1342,7 @@ func TestMilitiaCapabilityVariesByDoctrineAndCountryAndRespectsFortyPercentCap(t
 	vCarthCap := v.EstimateMilitiaCapability("conquer_border")
 	v.DoctrineID = "frontier"
 	if !(vCap.MaxPopFraction > vRomCap.MaxPopFraction && vRomCap.MaxPopFraction > vCarthCap.MaxPopFraction) {
-		t.Fatalf("frontier must outclass other doctrines: frontier=%.2f roman=%.2f carth=%.2f",
+		t.Fatalf("frontier must outclass other doctrines: frontier=%.3f roman=%.3f carth=%.3f",
 			vCap.MaxPopFraction, vRomCap.MaxPopFraction, vCarthCap.MaxPopFraction)
 	}
 	if !(vCap.Effectiveness > vRomCap.Effectiveness && vRomCap.Effectiveness > vCarthCap.Effectiveness) {
@@ -1350,24 +1350,24 @@ func TestMilitiaCapabilityVariesByDoctrineAndCountryAndRespectsFortyPercentCap(t
 			vCap.Effectiveness, vRomCap.Effectiveness, vCarthCap.Effectiveness)
 	}
 
-	// Non-frontier realms stay around 10-22% max and lower effectiveness
+	// Non-frontier realms stay around 1.0-2.5% max and lower effectiveness
 	for _, nid := range []string{"orestia", "thalassos", "solyma", "ardasha", "qart_melqart", "kratos"} {
 		nc := w.Nations[nid].EstimateMilitiaCapability("conquer_border")
-		if nc.MaxPopFraction > 0.25 {
-			t.Fatalf("%s militia cap %.2f should be <= 0.25", nid, nc.MaxPopFraction)
+		if nc.MaxPopFraction > 0.025 {
+			t.Fatalf("%s militia cap %.3f should be <= 0.025", nid, nc.MaxPopFraction)
 		}
 		if !(nc.Effectiveness < vCap.Effectiveness) {
 			t.Fatalf("%s militia effectiveness %.2f should be below Veldria+Frontier %.2f", nid, nc.Effectiveness, vCap.Effectiveness)
 		}
 	}
 
-	// Absolute 40% ceiling holds even on a 1-province capital last stand
+	// Absolute 4% ceiling holds even on a 1-province capital last stand
 	v.Provinces = 1
 	lastStand := v.EstimateMilitiaCapability("besiege_capital")
-	maxAllowed40 := int(v.FreePopulation() * 1000.0 * 0.40)
-	if lastStand.MaxPopFraction > 0.40 || lastStand.MaxTroops > maxAllowed40 {
-		t.Fatalf("militia exceeded 40%% absolute cap: frac=%.3f troops=%d max40=%d",
-			lastStand.MaxPopFraction, lastStand.MaxTroops, maxAllowed40)
+	maxAllowed := int(v.FreePopulation() * 1000.0 * MaxMilitiaPopFraction)
+	if lastStand.MaxPopFraction > MaxMilitiaPopFraction || lastStand.MaxTroops > maxAllowed {
+		t.Fatalf("militia exceeded %.1f%% absolute cap: frac=%.4f troops=%d max=%d",
+			MaxMilitiaPopFraction*100, lastStand.MaxPopFraction, lastStand.MaxTroops, maxAllowed)
 	}
 
 	// Cannot raise militia against a raid (only province conquest or capital siege)

@@ -2,6 +2,7 @@ package game
 
 import (
 	"encoding/xml"
+	"math"
 	"strings"
 	"testing"
 )
@@ -267,5 +268,83 @@ func TestConquestTransfersResourcesWorksAndShips(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(notesP, "\n"), "harbor coast") {
 		t.Fatalf("expected port conquest note to mention harbor coast, got: %v", notesP)
+	}
+}
+
+func TestConquestPopulationConservationSlavesAndProvShare(t *testing.T) {
+	// 1. Conquering a border province from slave-heavy Kratos shifts Smallholders, UrbanFree, AND domestic Slaves
+	//    with exact headcount conservation and realistic (<=12k) war captives.
+	w := mustNewWorld(t, "orestia", "roman", 55, 50)
+	atk := w.Nations["orestia"]
+	dfn := w.Nations["kratos"] // 320k farmers, 140k urban, 780k helots across 4 provinces
+	atk.Policy.CaptivePolicy = "hold_prisoners"
+	// Give Kratos 5k foreign slaves so we verify foreign captive cohorts are NOT swept into domestic slave transfer
+	dfn.Policy.CaptivePolicy = "enslave"
+	w.CaptureCivilians("kratos", "solyma", 5.0)
+
+	totalBefore := atk.TotalPopulation() + dfn.TotalPopulation()
+	dfnSlavesBefore := dfn.Slaves
+	atkSlavesBefore := atk.Slaves
+	dfnSmallBefore := dfn.Smallholders
+	atkSmallBefore := atk.Smallholders
+
+	w.Wars = append(w.Wars, MakePair("orestia", "kratos"))
+	camp := &Campaign{
+		ID: "C10", AttackerID: "orestia", DefenderID: "kratos",
+		Objective: "conquer_border", TroopsCommitted: 5000, Progress: 50.0,
+		Terrain: "pass", DistanceYears: 1, GeneralName: atk.General.Name,
+	}
+	w.Campaigns = append(w.Campaigns, camp)
+	ApplyBattleAndCampaignOutcome(w, camp, BattleResult{AttackerID: "orestia", DefenderID: "kratos", WinnerSide: "attacker", Terrain: "pass"}, NewRNG(55))
+
+	// Domestic helots transferred proportionally (~21% of 780k ~= 165k)
+	slavesTransferred := atk.Slaves - atkSlavesBefore
+	if !(slavesTransferred > 100.0 && RoundTo(dfnSlavesBefore-dfn.Slaves, 2) == RoundTo(slavesTransferred, 2)) {
+		t.Fatalf("expected domestic helots to shift accurately on border conquest: atk +%.1fk, dfn -%.1fk",
+			slavesTransferred, dfnSlavesBefore-dfn.Slaves)
+	}
+	// War captives stay realistic (<= 12k) and total population + held civilian captives is conserved exactly
+	civCaptives := w.GetCivilianCaptives("orestia", "kratos")
+	if !(civCaptives > 0 && civCaptives <= 12.0) {
+		t.Fatalf("expected realistic border-conquest war captives in (0, 12k], got %.2fk", civCaptives)
+	}
+	totalAfter := atk.TotalPopulation() + dfn.TotalPopulation() + civCaptives
+	if math.Abs(totalAfter-totalBefore) > 0.02 {
+		t.Fatalf("population not conserved on border conquest: before=%.3fk after+captives=%.3fk", totalBefore, totalAfter)
+	}
+	if !(atk.Smallholders > atkSmallBefore+40.0 && dfn.Smallholders < dfnSmallBefore-40.0) {
+		t.Fatalf("expected farmers to shift accurately: atk %.1f->%.1f dfn %.1f->%.1f",
+			atkSmallBefore, atk.Smallholders, dfnSmallBefore, dfn.Smallholders)
+	}
+
+	// 2. provShare scaling: losing 1 of 2 provinces shifts roughly twice the share of farmers as losing 1 of 4
+	w2 := mustNewWorld(t, "orestia", "roman", 56, 50)
+	w4 := mustNewWorld(t, "orestia", "roman", 56, 50)
+	w2.Nations["kratos"].Provinces = 2
+	w4.Nations["kratos"].Provinces = 4
+	w2.Wars = append(w2.Wars, MakePair("orestia", "kratos"))
+	w4.Wars = append(w4.Wars, MakePair("orestia", "kratos"))
+	c2 := &Campaign{ID: "C2", AttackerID: "orestia", DefenderID: "kratos", Objective: "conquer_border", TroopsCommitted: 5000, Progress: 50.0, Terrain: "pass", DistanceYears: 1}
+	c4 := &Campaign{ID: "C4", AttackerID: "orestia", DefenderID: "kratos", Objective: "conquer_border", TroopsCommitted: 5000, Progress: 50.0, Terrain: "pass", DistanceYears: 1}
+	w2.Campaigns, w4.Campaigns = []*Campaign{c2}, []*Campaign{c4}
+	f2Before, f4Before := w2.Nations["kratos"].Smallholders, w4.Nations["kratos"].Smallholders
+	ApplyBattleAndCampaignOutcome(w2, c2, BattleResult{AttackerID: "orestia", DefenderID: "kratos", WinnerSide: "attacker", Terrain: "pass"}, NewRNG(56))
+	ApplyBattleAndCampaignOutcome(w4, c4, BattleResult{AttackerID: "orestia", DefenderID: "kratos", WinnerSide: "attacker", Terrain: "pass"}, NewRNG(56))
+	loss2 := f2Before - w2.Nations["kratos"].Smallholders
+	loss4 := f4Before - w4.Nations["kratos"].Smallholders
+	if !(loss2 > loss4*1.75) {
+		t.Fatalf("losing 1 of 2 provinces should shift ~2x as many farmers as losing 1 of 4: loss2=%.1fk vs loss4=%.1fk", loss2, loss4)
+	}
+
+	// 3. ConquerRealm also annexes surviving capital public works (with war ruin)
+	wFin := mustNewWorld(t, "orestia", "roman", 57, 50)
+	atkF, dfnF := wFin.Nations["orestia"], wFin.Nations["kratos"]
+	dfnF.Provinces = 1
+	capBefore := atkF.Greer.Capital
+	wasteBefore := atkF.Greer.Waste
+	ConquerRealm(wFin, atkF, dfnF)
+	if !(atkF.Greer.Capital > capBefore+5.0 && atkF.Greer.Waste > wasteBefore) {
+		t.Fatalf("ConquerRealm should annex surviving capital works with war ruin: cap %.1f->%.1f waste %.1f->%.1f",
+			capBefore, atkF.Greer.Capital, wasteBefore, atkF.Greer.Waste)
 	}
 }

@@ -456,10 +456,11 @@ func giftNote(world *WorldState, from, to *Nation) string {
 }
 
 func proposeTradeToPlayer(world *WorldState, nation, player *Nation, prompt EnvoyPromptFn) []string {
+	tr := EvaluateTradeWith(world, player.ID, nation.ID)
 	accepted := askEnvoy(prompt, EnvoyProposal{
 		Kind: "trade", FromID: nation.ID,
 		Title:  "A proposal of trade",
-		Text:   fmt.Sprintf("Envoys from %s propose a pact of trade. Merchants would pass freely between our ports and markets, bringing coin and grain to both realms each year so long as peace holds between us.", nation.Name),
+		Text:   fmt.Sprintf("Envoys from %s propose a pact of trade. %s", nation.Name, tr.Summary),
 		Accept: "Sign the trade pact",
 		Refuse: "Decline",
 	})

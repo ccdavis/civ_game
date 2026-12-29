@@ -217,11 +217,11 @@ func (c *CLI) setupNewGame(seed *int64) bool {
 			"  [%d] %s — Capital: %s (%s)\n"+
 				"      Region: %s\n"+
 				"      %s\n"+
-				"      Provinces: %d | Pop: %.0fk (Slaves %.0f%%, Monetized %.0f%%) | Soil %.0f | Capital %.0f | Native Doctrine: %s\n"+
+				"      Provinces: %d | Pop: %s (Slaves %.0f%%, Monetized %.0f%%) | Soil %.0f | Capital %.0f | Native Doctrine: %s\n"+
 				"      Faith: %s (Inf %.0f) | Traits: Attractive %d/10 | Friendly %d/10 | Warlike %d/10 | Industrious %d/10 | Cunning %d/10\n\n",
 			i+1, c.Style.Bold(n.Name), n.Capital, n.CurrencyName,
 			n.RegionDesc, n.SocietyDesc,
-			n.Provinces, n.TotalPopulation(), n.SlaveRatio()*100, n.Monetization*100,
+			n.Provinces, game.FormatPopK(n.TotalPopulation()), n.SlaveRatio()*100, n.Monetization*100,
 			n.Greer.SoilFertility, n.Greer.Capital, doc.Name,
 			relSpec.ShortName, defRel.PriesthoodInfluence,
 			n.Attractiveness, n.Friendliness, n.Warlikeness, n.Industriousness, n.Guile,
@@ -444,8 +444,8 @@ func (c *CLI) printBanner(w *game.WorldState, p *game.Nation) {
 	}
 	c.printf("  Treasury: %s (%+.0f/yr, Purity %.0f%%) | Grain: %s\n",
 		c.Style.Gold(fmt.Sprintf("%.0f %s", p.Treasury, p.CurrencyName)), displayCoinNet, p.CoinPurity*100, grainStr)
-	c.printf("  Pop: %.0fk [Farmers %.0fk | Urban %.0fk | Slaves %.0fk (%.0f%%)] | Estates: %.0f%% | Monetized: %.0f%%\n",
-		p.TotalPopulation(), p.Smallholders, p.UrbanFree, p.Slaves, p.SlaveRatio()*100, p.EstateShare*100, p.Monetization*100)
+	c.printf("  Pop: %s [Farmers %s | Urban %s | Slaves %s (%.0f%%)] | Estates: %.0f%% | Monetized: %.0f%%\n",
+		game.FormatPopK(p.TotalPopulation()), game.FormatPopK(p.Smallholders), game.FormatPopK(p.UrbanFree), game.FormatPopK(p.Slaves), p.SlaveRatio()*100, p.EstateShare*100, p.Monetization*100)
 	displaySurplus := g.LastSurplus
 	if math.Abs(displaySurplus) < 0.05 {
 		displaySurplus = 0
@@ -744,13 +744,15 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 		if gb.PrisonerNeed >= 0.05 {
 			prisStr = fmt.Sprintf(" - Prisoners %.1fk", gb.PrisonerNeed)
 		}
-		c.printf("  Est. Grain/yr: Harvest +%.1fk + Trade/Sea +%.1fk - Pop %.1fk - Army %.1fk%s = %s (Stores: %.0f/%.0fk)%s\n",
+		c.printf("  Est. Grain/yr: Harvest +%.1fk | Trade/Sea %+.1fk - Pop %.1fk - Army %.1fk%s = %s (Stores: %.0f/%.0fk)%s\n",
 			gb.Harvest, gb.TradeInflow, gb.PopNeed, gb.ArmyNeed, prisStr, netStr, p.GrainStores, p.GranaryCapacity(), weatherHint)
 		if math.Round(gb.WarDisruptionPct) >= 1 {
 			c.println(c.Style.Gold(fmt.Sprintf("    (War & mobilization currently disrupt domestic harvests by -%.0f%%.)", math.Round(gb.WarDisruptionPct))))
 		}
 		if gb.Net < 0 || p.GrainStores < 30.0 {
-			c.println(c.Style.Dim("    Food levers: Buy Grain [6], Invest in Farmlands [7], sign Trade Pacts, research Agronomy, restore Coin Purity, end wars, or disband excess troops."))
+			c.println(c.Style.Dim("    Food levers: Buy Grain [6], Invest in Farmlands [7], sign Trade Pacts with surplus realms, research Agronomy, end wars, or disband excess troops."))
+		} else if p.GrainStores >= p.GranaryCapacity()*0.88 && gb.Net >= 15.0 {
+			c.println(c.Style.Dim("    Surplus levers: Sell Excess Grain [10], Build Public Granaries [11], or sign Trade Pacts with grain-hungry realms."))
 		}
 		agDone := ""
 		if slices.Contains(w.TurnActionsUsed, "ag_invest") {
@@ -759,6 +761,10 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 		festDone := ""
 		if slices.Contains(w.TurnActionsUsed, "festival") {
 			festDone = c.Style.Dim(" (done this yr)")
+		}
+		granDone := ""
+		if slices.Contains(w.TurnActionsUsed, "build_granaries") {
+			granDone = c.Style.Dim(" (done this yr)")
 		}
 		works := game.ReportOnWorks(w, p)
 		worksNote := "upkeep covered"
@@ -780,6 +786,9 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 		c.printf("  [7] Invest in Farmlands & Irrigation (50 coin, 2 timber -> +6 soil & farm plots; 1/yr)%s\n", agDone)
 		c.printf("  [8] Hold Civic Festivals & Relief (55 coin, 12k grain -> +8 Stability, -4 Unrest; 1/yr)%s\n", festDone)
 		c.printf("  [9] Captives & Prisoners (Policy: %s; Enslave / Free Eligible)\n", c.Style.Bold(pol.CaptivePolicy))
+		c.printf("  [10] Sell Excess Grain (unload surplus for coin; have %.0fk stored)\n", p.GrainStores)
+		c.printf("  [11] Build Public Granaries (%.0f coin, %.1f timber -> +%.0fk storage apart from works; %d/%d built; 1/yr)%s\n",
+			game.GranaryBuildCoin, game.GranaryBuildTimber, game.GranaryStoragePerComplex, p.Granaries, game.MaxDedicatedGranaries, granDone)
 		c.println("  [0] Back to Council")
 
 		switch strings.ToLower(c.Ask("Change policy: ")) {
@@ -831,6 +840,19 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 			c.printResult(game.HoldCivicFestival(p, w))
 		case "9":
 			c.menuCaptives(w, p)
+		case "10":
+			if note := game.GrainMarketNote(p, w); note != "" {
+				c.println(c.Style.Gold("  " + note))
+			}
+			_, p20, avg20, _ := game.QuoteGrainSale(p, w, 20.0)
+			raw := c.Ask(fmt.Sprintf("Sell how much grain in thousands (e.g. 20, 40, 80; 20k fetches ~%.0f %s [%.2f/k])? ", p20, p.CurrencyName, avg20))
+			amt, err := strconv.ParseFloat(raw, 64)
+			if err != nil {
+				continue
+			}
+			c.printResult(game.SellGrain(p, w, amt))
+		case "11":
+			c.printResult(game.BuildGranaries(p, w))
 		}
 	}
 }
@@ -1796,8 +1818,8 @@ func (c *CLI) menuDiplomacy(w *game.WorldState, p *game.Nation) {
 				tagStr = " [" + strings.Join(tags, ", ") + "]"
 			}
 			st := stages[min(n.Greer.CollapseStage, len(stages)-1)]
-			c.printf("  [%d] %-13s | Rel:%+4d | Prov:%d | Pop:%4.0fk | Army:%6s | Ships:%2d | State:%-12s%s\n",
-				i+1, n.ShortName, rel, n.Provinces, n.TotalPopulation(), game.FormatComma(n.StandingTroops), n.Fleet, st, tagStr)
+			c.printf("  [%d] %-13s | Rel:%+4d | Prov:%d | Pop:%6s | Army:%6s | Ships:%2d | State:%-12s%s\n",
+				i+1, n.ShortName, rel, n.Provinces, game.FormatPopK(n.TotalPopulation()), game.FormatComma(n.StandingTroops), n.Fleet, st, tagStr)
 		}
 
 		target, ok := c.PickIndexed("Select nation to engage (or 0 to go back): ", others)
@@ -1932,9 +1954,15 @@ func (c *CLI) menuDiplomacy(w *game.WorldState, p *game.Nation) {
 			opts = append(opts, "  [m] March Against Them", "  [c] Hear of Their City", "  [0] Back")
 			c.println(strings.Join(opts, "\n"))
 		} else {
+			tr := game.EvaluateTradeWith(w, p.ID, target.ID)
+			if tr.Summary != "" {
+				c.println(c.Style.Cyan("  Trade Envoys: " + tr.Summary))
+			}
 			opts := []string{fmt.Sprintf("  [1] Send Diplomatic Gifts (40 coin, 1/yr)%s", giftDone)}
 			if !w.HasTradePact(p.ID, target.ID) {
-				opts = append(opts, "  [2] Propose Trade Pact (coin & grain)")
+				opts = append(opts, fmt.Sprintf("  [2] Propose Trade Pact (%s; %+.0f %s/yr est.)", tr.ShortTag, tr.NetCoin, p.CurrencyName))
+			} else {
+				opts = append(opts, fmt.Sprintf("  [2] End Trade Pact (currently %s; cools relations)", tr.ShortTag))
 			}
 			if !w.IsAllied(p.ID, target.ID) {
 				opts = append(opts, "  [3] Propose Defensive Alliance (need Rel >= 35)")
@@ -1979,6 +2007,12 @@ func (c *CLI) menuDiplomacy(w *game.WorldState, p *game.Nation) {
 			"9": "peace_demand",
 		}
 		if actionName, ok := actMap[act]; ok {
+			if actionName == "trade" && !atWarNow && w.HasTradePact(p.ID, target.ID) {
+				if strings.ToLower(c.Ask(fmt.Sprintf("End your trade pact with %s? This halts bilateral convoys and cools relations. (y/n): ", target.ShortName))) != "y" {
+					continue
+				}
+				actionName = "cancel_trade"
+			}
 			if actionName == "declare_war" && truceLeft == 0 && !atWarNow &&
 				strings.ToLower(c.Ask(fmt.Sprintf("Declare war on %s? Their allies may join them. (y/n): ", target.ShortName))) != "y" {
 				continue
@@ -2563,7 +2597,7 @@ func (c *CLI) showLedger(w *game.WorldState, p *game.Nation) {
 		displayGrainEstNet = 0
 	}
 	harvestStr := fmt.Sprintf("+%.1fk", gb.Harvest)
-	tradeStr := fmt.Sprintf("+%.1fk", gb.TradeInflow)
+	tradeStr := fmt.Sprintf("%+.1fk", gb.TradeInflow)
 	needStr := fmt.Sprintf("-%.1fk", gb.TotalNeed)
 	netLedgerStr := fmt.Sprintf("%+.1fk/yr", displayGrainEstNet)
 	warHitStr := "0%"
@@ -2593,17 +2627,17 @@ func (c *CLI) showLedger(w *game.WorldState, p *game.Nation) {
 			"    Virgin Land:    %5.1f/100  (frontier topsoil buffer; helps soil recover)\n"+
 			"  Food & Grain Balance (Est. Annual at Normal Weather):\n"+
 			"    Domestic Harvest:   %7s  (farmers + slaves, Soil %.0f, Agronomy Lv.%d, War hit %s)\n"+
-			"    Trade & Sea Food:   %7s  (Trade Pacts +%.1fk at %.0f%% purity + Fisheries +%.1fk)\n"+
+			"    Trade & Sea Food:   %7s  (Trade Pacts %+.1fk [%+.0f coin] + Fisheries +%.1fk)\n"+
 			"    Consumption:        %7s  (Population -%.1fk | Army Rations -%.1fk%s)\n"+
-			"    Estimated Net:      %10s  (Granaries: %.0f/%.0fk)\n"+
+			"    Estimated Net:      %10s  (Granaries: %.0f/%.0fk; %d dedicated storehouses)\n"+
 			"  Civic Infrastructure & Maintenance:\n"+
 			"    Active Capital:         %6.1f  | Ruined / Neglected: %6.1f\n"+
 			"    Public Works Networks:  Roads %.1f | Canals %.1f | Aqueducts %.1f (%.0f%% urban water) | Harbors %.1f | Focus: %s\n"+
 			"    Est. Production:        %6.1f  (Agrarian %.1f | Craft %.1f | Capital %.1f | Trade %.1f; Stab x%.2f)\n"+
-			"    Est. Maintenance:       %6.1f  (Base Cap %.1f | Complexity Drag %.1f | Military %.1f; Depletion +%.0f%%)\n"+
+			"    Est. Maintenance:       %6.1f  (Base Cap %.1f | Complexity Drag %.1f | Pop Strain %.1f | Military %.1f; Depletion +%.0f%%)\n"+
 			"    Last Year Actual:       Output %5.1f vs Maint %5.1f (%+5.1f) | Crisis Streak: %d | Decline Stage: %d\n"+
 			"  Demographics, Military Service & Social Structure:\n"+
-			"    Smallholders: %.1fk | Urban Free: %.1fk | Slaves: %.1fk (%.1f%%; Foreign Slaves: %.1fk, Restive: %.1fk, Elig. Free: %.1fk)\n"+
+			"    Smallholders: %s | Urban Free: %s | Slaves: %s (%.1f%%; Foreign Slaves: %.1fk, Restive: %.1fk, Elig. Free: %.1fk)\n"+
 			"    Last Year Vital Stats:  Births +%.1fk | Deaths -%.1fk | Assimilation Unrest: %.1f\n"+
 			"    Military Service:       %s (%s short-term, %s career | Avg %.1f yrs, Vet +%.0f%% | Sustainable ~%s)%s\n"+
 			"    Home Militia Capacity:  Province max %s / Capital max %s (%.0f%% pop cap | Train %.0f, Eff %.0f%% | Active: %s)\n"+
@@ -2613,15 +2647,15 @@ func (c *CLI) showLedger(w *game.WorldState, p *game.Nation) {
 			"    Large-Estate Land Share: %.1f%% | Economy Monetized: %.1f%% | Coin Purity: %.0f%%\n\n",
 		g.SoilFertility, g.Forests, g.MineReserves, g.VirginLand,
 		harvestStr, g.SoilFertility, p.Tech.Agronomy, warHitStr,
-		tradeStr, gb.TradePactsGrain, p.CoinPurity*100, gb.Fisheries,
+		tradeStr, gb.TradePactsGrain, gb.TradePactsCoin, gb.Fisheries,
 		needStr, gb.PopNeed, gb.ArmyNeed, prisConsStr,
-		netLedgerStr, p.GrainStores, p.GranaryCapacity(),
+		netLedgerStr, p.GrainStores, p.GranaryCapacity(), p.Granaries,
 		g.Capital, g.Waste,
 		g.Roads, g.Canals, g.Aqueducts, game.AqueductCoverage(p)*100, g.Harbors, p.Policy.WorksFocus,
 		greerBD.Production, greerBD.OutAgrarian, greerBD.OutCraft, greerBD.OutCapital, greerBD.OutTrade, greerBD.StabMult,
-		greerBD.Maintenance, greerBD.MaintBase, greerBD.MaintComplexity, greerBD.MaintMilitary, greerBD.DepletionOverheadPct,
+		greerBD.Maintenance, greerBD.MaintBase, greerBD.MaintComplexity, greerBD.MaintPopStrain, greerBD.MaintMilitary, greerBD.DepletionOverheadPct,
 		g.LastProduction, g.LastMaintenance, displayLedgerSurplus, g.CrisisStreak, g.CollapseStage,
-		p.Smallholders, p.UrbanFree, p.Slaves, p.SlaveRatio()*100, forSlavesL, restiveL, eligSlavesL,
+		game.FormatPopK(p.Smallholders), game.FormatPopK(p.UrbanFree), game.FormatPopK(p.Slaves), p.SlaveRatio()*100, forSlavesL, restiveL, eligSlavesL,
 		p.LastBirthsK, p.LastDeathsK, p.AssimilationUnrest,
 		p.ServiceTerm, game.FormatComma(p.ShortTermTroopCount()), game.FormatComma(p.CareerTroopCount()),
 		p.AverageServiceYears(), p.VeteranCombatBonus()*100, game.FormatComma(p.SustainableTroops(w)),

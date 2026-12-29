@@ -178,7 +178,7 @@ func (c *canvas) bandedRocks(d *dice) {
 
 func (c *canvas) houses(v City, d *dice) {
 	n := v.Nation
-	count := int(math.Max(6, math.Min(24, v.People/7)))
+	count := int(math.Max(6, math.Min(24, v.People/70)))
 	c.shape("M250 168C300 120 400 108 470 110C560 110 640 128 664 168Z", "hill")
 	for row := range 2 {
 		for i := range count / 2 {

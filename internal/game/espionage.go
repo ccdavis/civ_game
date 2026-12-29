@@ -452,7 +452,7 @@ func runCovertOperation(world *WorldState, actorID, targetID, opID string, rng *
 			stabDmg := rng.Uniform(7.0, 12.0)
 			target.Stability = Clamp(target.Stability-stabDmg, 0.0, 100.0)
 			slaveMsg := ""
-			if target.Slaves >= 5.0 {
+			if target.Slaves >= 50.0 {
 				unrestAdd := rng.Uniform(8.0, 15.0)
 				target.SlaveUnrest = Clamp(target.SlaveUnrest+unrestAdd, 0.0, 100.0)
 				slaveMsg = fmt.Sprintf(" and inflamed servile unrest (+%.0f, now %.0f)", unrestAdd, target.SlaveUnrest)

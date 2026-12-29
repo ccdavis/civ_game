@@ -446,6 +446,11 @@ var orders = map[string]orderHandler{
 	}) UIState {
 		return g.BuyGrain(q.AmountK)
 	}),
+	"domestic/sell-grain": as(func(g *GameSession, q struct {
+		AmountK float64 `json:"amount_k"`
+	}) UIState {
+		return g.SellGrain(q.AmountK)
+	}),
 	"tech": as(func(g *GameSession, q struct {
 		Focus     string `json:"focus"`
 		Patronage string `json:"patronage"`

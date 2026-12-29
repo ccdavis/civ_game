@@ -69,8 +69,8 @@ func RenderASCIIMap(world *WorldState) string {
 			warStr = " | WAR: " + strings.Join(warNames, ", ")
 		}
 		lines = append(lines, fmt.Sprintf(
-			"  [%s] %-13s Prov:%d  Pop:%5.0fk  Cap:%4.0f (%-12s)%s",
-			marker, n.ShortName, n.Provinces, n.TotalPopulation(), n.Greer.Capital, stage, warStr,
+			"  [%s] %-13s Prov:%d  Pop:%6s  Cap:%4.0f (%-12s)%s",
+			marker, n.ShortName, n.Provinces, FormatPopK(n.TotalPopulation()), n.Greer.Capital, stage, warStr,
 		))
 	}
 
@@ -838,7 +838,7 @@ func RenderSVGMap(world *WorldState) string {
 			if !n.Alive {
 				sub = fmt.Sprintf("%s (Collapsed)", c.capName)
 			} else {
-				sub = fmt.Sprintf("%s (%d prov, %.0fk)", c.capName, n.Provinces, n.TotalPopulation())
+				sub = fmt.Sprintf("%s (%d prov, %s)", c.capName, n.Provinces, FormatPopK(n.TotalPopulation()))
 			}
 		}
 
@@ -1047,8 +1047,8 @@ func RenderSVGMap(world *WorldState) string {
     <rect x="56" y="0" width="28" height="4.5" fill="#4a311b" stroke="#4a311b" stroke-width="0.6" />
     <rect x="84" y="0" width="28" height="4.5" fill="#f7edd6" stroke="#4a311b" stroke-width="0.6" />
     <text x="0" y="-4" text-anchor="middle" font-family="Georgia, serif" font-size="8.8" fill="#2c1d10">0</text>
-    <text x="56" y="-4" text-anchor="middle" font-family="Georgia, serif" font-size="8.8" fill="#2c1d10">100</text>
-    <text x="112" y="-4" text-anchor="middle" font-family="Georgia, serif" font-size="8.8" fill="#2c1d10">200</text>
+    <text x="56" y="-4" text-anchor="middle" font-family="Georgia, serif" font-size="8.8" fill="#2c1d10">25</text>
+    <text x="112" y="-4" text-anchor="middle" font-family="Georgia, serif" font-size="8.8" fill="#2c1d10">50</text>
     <text x="56" y="13" text-anchor="middle" font-family="Georgia, serif" font-size="8.8" font-style="italic" fill="#4a3320">Leagues</text>
   </g>
 

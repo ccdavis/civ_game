@@ -181,20 +181,37 @@
     }
 
     if (state.sub === "granary") {
-      const price = (amt) => `Costs about ${int(amt * p.grain_price_k)} ${p.currency_name}`;
       const tightBlockade = p.is_island && p.blockade_severity_pct >= 55;
+      const buyPrice = (amt) => `Costs about ${int(amt * p.grain_price_k)} ${p.currency_name}`;
+      const sellNote = (amt, coin) => {
+        if (tightBlockade) return "Merchant grain ships cannot slip past the naval blockade.";
+        if (p.grain_stores < 1) return "Granaries are empty.";
+        const actual = Math.min(amt, p.grain_stores);
+        return `Brings about ${int(coin)} ${p.currency_name}${actual < amt ? ` (sells remaining ${kilo(actual)})` : ""}`;
+      };
       const ranBlockade = used(p, "blockade_grain");
+      const builtGran = used(p, "build_granaries");
+      const maxGran = p.granaries >= (p.max_granaries || 12);
       const blockadeBanner = tightBlockade
-        ? `<div class="said bad">Warships of ${esc(p.blockader_name || "the enemy")} tightly blockade our ports; blockade-runners can slip at most one 25k grain cargo past the patrols this year, at inflated prices.</div>`
+        ? `<div class="said bad">Warships of ${esc(p.blockader_name || "the enemy")} tightly blockade our ports; blockade-runners can slip at most one 25k grain cargo past the patrols this year, and grain exports cannot sail.</div>`
         : (p.blockade_severity_pct >= 15 && p.blockader_name
-          ? `<div class="said warn">Enemy warships off our coast have driven up the cost of imported grain.</div>` : "");
+          ? `<div class="said warn">Enemy warships off our coast have driven up the cost of imported grain and hurt export prices.</div>` : "");
+      const marketBanner = p.grain_market_note
+        ? `<div class="said ${p.grain_market_note.includes("glutted") ? "warn" : ""}">${esc(p.grain_market_note)}</div>` : "";
+      const granStatus = `The granaries hold ${kilo(p.grain_stores)} of ${kilo(p.granary_capacity)} (${p.granaries > 0 ? `${p.granaries} dedicated ${p.granaries === 1 ? "storehouse" : "storehouses"} built` : "no extra storehouses built yet"}), ${p.grain_est_net >= 0 ? "gaining" : "losing"} about ${kilo(Math.abs(p.grain_est_net))} a year.${p.grain_trade_pacts <= -2 ? ` Trade pacts currently carry ${kilo(-p.grain_trade_pacts)} surplus grain abroad for coin.` : p.grain_trade_pacts >= 2 ? ` Trade pacts currently bring in ${kilo(p.grain_trade_pacts)} grain.` : ""}`;
       return doorPage(ui, {
-        title: "Granary and festival", who, status,
-        body: `${blockadeBanner}<div role="list" class="choices">
-          ${choice({ key: key(), label: "Buy 20k grain", note: tightBlockade && ranBlockade ? "Blockade-runners already brought a cargo this year." : price(20), act: "buyGrain", a: 20, disabled: tightBlockade && ranBlockade, cls: "opt" })}
-          ${choice({ key: key(), label: "Buy 40k grain", note: tightBlockade ? "Too large a convoy to slip past the naval blockade." : price(40), act: "buyGrain", a: 40, disabled: tightBlockade, cls: "opt" })}
-          ${choice({ key: key(), label: "Buy 80k grain", note: tightBlockade ? "Too large a convoy to slip past the naval blockade." : price(80), act: "buyGrain", a: 80, disabled: tightBlockade, cls: "opt" })}
+        title: "Granary and festival", who, status: granStatus,
+        body: `${blockadeBanner}${marketBanner}<h2 class="group-title">Storehouses and relief</h2><div role="list" class="choices">
+          ${choice({ key: key(), label: "Build public granaries", note: builtGran ? "New granaries were already built this year." : maxGran ? "Public granaries have reached their fullest extent." : `${int(p.granary_build_coin || 40)} ${p.currency_name} and 1.5 timber. Adds +${kilo(p.granary_build_gain || 60)} grain storage apart from other public works, with modest upkeep.`, act: "domestic", a: "build_granaries", disabled: builtGran || maxGran, cls: "opt" })}
           ${choice({ key: key(), label: "Hold a festival", note: used(p, "festival") ? "Held this year." : "55 coin and 12k grain. Restores civic spirit and eases servile unrest.", act: "domestic", a: "festival", disabled: used(p, "festival"), cls: "opt" })}
+        </div><h2 class="group-title">Sell excess grain</h2><div role="list" class="choices">
+          ${choice({ key: key(), label: "Sell 20k grain", note: sellNote(20, p.grain_sell_20_coin), act: "sellGrain", a: 20, disabled: tightBlockade || p.grain_stores < 1, cls: "opt" })}
+          ${choice({ key: key(), label: "Sell 40k grain", note: sellNote(40, p.grain_sell_40_coin), act: "sellGrain", a: 40, disabled: tightBlockade || p.grain_stores < 20, cls: "opt" })}
+          ${choice({ key: key(), label: "Sell 80k grain", note: sellNote(80, p.grain_sell_80_coin), act: "sellGrain", a: 80, disabled: tightBlockade || p.grain_stores < 40, cls: "opt" })}
+        </div><h2 class="group-title">Buy grain</h2><div role="list" class="choices">
+          ${choice({ key: key(), label: "Buy 20k grain", note: tightBlockade && ranBlockade ? "Blockade-runners already brought a cargo this year." : buyPrice(20), act: "buyGrain", a: 20, disabled: tightBlockade && ranBlockade, cls: "opt" })}
+          ${choice({ key: key(), label: "Buy 40k grain", note: tightBlockade ? "Too large a convoy to slip past the naval blockade." : buyPrice(40), act: "buyGrain", a: 40, disabled: tightBlockade, cls: "opt" })}
+          ${choice({ key: key(), label: "Buy 80k grain", note: tightBlockade ? "Too large a convoy to slip past the naval blockade." : buyPrice(80), act: "buyGrain", a: 80, disabled: tightBlockade, cls: "opt" })}
         </div>`,
       });
     }
@@ -211,13 +228,14 @@
         ${choice({ key: key(), label: "Land and farms", note: K.cap(landWords[pol.land_policy]), act: "sub", a: "land" })}
         ${choice({ key: key(), label: "Roads and public works", note: `${K.cap(worksWords[pol.capital_stance])}. ${{ good: "Upkeep is covered", warn: "Upkeep is only just covered", bad: "They are falling into ruin" }[p.works.tone]}`, act: "sub", a: "works" })}
         ${choice({ key: key(), label: "Slavery and captives", note: `${slaveWords[pol.slavery_policy]}, captives ${pol.captive_policy === "hold_prisoners" ? "held in camps" : "enslaved"}`, act: "sub", a: "slavery" })}
-        ${choice({ key: key(), label: "Granary and festival", note: "Buy grain, calm the people", act: "sub", a: "granary" })}
+        ${choice({ key: key(), label: "Granary and festival", note: "Build granaries, buy or sell grain, calm the people", act: "sub", a: "granary" })}
       </div>`,
     });
   }
 
   actions.policy = (d) => post("domestic/policy", { field: d.a, value: d.b });
   actions.buyGrain = (d) => post("domestic/buy-grain", { amount_k: Number(d.a) });
+  actions.sellGrain = (d) => post("domestic/sell-grain", { amount_k: Number(d.a) });
   actions.domestic = (d) => post("domestic/action", d.b ? { action: d.a, value: d.b } : { action: d.a });
 
   // ======================================================================
@@ -681,7 +699,7 @@
     if (!n.alive) return "Fallen";
     const bits = [n.at_war ? "At war with us" : K.cap(words.relation(n.relation))];
     if (n.is_allied) bits.push("our ally");
-    else if (n.has_trade) bits.push("trading with us");
+    if (n.has_trade) bits.push(n.trade_short_tag ? `trading with us (${n.trade_short_tag})` : "trading with us");
     if (n.truce_years > 0) bits.push(`truce for ${n.truce_years} more ${n.truce_years === 1 ? "year" : "years"}`);
     if (n.target_holds_priests > 0) bits.push(`holds ${n.target_holds_priests} of our priests`);
     return bits.join(", ");
@@ -726,9 +744,12 @@
           pe.WhiteScore >= 12 ? choice({ key: key(), label: "Dictate terms as the victor", note: "They are beaten badly enough to pay us for peace.", act: "diplomacy", a: "peace_demand", cls: "opt" }) : "",
         ];
       } else {
+        const tradeBtn = t.has_trade
+          ? sureChoice({ key: key(), label: "End the trade pact", note: "Halts bilateral grain and merchant convoys and cools relations.", act: "diplomacy", a: "cancel_trade", cls: "opt" }, `cancel_trade:${t.id}`)
+          : choice({ key: key(), label: "Propose a trade pact", note: t.trade_short_tag ? `${K.cap(t.trade_short_tag)} (${K.signed(t.trade_net_coin)} ${p.currency_name}/yr est.).` : "Exchanges surplus grain and goods for coin.", act: "diplomacy", a: "trade", cls: "opt" });
         rows = [
           choice({ key: key(), label: "Send gifts", note: t.gift_used ? "Sent this year." : "40 coin. Warms them toward us.", act: "diplomacy", a: "gift", disabled: t.gift_used, cls: "opt" }),
-          choice({ key: key(), label: "Propose a trade pact", note: t.has_trade ? "Already in force." : "Brings coin and grain to both sides.", act: "diplomacy", a: "trade", disabled: t.has_trade, cls: "opt" }),
+          tradeBtn,
           choice({ key: key(), label: "Propose an alliance", note: t.is_allied ? "Already in force." : "Each defends the other. They must be friendly toward us first.", act: "diplomacy", a: "alliance", disabled: t.is_allied, cls: "opt" }),
           t.truce_years > 0
             ? choice({ key: key(), label: "Declare war", note: `A truce binds us for ${t.truce_years} more ${t.truce_years === 1 ? "year" : "years"}.`, disabled: true, cls: "opt" })
@@ -739,9 +760,10 @@
       if (t.target_holds_priests > 0) captives.push(`they hold ${t.target_holds_priests} of our priests`);
       if (t.target_holds_mil > 0) captives.push(`they hold ${int(t.target_holds_mil)} of our soldiers`);
       if (t.player_holds_mil > 0 || t.player_holds_priests > 0 || t.player_holds_civ >= 0.05) captives.push("we hold captives of theirs");
+      const tradeBox = (!t.at_war && t.trade_summary) ? `<div class="said">${esc(t.trade_summary)}</div>` : "";
       return doorPage(ui, {
         picture: `city-${t.id}`, title: t.name, who: `${t.capital}. ${t.faith_short_name}${faith ? `, ${faith}` : ""}.`, status,
-        body: `<div role="list" class="choices">
+        body: `${tradeBox}<div role="list" class="choices">
           ${rows.join("")}
           ${t.has_captives ? choice({ key: key(), label: "Ransom and exchange captives", note: K.cap(captives.join("; ")) || "Captives are held", act: "sub", a: "ransom", cls: "opt" }) : ""}
           ${choice({ key: key(), label: "Spies and sabotage", note: t.covert_used ? "Agents were already sent this year." : "Work against them in secret, at some risk.", act: "sub", a: "covert", cls: "opt" })}

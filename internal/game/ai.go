@@ -43,7 +43,7 @@ func RunAIDomesticPolicy(nation *Nation, world *WorldState, rng *RNG) []string {
 	if p.CapitalStance == "retrench" {
 		// Pick the largest non-critical network to scale back first
 		critical := map[string]bool{
-			"aqueducts": nation.UrbanFree >= 35.0 && cov < 0.95,
+			"aqueducts": nation.UrbanFree >= 350.0 && cov < 0.95,
 			"canals":    g.SoilFertility < 72.0 || world.ClimatePhase == "Arid Drift",
 			"harbors":   nation.IsCoastal && len(world.TradePartnersOf(nation.ID)) >= 2,
 		}
@@ -61,7 +61,7 @@ func RunAIDomesticPolicy(nation *Nation, world *WorldState, rng *RNG) []string {
 		p.WorksFocus = bestKind
 	} else {
 		switch {
-		case cov < 0.75 && nation.UrbanFree >= 35.0:
+		case cov < 0.75 && nation.UrbanFree >= 350.0:
 			p.WorksFocus = "aqueducts"
 		case g.SoilFertility < 70.0 || world.ClimatePhase == "Arid Drift":
 			p.WorksFocus = "canals"
@@ -80,7 +80,7 @@ func RunAIDomesticPolicy(nation *Nation, world *WorldState, rng *RNG) []string {
 	} else if nation.Treasury > 260.0 && g.LastSurplus > 8.0 && g.CollapseStage == 0 && p.CapitalStance != "retrench" && (world.Year+nation.Industriousness)%3 == 0 {
 		kind := ""
 		switch {
-		case cov < 0.75 && nation.UrbanFree >= 35.0:
+		case cov < 0.75 && nation.UrbanFree >= 350.0:
 			kind = "aqueducts"
 		case g.SoilFertility < 75.0 || world.ClimatePhase == "Arid Drift":
 			kind = "canals"
@@ -91,6 +91,16 @@ func RunAIDomesticPolicy(nation *Nation, world *WorldState, rng *RNG) []string {
 		}
 		if kind != "" {
 			CommissionPublicWork(nation, nil, kind)
+		}
+	}
+
+	// 1d. Dedicated granaries or market grain sales when granaries are nearly overflowing.
+	if nation.GrainStores >= nation.GranaryCapacity()*0.90 {
+		if nation.Treasury > 140.0 && nation.Granaries < 4 && g.Forests > 30.0 {
+			BuildGranaries(nation, nil)
+		} else if gb := EstimateGrainBalance(nation, world, 1.0, -1.0); gb.Net > 25.0 {
+			excess := math.Min(60.0, math.Max(15.0, (nation.GrainStores+gb.Net)-nation.GranaryCapacity()))
+			SellGrain(nation, world, excess)
 		}
 	}
 

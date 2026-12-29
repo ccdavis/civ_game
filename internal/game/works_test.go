@@ -255,7 +255,7 @@ func TestAqueductCostMaintenancePlagueResistanceAndSqualor(t *testing.T) {
 	for seed := int64(1); seed <= 400; seed++ {
 		w1 := mustNewWorld(t, "thalassos", "", seed, 50)
 		n1 := w1.Nations["thalassos"]
-		n1.UrbanFree = 70.0
+		n1.UrbanFree = 700.0
 		n1.Greer.Aqueducts = 28.0 // cov ~ 1.18
 		n1.Greer.Capital = 12 + n1.Greer.Roads + n1.Greer.Canals + n1.Greer.Aqueducts + n1.Greer.Harbors
 		uBefore1 := n1.UrbanFree
@@ -268,7 +268,7 @@ func TestAqueductCostMaintenancePlagueResistanceAndSqualor(t *testing.T) {
 
 		w2 := mustNewWorld(t, "thalassos", "", seed, 50)
 		n2 := w2.Nations["thalassos"]
-		n2.UrbanFree = 70.0
+		n2.UrbanFree = 700.0
 		n2.Greer.Aqueducts = 2.0 // severe urban squalor (cov ~ 0.08)
 		n2.Greer.Capital = 12 + n2.Greer.Roads + n2.Greer.Canals + n2.Greer.Aqueducts + n2.Greer.Harbors
 		uBefore2 := n2.UrbanFree
@@ -291,7 +291,7 @@ func TestAqueductCostMaintenancePlagueResistanceAndSqualor(t *testing.T) {
 	wGood := mustNewWorld(t, "thalassos", "", 88, 50)
 	wSqual := mustNewWorld(t, "thalassos", "", 88, 50)
 	gN, sN := wGood.Nations["thalassos"], wSqual.Nations["thalassos"]
-	gN.UrbanFree, sN.UrbanFree = 65.0, 65.0
+	gN.UrbanFree, sN.UrbanFree = 650.0, 650.0
 	gN.Stability, sN.Stability = 65.0, 65.0
 	gN.Greer.Aqueducts = 26.0
 	gN.Greer.Canals = 4.0

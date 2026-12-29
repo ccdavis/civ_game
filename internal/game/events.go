@@ -156,7 +156,7 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 	}
 	cov := AqueductCoverage(nation)
 	plagueChance := 0.012 + urbanShare*0.028 + tradeCnt*0.006 + atWarBonus - float64(nation.Tech.Philosophy)*0.009 - 0.016*math.Min(1.25, cov)
-	if nation.UrbanFree > 35.0 && cov < 0.55 {
+	if nation.UrbanFree > 350.0 && cov < 0.55 {
 		plagueChance += (0.55 - cov) * 0.024
 	}
 	if nation.PlagueCooldown == 0 && rng.Float64() < math.Max(0.005, plagueChance) {
@@ -227,7 +227,7 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 		}
 	}
 	if rng.Float64() < revoltChance {
-		troopLoss := min(nation.StandingTroops, max(0, int(nation.Slaves*28.0)))
+		troopLoss := min(nation.StandingTroops, max(0, int(nation.Slaves*2.8)))
 		nation.StandingTroops = max(0, nation.StandingTroops-troopLoss)
 		nation.RemoveTroopsProportionally(troopLoss)
 		lostSlaves := nation.Slaves * 0.10
@@ -336,7 +336,7 @@ func RollRandomEvents(nation *Nation, world *WorldState, rng *RNG) []string {
 			nation.ShortName, seam, bonusCoin, nation.CurrencyName,
 		))
 	} else if windfallRoll < 0.085 && nation.Attractiveness >= 7 && nation.Prestige >= 45.0 {
-		migrants := rng.Uniform(2.5, 6.0)
+		migrants := rng.Uniform(12.0, 30.0)
 		if nation.Prestige >= 75.0 {
 			migrants *= 1.25
 		}

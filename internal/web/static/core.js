@@ -37,7 +37,10 @@ window.K = (() => {
   const esc = (v) => String(v ?? "")
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const int = (n) => Math.round(Number(n || 0)).toLocaleString("en-US");
-  const kilo = (n) => `${int(n)}k`;
+  const kilo = (n) => {
+    const v = Number(n || 0);
+    return v >= 999.5 ? `${(v / 1000).toFixed(2)}M` : `${int(v)}k`;
+  };
   const signed = (n) => {
     const v = Math.round(Number(n || 0));
     return (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toLocaleString("en-US");

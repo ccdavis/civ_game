@@ -81,16 +81,16 @@ func TestSlaveEconomyDragsDownTechnologySpeed(t *testing.T) {
 	nSlave := wSlave.Nations["kratos"]
 
 	for _, n := range []*Nation{nFree, nSlave} {
-		n.UrbanFree = 30.0
+		n.UrbanFree = 300.0
 		n.Tech.Philosophy = 0
 		n.Tech.Focus = "mechanics"
 		n.Policy.TechPatronage = "generous"
 	}
 
-	nFree.Smallholders = 80.0
-	nFree.Slaves = 5.0
-	nSlave.Smallholders = 25.0
-	nSlave.Slaves = 60.0
+	nFree.Smallholders = 800.0
+	nFree.Slaves = 50.0
+	nSlave.Smallholders = 250.0
+	nSlave.Slaves = 600.0
 
 	RunAnnualEconomy(nFree, wFree, NewRNG(10), 1.0, "Normal")
 	RunAnnualEconomy(nSlave, wSlave, NewRNG(10), 1.0, "Normal")
@@ -209,12 +209,14 @@ func TestGrainBreakdownBuyGrainAndAgriculturalInvestment(t *testing.T) {
 
 func TestEmergencyGrainImportUsesCurrentYearTaxIncome(t *testing.T) {
 	world := mustNewWorld(t, "thalassos", "", 22, 50)
+	// With one trade pact unable to cover the full drought shortfall, emergency merchant imports cover the rest from tax income
+	world.TradePacts = []NationPair{MakePair("thalassos", "orestia")}
 	p := world.Nations["thalassos"]
 	p.GrainStores = 2.0
 	p.Treasury = 5.0
-	p.Smallholders = 22.0
-	p.UrbanFree = 80.0
-	p.Slaves = 15.0
+	p.Smallholders = 220.0
+	p.UrbanFree = 800.0
+	p.Slaves = 150.0
 	p.StandingTroops = 500
 	notes := RunAnnualEconomy(p, world, NewRNG(22), 0.80, "Normal")
 
@@ -551,8 +553,16 @@ func TestRoadsCanalsHarborsAndGranarySpoilage(t *testing.T) {
 		t.Fatalf("paved roads should increase coin budget: high=%.2f vs low=%.2f",
 			EstimateArmyCoinBudget(nHigh, wHighRd), EstimateArmyCoinBudget(nLow, wLowRd))
 	}
-	gbLowRd := EstimateGrainBalance(nLow, wLowRd, 1.0, 0.0)
-	gbHighRd := EstimateGrainBalance(nHigh, wHighRd, 1.0, 0.0)
+	// When Orestia has low granaries and needs overland grain from surplus Veldria, paved roads carry more grain
+	nLowDef, nHighDef := *nLow, *nHigh
+	nLowDef.Smallholders, nHighDef.Smallholders = 250.0, 250.0
+	nLowDef.GrainStores, nHighDef.GrainStores = 25.0, 25.0
+	wLowRd.Nations["orestia"] = &nLowDef
+	wHighRd.Nations["orestia"] = &nHighDef
+	gbLowRd := EstimateGrainBalance(&nLowDef, wLowRd, 1.0, 0.0)
+	gbHighRd := EstimateGrainBalance(&nHighDef, wHighRd, 1.0, 0.0)
+	wLowRd.Nations["orestia"] = nLow
+	wHighRd.Nations["orestia"] = nHigh
 	if !(gbHighRd.TradePactsGrain > gbLowRd.TradePactsGrain) {
 		t.Fatalf("paved roads should increase overland trade grain: high=%.2f vs low=%.2f",
 			gbHighRd.TradePactsGrain, gbLowRd.TradePactsGrain)
@@ -733,8 +743,8 @@ func TestComplementaryTradePactsIndustriousnessAndLatifundiaDisplacement(t *test
 	nSmall.Policy.TaxLevel, nLatif.Policy.TaxLevel = "moderate", "moderate"
 	nSmall.Policy.LandPolicy = "balanced"
 	nLatif.Policy.LandPolicy = "favor_estates"
-	nLatif.Slaves = 110.0 // SlaveRatio > 0.35
-	nSmall.Slaves = 20.0
+	nLatif.Slaves = 1100.0 // SlaveRatio > 0.35
+	nSmall.Slaves = 200.0
 	for range 3 {
 		RunAnnualEconomy(nSmall, wSmall, NewRNG(73), 1.0, "Normal")
 		RunAnnualEconomy(nLatif, wLatif, NewRNG(73), 1.0, "Normal")
@@ -746,5 +756,179 @@ func TestComplementaryTradePactsIndustriousnessAndLatifundiaDisplacement(t *test
 	if !(nLatif.UrbanFree > nSmall.UrbanFree+2.0) {
 		t.Fatalf("displaced smallholders should swell urban free population: estates=%.2fk vs balanced=%.2fk",
 			nLatif.UrbanFree, nSmall.UrbanFree)
+	}
+}
+
+func TestDedicatedGranariesAndMarketGrainSalesWithPriceDepression(t *testing.T) {
+	w := mustNewWorld(t, "orestia", "", 81, 50)
+	p := w.Nations["orestia"]
+	p.Treasury = 500.0
+	p.GrainStores = 220.0
+
+	// 1. Building dedicated granaries is separate from CommissionPublicWork and adds +60k storage
+	capBefore := p.GranaryCapacity()
+	maintBefore := EstimateGreerBreakdown(p, w, 1.0, 0.0).Maintenance
+	okWork, msgWork := CommissionPublicWork(p, w, "roads")
+	if !okWork {
+		t.Fatalf("CommissionPublicWork failed: %s", msgWork)
+	}
+	capAfterWork := p.GranaryCapacity()
+	okGran, msgGran := BuildGranaries(p, w)
+	if !okGran {
+		t.Fatalf("BuildGranaries must succeed even after CommissionPublicWork in same year: %s", msgGran)
+	}
+	if RoundTo(p.GranaryCapacity()-capAfterWork, 1) != GranaryStoragePerComplex {
+		t.Fatalf("expected +%.0fk storage from BuildGranaries, got %.1f -> %.1f",
+			GranaryStoragePerComplex, capAfterWork, p.GranaryCapacity())
+	}
+	if p.Granaries != 1 || !(p.GranaryCapacity() > capBefore) {
+		t.Fatalf("expected Granaries=1 and higher capacity")
+	}
+	// Second granary build same year is blocked
+	if ok2, _ := BuildGranaries(p, w); ok2 {
+		t.Fatalf("second BuildGranaries in same year must be blocked")
+	}
+	// Dedicated granaries carry modest upkeep
+	if !(EstimateGreerBreakdown(p, w, 1.0, 0.0).Maintenance > maintBefore) {
+		t.Fatalf("dedicated granaries should add modest maintenance")
+	}
+
+	// 2. Selling grain unloads excess for coin, strictly below buy price (no arbitrage), and depresses price with volume
+	buyPrice := GrainPrice(p, w)
+	_, procFirst, avgFirst, _ := QuoteGrainSale(p, w, 40.0)
+	if !(avgFirst > 0 && avgFirst < buyPrice) {
+		t.Fatalf("sell price %.2f must be positive and strictly below buy price %.2f", avgFirst, buyPrice)
+	}
+	treasBefore := p.Treasury
+	okSell1, msgSell1 := SellGrain(p, w, 40.0)
+	if !okSell1 {
+		t.Fatalf("first SellGrain failed: %s", msgSell1)
+	}
+	if RoundTo(p.Treasury-treasBefore, 1) != procFirst {
+		t.Fatalf("treasury gain %.1f != quoted %.1f", p.Treasury-treasBefore, procFirst)
+	}
+
+	// Second sale of 40k fetches a LOWER average price because market is saturated
+	_, procSecond, avgSecond, _ := QuoteGrainSale(p, w, 40.0)
+	if !(avgSecond < avgFirst && procSecond < procFirst) {
+		t.Fatalf("heavy grain sales must depress subsequent prices: first=%.2f/k (%.1f) vs second=%.2f/k (%.1f)",
+			avgFirst, procFirst, avgSecond, procSecond)
+	}
+
+	// Path-independence check: selling 80k in one go yields the same coin as two 40k sales
+	wOne := mustNewWorld(t, "orestia", "", 81, 50)
+	pOne := wOne.Nations["orestia"]
+	pOne.Treasury = 500.0
+	pOne.GrainStores = 220.0
+	CommissionPublicWork(pOne, wOne, "roads")
+	BuildGranaries(pOne, wOne)
+	_, procOne80, _, _ := QuoteGrainSale(pOne, wOne, 80.0)
+	if diff := procOne80 - (procFirst + procSecond); diff < -0.25 || diff > 0.25 {
+		t.Fatalf("splitting grain sales should not exploit prices: 80k=%.1f vs 40k+40k=%.1f", procOne80, procFirst+procSecond)
+	}
+
+	// Sales tracking resets at year end
+	RunAnnualEconomy(p, w, NewRNG(81), 1.0, "Normal")
+	if p.GrainSoldThisYear != 0 {
+		t.Fatalf("GrainSoldThisYear should reset after annual economy, got %.1f", p.GrainSoldThisYear)
+	}
+}
+
+func TestBilateralRelativeSurplusTradePactsAndEnvoyReports(t *testing.T) {
+	w := mustNewWorld(t, "orestia", "", 82, 50)
+	o := w.Nations["orestia"]
+	ar := w.Nations["ardasha"]
+
+	// 1. Orestia (huge surplus) <-> Thalassos (deficit): Orestia EXPORTS grain for extra coin; Thalassos IMPORTS grain for less coin
+	flows := ComputeWorldTradeFlows(w, nil)
+	oPair := flows["orestia"].Pairs["thalassos"]
+	thPair := flows["thalassos"].Pairs["orestia"]
+	if !(oPair.GrainFlow < -5.0 && oPair.GrainCoin > 5.0) {
+		t.Fatalf("surplus Orestia should export grain to Thalassos for coin: %+v", oPair)
+	}
+	if RoundTo(oPair.GrainFlow+thPair.GrainFlow, 1) != 0 || RoundTo(oPair.GrainCoin+thPair.GrainCoin, 1) != 0 {
+		t.Fatalf("bilateral grain and coin transfer must conserve: o=%+v th=%+v", oPair, thPair)
+	}
+	if !(thPair.NetCoin < thPair.MerchCoin) {
+		t.Fatalf("grain-importing Thalassos should pay coin out of trade revenue: net=%.1f vs merch=%.1f", thPair.NetCoin, thPair.MerchCoin)
+	}
+
+	// 2. Two overflowing breadbaskets (Orestia + Ardasha both full) must NOT dump extra grain on each other
+	o.GrainStores = o.GranaryCapacity()
+	ar.GrainStores = ar.GranaryCapacity()
+	w.TradePacts = append(w.TradePacts, MakePair("orestia", "ardasha"))
+	flowsFull := ComputeWorldTradeFlows(w, nil)
+	if got := flowsFull["orestia"].Pairs["ardasha"].GrainFlow; got != 0 {
+		t.Fatalf("two overflowing breadbaskets should not dump grain on each other, got %.1f", got)
+	}
+	if !(flowsFull["orestia"].Pairs["ardasha"].MerchCoin > 15.0) {
+		t.Fatalf("two full breadbaskets should still earn merchandise coin from trade pact")
+	}
+
+	// 3. Reversal: if Orestia's granaries run empty and harvest collapses while Ardasha has surplus, grain flows Ardasha -> Orestia
+	o.GrainStores = 5.0
+	o.Smallholders = 250.0
+	flowsRev := ComputeWorldTradeFlows(w, nil)
+	revPair := flowsRev["orestia"].Pairs["ardasha"]
+	if !(revPair.GrainFlow > 10.0 && revPair.GrainCoin < -5.0) {
+		t.Fatalf("hungry Orestia should receive grain from surplus Ardasha in exchange for coin: %+v", revPair)
+	}
+
+	// 4. Envoys report accurate trade direction and allow ending a trade pact
+	trActive := EvaluateTradeWith(w, "orestia", "ardasha")
+	if !trActive.Active || trActive.GrainFlow <= 0 || !strings.Contains(trActive.Summary, "grain") {
+		t.Fatalf("unexpected active envoy trade report: %+v", trActive)
+	}
+	okEnd, msgEnd := DiplomacyAction(w, "ardasha", "cancel_trade", NewRNG(82))
+	if !okEnd || w.HasTradePact("orestia", "ardasha") {
+		t.Fatalf("cancel_trade failed: ok=%v msg=%q", okEnd, msgEnd)
+	}
+	// Prospective envoy report matches what would happen if signed again
+	trProsp := EvaluateTradeWith(w, "orestia", "ardasha")
+	if trProsp.Active || trProsp.GrainFlow <= 0 || !strings.Contains(trProsp.Summary, "Envoys report") {
+		t.Fatalf("unexpected prospective envoy trade report: %+v", trProsp)
+	}
+}
+
+func TestGrainSurplusDrivesPopulationGrowthAndLaterWorksStrain(t *testing.T) {
+	wBoom := mustNewWorld(t, "orestia", "", 85, 50)
+	wLean := mustNewWorld(t, "orestia", "", 85, 50)
+	wBoom.TradePacts = nil
+	wLean.TradePacts = nil
+
+	nBoom := wBoom.Nations["orestia"]
+	nLean := wLean.Nations["orestia"]
+	nBoom.Policy.CapitalStance, nLean.Policy.CapitalStance = "maintain", "maintain"
+	// Boom has full granaries and fertile soil; Lean is kept at tight, near-zero grain balance
+	nBoom.GrainStores = nBoom.GranaryCapacity()
+	nLean.GrainStores = 25.0
+	nLean.Greer.SoilFertility = 48.0
+
+	popStart := nBoom.TotalPopulation()
+	needStart := EstimateGrainBalance(nBoom, wBoom, 1.0, 0.0).PopNeed
+	strainStart := EstimateGreerBreakdown(nBoom, wBoom, 1.0, 0.0).MaintPopStrain
+
+	for yr := 1; yr <= 18; yr++ {
+		wBoom.Year, wLean.Year = yr, yr
+		RunAnnualEconomy(nBoom, wBoom, NewRNG(int64(85+yr)), 1.0, "Normal")
+		// Keep nLean at tight (non-famine, low-surplus) grain stores so we isolate surplus effect
+		nLean.GrainStores = Clamp(nLean.GrainStores, 20.0, 45.0)
+		RunAnnualEconomy(nLean, wLean, NewRNG(int64(85+yr)), 1.0, "Normal")
+	}
+
+	if !(nBoom.TotalPopulation() > nLean.TotalPopulation()*1.18) {
+		t.Fatalf("sustained grain surplus should boost 18-yr population growth: boom=%.1fk vs lean=%.1fk",
+			nBoom.TotalPopulation(), nLean.TotalPopulation())
+	}
+	if !(nBoom.TotalPopulation() > popStart*1.35) {
+		t.Fatalf("expected strong 18-yr boom growth over start %.1fk, got %.1fk", popStart, nBoom.TotalPopulation())
+	}
+	needEnd := EstimateGrainBalance(nBoom, wBoom, 1.0, 0.0).PopNeed
+	if !(needEnd > needStart*1.35) {
+		t.Fatalf("growing population should consume substantially more grain: %.1f -> %.1f", needStart, needEnd)
+	}
+	strainEnd := EstimateGreerBreakdown(nBoom, wBoom, 1.0, 0.0).MaintPopStrain
+	if !(strainEnd > strainStart+4.0) {
+		t.Fatalf("growing population should put rising maintenance strain on public works: %.2f -> %.2f", strainStart, strainEnd)
 	}
 }
