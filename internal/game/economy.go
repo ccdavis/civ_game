@@ -1363,10 +1363,10 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 	}
 
 	// 5. BASIC DEMOGRAPHICS (BIRTHS & DEATHS), SOCIAL DYNAMICS, SLAVERY & MONETIZATION
-	freeBirthRate := 0.033
-	freeDeathRate := math.Max(0.012, 0.022-float64(t.Philosophy)*0.0015)
+	freeBirthRate := 0.031
+	freeDeathRate := math.Max(0.014, 0.022-float64(t.Philosophy)*0.0012)
 	if weatherMult >= 1.05 {
-		freeBirthRate += 0.004
+		freeBirthRate += 0.003
 	}
 	if activeWars > 0 {
 		freeBirthRate -= 0.004
@@ -1383,24 +1383,34 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		fillRatio := Clamp(nation.GrainStores/math.Max(1.0, capLimit), 0.0, 1.0)
 		surplusRatio := preOverflowNet / math.Max(20.0, grainEst.PopNeed)
 		if surplusRatio > 0.10 || fillRatio > 0.55 {
-			abundanceBirthBoost = Clamp(math.Max(0.0, surplusRatio-0.10)*0.020, 0.0, 0.013) +
-				Clamp(math.Max(0.0, fillRatio-0.55)*0.016, 0.0, 0.007)
-			abundanceDeathCut := Clamp(math.Max(0.0, surplusRatio-0.10)*0.004+math.Max(0.0, fillRatio-0.60)*0.004, 0.0, 0.003)
+			abundanceBirthBoost = Clamp(math.Max(0.0, surplusRatio-0.10)*0.017, 0.0, 0.011) +
+				Clamp(math.Max(0.0, fillRatio-0.55)*0.014, 0.0, 0.006)
+			abundanceDeathCut := Clamp(math.Max(0.0, surplusRatio-0.10)*0.003+math.Max(0.0, fillRatio-0.60)*0.003, 0.0, 0.0025)
 			freeBirthRate += abundanceBirthBoost
-			freeDeathRate = math.Max(0.010, freeDeathRate-abundanceDeathCut)
+			freeDeathRate = math.Max(0.012, freeDeathRate-abundanceDeathCut)
 		}
-		if abundanceBirthBoost >= 0.010 && nation.ID == world.PlayerID && world.Year%4 == 0 {
+		if abundanceBirthBoost >= 0.009 && nation.ID == world.PlayerID && world.Year%4 == 0 {
 			notes = append(notes, "Abundant grain and full granaries encouraged larger families and growing towns, which will consume more grain and weigh harder upon our public works in years to come.")
 		}
+	}
+	// Logistic density moderation: once a realm exceeds ~520k people per province, crowding gently slows
+	// further natural increase rather than exploding exponentially into sudden carrying-capacity collapse.
+	popPerProv := nation.TotalPopulation() / math.Max(1.0, float64(max(1, nation.Provinces)))
+	if popPerProv > 520.0 {
+		crowdDrag := Clamp((popPerProv-520.0)*0.000038, 0.0, 0.018)
+		freeBirthRate = math.Max(0.016, freeBirthRate-crowdDrag)
 	}
 	if famine {
 		freeBirthRate *= 0.50
 	}
 	smallBirthBonus := 0.0
 	if p.LandPolicy == "favor_smallholders" {
-		smallBirthBonus = 0.003
+		smallBirthBonus = 0.0025
 	}
-	slaveBirthRate := 0.021 + abundanceBirthBoost*0.35
+	slaveBirthRate := 0.020 + abundanceBirthBoost*0.25
+	if popPerProv > 520.0 {
+		slaveBirthRate = math.Max(0.014, slaveBirthRate-Clamp((popPerProv-520.0)*0.000015, 0.0, 0.006))
+	}
 	slaveDeathRate := 0.019
 	if p.SlaveryPolicy == "expand_slavery" {
 		slaveDeathRate += 0.004
@@ -1410,12 +1420,12 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 	}
 
 	cov := AqueductCoverage(nation)
-	urbanDeathAdj := 0.0025 - 0.0045*math.Min(1.1, cov)
+	urbanDeathAdj := 0.0025 - 0.0038*math.Min(1.1, cov)
 
 	birthsSmall := nation.Smallholders * (freeBirthRate + smallBirthBonus)
 	deathsSmall := nation.Smallholders * freeDeathRate
-	birthsUrban := nation.UrbanFree * (freeBirthRate + 0.002)
-	deathsUrban := nation.UrbanFree * math.Max(0.008, freeDeathRate+urbanDeathAdj)
+	birthsUrban := nation.UrbanFree * (freeBirthRate + 0.0015)
+	deathsUrban := nation.UrbanFree * math.Max(0.010, freeDeathRate+urbanDeathAdj)
 	birthsSlaves := nation.Slaves * slaveBirthRate
 	deathsSlaves := nation.Slaves * slaveDeathRate
 
@@ -1496,9 +1506,9 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 	restiveWeightK := nation.ForeignSlaveRestiveWeight()
 	foreignRestivePressure := 0.0
 	if restiveWeightK > 0.05 {
-		foreignSlaveShare := restiveWeightK / math.Max(1.0, nation.Slaves)
-		foreignPopShare := restiveWeightK / math.Max(1.0, nation.TotalPopulation())
-		foreignRestivePressure = math.Min(36.0, foreignSlaveShare*26.0+foreignPopShare*58.0)
+		foreignSlaveShare := restiveWeightK / math.Max(20.0, nation.Slaves)
+		foreignPopShare := restiveWeightK / math.Max(100.0, nation.TotalPopulation())
+		foreignRestivePressure = math.Min(36.0, foreignSlaveShare*110.0+foreignPopShare*240.0+restiveWeightK*1.25)
 	}
 
 	switch p.SlaveryPolicy {
@@ -1521,7 +1531,19 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 				freedForeignK, stabHit,
 			))
 		}
-		nation.SlaveUnrest = Clamp(nation.SlaveUnrest-3.0+foreignRestivePressure*0.16, 0.0, 100.0)
+		// Manumission eases domestic servile unrest, though newly enslaved war captives
+		// (who cannot yet be freed) still keep unrest above a restiveness floor.
+		if foreignRestivePressure > 0 {
+			restiveFloor := math.Min(35.0, foreignRestivePressure*0.75)
+			if nation.SlaveUnrest > restiveFloor {
+				nation.SlaveUnrest = math.Max(restiveFloor, nation.SlaveUnrest-3.0+foreignRestivePressure*0.16)
+			} else {
+				nation.SlaveUnrest = math.Min(restiveFloor, nation.SlaveUnrest+foreignRestivePressure*0.22)
+			}
+		} else {
+			nation.SlaveUnrest = nation.SlaveUnrest - 3.0
+		}
+		nation.SlaveUnrest = Clamp(nation.SlaveUnrest, 0.0, 100.0)
 		if nation.EstateShare > 0.45 {
 			nation.Stability = Clamp(nation.Stability-1.2, 0.0, 100.0)
 		}
@@ -1534,7 +1556,7 @@ func RunAnnualEconomy(nation *Nation, world *WorldState, rng *RNG, weatherMult f
 		nation.SlaveUnrest = Clamp(nation.SlaveUnrest+(targetUnrest-nation.SlaveUnrest)*0.16+foreignRestivePressure*0.10, 0.0, 100.0)
 	}
 
-	if restiveHeadcountK >= 1.5 {
+	if restiveHeadcountK >= 1.5 && nation.SlaveUnrest >= 1.0 {
 		notes = append(notes, fmt.Sprintf(
 			"Foreign slave restiveness: %.1fk newly enslaved captives of war are stirring servile unrest (Slave Unrest now %.0f/100).",
 			restiveHeadcountK, nation.SlaveUnrest,

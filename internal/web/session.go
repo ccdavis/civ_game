@@ -616,6 +616,8 @@ func (s *GameSession) MilitaryAction(action string, amount int, strVal string) U
 		ok, msg = game.DisbandChariots(p, w, amount)
 	case "build_ships":
 		ok, msg = game.BuildWarships(p, amount, w)
+	case "break_blockade":
+		ok, msg = game.BreakNavalBlockade(p, w)
 	case "drill":
 		ok, msg = game.DrillArmy(p, w)
 	case "fortify":
@@ -1356,11 +1358,7 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 	slaveDrag := game.Clamp((p.SlaveRatio()-0.15)*95.0, 0.0, 52.0)
 	syncedGreer := p.Greer
 	syncedGreer.SyncWorks(p.ID)
-	blockSev, blockID := game.NavalBlockadeSeverity(p, w)
-	blockaderName := ""
-	if blockSev > 0 && w.Nations[blockID] != nil {
-		blockaderName = w.Nations[blockID].ShortName
-	}
+	blockInfo := game.GetNavalBlockadeInfo(p, w)
 
 	provSpecs := w.ProvincesSpecControlledBy(p.ID)
 	provDetails := make([]ProvinceInfoDTO, 0, len(provSpecs))
@@ -1384,6 +1382,7 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 		Color:                  game.GetNationMapColor(p.ID),
 		Alive:                  p.Alive,
 		IsCoastal:              p.IsCoastal,
+		IsIsland:               p.IsIsland,
 		Provinces:              p.Provinces,
 		ProvinceNames:          w.ProvincesControlledBy(p.ID),
 		ProvinceDetails:        provDetails,
@@ -1503,6 +1502,7 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 		HomeFleet:              w.FleetAtHome(p.ID),
 		SoldiersPerShip:        game.SoldiersPerShip,
 		ArmyTraining:           game.RoundTo(p.ArmyTraining, 1),
+		DrillCeiling:           game.RoundTo(game.DrillCeiling(p), 0),
 		Fleet:                  p.Fleet,
 		Fortifications:         game.RoundTo(p.Fortifications, 1),
 		ServiceTerm:            p.ServiceTerm,
@@ -1525,8 +1525,11 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 		Deputy:                 p.Deputy,
 		MyCampaigns:            myCamps,
 		IncomingCampaigns:      incoming,
-		BlockadeSeverityPct:    game.RoundTo(blockSev*100.0, 0),
-		BlockaderName:          blockaderName,
+		BlockadeSeverityPct:    game.RoundTo(blockInfo.Severity*100.0, 0),
+		BlockaderName:          blockInfo.BlockaderName,
+		BlockaderFleet:         blockInfo.BlockaderFleet,
+		BlockadeShipsNeeded:    blockInfo.ShipsNeededToLift,
+		BlockadeSortieOdds:     blockInfo.SortieOdds,
 		StateReligionID:        p.Religion.StateReligionID,
 		StateReligionName:      relSpec.Name,
 		StateReligionShort:     relSpec.ShortName,

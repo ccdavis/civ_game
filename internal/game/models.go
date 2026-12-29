@@ -1848,7 +1848,8 @@ func (w *WorldState) CaptureMilitary(holderID, originID string, count int) bool 
 			ForeignRestiveYears: ForeignSlaveRestYears,
 		})
 		// Immediate restiveness shock when newly captured enemy soldiers are put in chains
-		shock := math.Min(12.0, (float64(count)/math.Max(5000.0, holder.Slaves*1000.0))*22.0)
+		milK := float64(count) / 1000.0
+		shock := math.Min(12.0, (milK/math.Max(20.0, holder.Slaves))*120.0+milK*1.1)
 		holder.SlaveUnrest = Clamp(holder.SlaveUnrest+shock, 0.0, 100.0)
 		w.SyncCaptiveMaps()
 		return true
@@ -1886,7 +1887,7 @@ func (w *WorldState) CaptureCivilians(holderID, originID string, amountK float64
 			YearsHeld:           0,
 			ForeignRestiveYears: ForeignSlaveRestYears,
 		})
-		shock := math.Min(8.0, (amt/math.Max(5.0, holder.Slaves))*14.0)
+		shock := math.Min(8.0, (amt/math.Max(20.0, holder.Slaves))*70.0+amt*0.45)
 		holder.SlaveUnrest = Clamp(holder.SlaveUnrest+shock, 0.0, 100.0)
 		w.SyncCaptiveMaps()
 		return true
@@ -2059,7 +2060,7 @@ func (w *WorldState) EnslaveHeldPrisoners(nationID string) (int, float64) {
 	}
 	totalAddedK := float64(mil)/1000.0 + civK
 	if totalAddedK > 0 {
-		shock := math.Min(18.0, (totalAddedK/math.Max(5.0, nation.Slaves))*28.0+(float64(mil)/1000.0)*1.2)
+		shock := math.Min(18.0, (totalAddedK/math.Max(20.0, nation.Slaves))*110.0+(float64(mil)/1000.0)*1.2+civK*0.45)
 		nation.SlaveUnrest = Clamp(nation.SlaveUnrest+shock, 0.0, 100.0)
 	}
 	w.SyncCaptiveMaps()

@@ -983,14 +983,24 @@ func SponsorTempleProjectAction(nation *Nation, world *WorldState) (bool, string
 	}
 	costCoin := 85.0
 	timber := 3.0
+	importedTimber := false
+	if nation.Greer.Forests < 14.0+timber {
+		_, _, hasTimberPartner, _ := TradeEndowmentBonuses(nation, world)
+		importedTimber = true
+		if hasTimberPartner {
+			costCoin += 18.0
+		} else {
+			costCoin += 40.0
+		}
+		timber = 0
+	}
 	if nation.Treasury < costCoin {
 		return false, fmt.Sprintf("Need %.0f %s to sponsor a grand temple project (have %.0f).", costCoin, nation.CurrencyName, nation.Treasury)
 	}
-	if nation.Greer.Forests < 14.0+timber {
-		return false, "Your forests are too depleted to supply cedar and beams for a grand temple."
-	}
 	nation.Treasury -= costCoin
-	nation.Greer.Forests = math.Max(12.0, nation.Greer.Forests-timber)
+	if timber > 0 {
+		nation.Greer.Forests = math.Max(12.0, nation.Greer.Forests-timber)
+	}
 	nation.Religion.TempleNetwork = Clamp(nation.Religion.TempleNetwork+10.0, 5.0, 100.0)
 	nation.Religion.GreatTemples++
 	nation.Religion.PriesthoodSatisfaction = Clamp(nation.Religion.PriesthoodSatisfaction+12.0, 0.0, 100.0)
@@ -1002,8 +1012,12 @@ func SponsorTempleProjectAction(nation *Nation, world *WorldState) (bool, string
 	if world != nil {
 		world.TurnActionsUsed = append(world.TurnActionsUsed, "temple_project")
 	}
-	return true, fmt.Sprintf("Commissioned a grand sanctuary for %s (-%.0f %s, -%.0f timber): Temple Network %.0f, Satisfaction %.0f, Stability %.0f (+2.0 Capital).",
-		nation.Religion.PriesthoodName, costCoin, nation.CurrencyName, timber, nation.Religion.TempleNetwork, nation.Religion.PriesthoodSatisfaction, nation.Stability)
+	timDesc := fmt.Sprintf("-%.0f timber", timber)
+	if importedTimber {
+		timDesc = "timber imported"
+	}
+	return true, fmt.Sprintf("Commissioned a grand sanctuary for %s (-%.0f %s, %s): Temple Network %.0f, Satisfaction %.0f, Stability %.0f (+2.0 Capital).",
+		nation.Religion.PriesthoodName, costCoin, nation.CurrencyName, timDesc, nation.Religion.TempleNetwork, nation.Religion.PriesthoodSatisfaction, nation.Stability)
 }
 
 func HoldSacredRitesAction(nation *Nation, world *WorldState) (bool, string) {
@@ -1081,14 +1095,24 @@ func AnswerReligiousRequestAction(nation *Nation, world *WorldState, accept bool
 			req.CoinCost, nation.CurrencyName, nation.Religion.PriesthoodName, nation.Religion.PriesthoodSatisfaction, nation.Stability)
 
 	case "temple_project":
-		if nation.Treasury < req.CoinCost {
-			return false, fmt.Sprintf("Need %.0f %s for the grand sanctuary (have %.0f).", req.CoinCost, nation.CurrencyName, nation.Treasury)
+		coinCost := req.CoinCost
+		timberCost := req.TimberCost
+		if nation.Greer.Forests < 14.0+timberCost {
+			_, _, hasTimberPartner, _ := TradeEndowmentBonuses(nation, world)
+			if hasTimberPartner {
+				coinCost += math.Round(timberCost * 6.0)
+			} else {
+				coinCost += math.Round(timberCost * 14.0)
+			}
+			timberCost = 0
 		}
-		if nation.Greer.Forests < 14.0+req.TimberCost {
-			return false, "Insufficient timber in your forests for this temple project."
+		if nation.Treasury < coinCost {
+			return false, fmt.Sprintf("Need %.0f %s for the grand sanctuary (have %.0f).", coinCost, nation.CurrencyName, nation.Treasury)
 		}
-		nation.Treasury -= req.CoinCost
-		nation.Greer.Forests = math.Max(12.0, nation.Greer.Forests-req.TimberCost)
+		nation.Treasury -= coinCost
+		if timberCost > 0 {
+			nation.Greer.Forests = math.Max(12.0, nation.Greer.Forests-timberCost)
+		}
 		nation.Religion.TempleNetwork = Clamp(nation.Religion.TempleNetwork+10.0, 5.0, 100.0)
 		nation.Religion.GreatTemples++
 		nation.Religion.PriesthoodSatisfaction = Clamp(nation.Religion.PriesthoodSatisfaction+14.0, 0.0, 100.0)

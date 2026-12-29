@@ -364,7 +364,7 @@ func Briefing(w *game.WorldState, p *game.Nation) []BriefItem {
 		out = append(out, BriefItem{
 			Tone: "warn",
 			Door: "steward",
-			Page: "works_projects",
+			Page: "works",
 			Text: fmt.Sprintf("Crowded quarters in %s are outgrowing our aqueducts and sewers; without fresh waterworks, fever and pestilence threaten.", p.Capital),
 		})
 	} else if p.GrainStores >= p.GranaryCapacity()*0.92 && gb.Net >= 20.0 {

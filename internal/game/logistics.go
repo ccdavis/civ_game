@@ -3,6 +3,7 @@ package game
 import (
 	"fmt"
 	"math"
+	"slices"
 )
 
 // SetCampaignSupplyMode switches an active player campaign between home depot supply trains ("depot")
@@ -235,6 +236,18 @@ func (w *WorldState) updateCampaignSupplies(rng *RNG) (playerNotes, worldNews []
 	return playerNotes, worldNews
 }
 
+// NavalBlockadeInfo summarizes an active naval blockade and what is needed to relieve it.
+type NavalBlockadeInfo struct {
+	Severity          float64
+	BlockaderID       string
+	BlockaderName     string
+	BlockaderFleet    int
+	HomeFleet         int
+	AwayFleet         int
+	ShipsNeededToLift int
+	SortieOdds        string // "too_few", "favorable", "even", "hard", "desperate"
+}
+
 // NavalBlockadeSeverity calculates how severely hostile coastal fleets are interdicting nation's
 // ports and sea lanes, returning (severity in 0..maxSev, strongest blockaderID).
 // Iterates NationOrder for strict determinism.
@@ -250,6 +263,9 @@ func NavalBlockadeSeverity(nation *Nation, world *WorldState) (severity float64,
 	bestID := ""
 	for _, eid := range NationOrder {
 		if eid == nation.ID || !world.AtWar(nation.ID, eid) {
+			continue
+		}
+		if slices.Contains(world.TurnActionsUsed, "blockade_broken:"+nation.ID+":"+eid) {
 			continue
 		}
 		enemy := world.Nations[eid]
@@ -276,8 +292,168 @@ func NavalBlockadeSeverity(nation *Nation, world *WorldState) (severity float64,
 		maxSev = 0.68
 	}
 	sev := RoundTo(Clamp((ratio-1.25)*0.26, 0.0, maxSev), 3)
+	if slices.Contains(world.TurnActionsUsed, "blockade_harassed:"+nation.ID+":"+bestID) {
+		sev = RoundTo(sev*0.5, 3)
+	}
 	if sev <= 0 {
 		return 0, ""
 	}
 	return sev, bestID
+}
+
+// GetNavalBlockadeInfo returns detailed blockade status, the warships needed at home to lift
+// it passively, and the marshal's estimate of a harbor sortie's odds.
+func GetNavalBlockadeInfo(nation *Nation, world *WorldState) NavalBlockadeInfo {
+	sev, bID := NavalBlockadeSeverity(nation, world)
+	if sev <= 0 || bID == "" || world == nil || nation == nil {
+		return NavalBlockadeInfo{}
+	}
+	foe := world.Nations[bID]
+	if foe == nil {
+		return NavalBlockadeInfo{}
+	}
+	g := nation.Greer
+	g.SyncWorks(nation.ID)
+	myDoc := Doctrines[nation.DoctrineID]
+	foeDoc := Doctrines[foe.DoctrineID]
+	homeFleet := world.FleetAtHome(nation.ID)
+	awayFleet := max(0, nation.Fleet-homeFleet)
+	foeFleet := world.FleetAtHome(bID)
+	foeSea := float64(foeFleet) * foeDoc.Naval
+	needSea := foeSea / 1.25
+	needTotalFleet := int(math.Ceil(math.Max(0.0, (needSea-g.Harbors*0.30)/math.Max(0.5, myDoc.Naval))))
+	shipsNeeded := max(0, needTotalFleet-homeFleet)
+
+	odds := "too_few"
+	if homeFleet >= 4 {
+		homeEdge := 1.25 + math.Min(0.20, g.Harbors*0.008)
+		myBase := (float64(homeFleet)*myDoc.Naval + g.Harbors*0.40) * (1.0 + (float64(nation.General.Competence)-5.0)*0.03) * homeEdge
+		// A blockading screen patrolling off enemy ports brings roughly three-quarters of its fleet power to bear at once.
+		foeBase := float64(foeFleet) * foeDoc.Naval * 0.75 * (1.0 + (float64(foe.General.Competence)-5.0)*0.02)
+		ratio := myBase / math.Max(1.0, foeBase)
+		switch {
+		case ratio >= 1.08:
+			odds = "favorable"
+		case ratio >= 0.85:
+			odds = "even"
+		case ratio >= 0.62:
+			odds = "hard"
+		default:
+			odds = "desperate"
+		}
+	}
+
+	return NavalBlockadeInfo{
+		Severity:          sev,
+		BlockaderID:       bID,
+		BlockaderName:     foe.ShortName,
+		BlockaderFleet:    foeFleet,
+		HomeFleet:         homeFleet,
+		AwayFleet:         awayFleet,
+		ShipsNeededToLift: shipsNeeded,
+		SortieOdds:        odds,
+	}
+}
+
+// BreakNavalBlockade orders the home fleet to sally from port and contest an active naval blockade.
+// Fighting in home coastal waters aided by harbor defenses gives a defending fleet a chance to
+// drive off or bloody a larger enemy squadron for the rest of the year.
+func BreakNavalBlockade(nation *Nation, world *WorldState) (bool, string) {
+	if world == nil || nation == nil {
+		return false, "No active world."
+	}
+	if slices.Contains(world.TurnActionsUsed, "break_blockade") {
+		return false, "Our home fleet has already sallied out against the blockade this year."
+	}
+	info := GetNavalBlockadeInfo(nation, world)
+	if info.Severity < 0.15 || info.BlockaderID == "" {
+		return false, "No enemy fleet is currently blockading our ports."
+	}
+	if info.HomeFleet < 4 {
+		awayNote := ""
+		if info.AwayFleet > 0 {
+			awayNote = fmt.Sprintf(" or recall the %d %s currently at sea", info.AwayFleet, Pluralize(info.AwayFleet, "warship", "warships"))
+		}
+		return false, fmt.Sprintf(
+			"At least 4 warships at home are needed to sally out against %s's blockade (only %d at home; build warships%s first).",
+			info.BlockaderName, info.HomeFleet, awayNote,
+		)
+	}
+
+	foe := world.Nations[info.BlockaderID]
+	if foe == nil || !foe.Alive {
+		return false, "The blockading realm no longer holds the seas."
+	}
+	g := nation.Greer
+	g.SyncWorks(nation.ID)
+	myDoc := Doctrines[nation.DoctrineID]
+	foeDoc := Doctrines[foe.DoctrineID]
+
+	rng := NewRNG(world.RNGSeed + int64(world.Year)*3571 + int64(info.HomeFleet)*31 + int64(info.BlockaderFleet)*17)
+	homeEdge := 1.25 + math.Min(0.20, g.Harbors*0.008)
+	myPower := (float64(info.HomeFleet)*myDoc.Naval + g.Harbors*0.40) *
+		(1.0 + (float64(nation.General.Competence)-5.0)*0.03) * homeEdge * rng.Uniform(0.86, 1.16)
+	foePower := float64(info.BlockaderFleet) * foeDoc.Naval * 0.75 *
+		(1.0 + (float64(foe.General.Competence)-5.0)*0.02) * rng.Uniform(0.86, 1.16)
+
+	world.TurnActionsUsed = append(world.TurnActionsUsed, "break_blockade")
+
+	if myPower >= foePower*1.05 {
+		foeLoss := min(foe.Fleet, max(2, int(math.Round(float64(info.BlockaderFleet)*Clamp(0.20+(myPower/math.Max(1.0, foePower)-1.0)*0.15, 0.20, 0.38)))))
+		myLoss := min(info.HomeFleet, max(0, int(math.Round(float64(info.HomeFleet)*Clamp(0.06+(foePower/math.Max(1.0, myPower))*0.08, 0.05, 0.18)))))
+		foe.Fleet = max(0, foe.Fleet-foeLoss)
+		nation.Fleet = max(0, nation.Fleet-myLoss)
+		nation.Prestige = Clamp(nation.Prestige+1.5, 0.0, 100.0)
+		world.TurnActionsUsed = append(world.TurnActionsUsed, "blockade_broken:"+nation.ID+":"+info.BlockaderID)
+		world.Chronicle = append(world.Chronicle, fmt.Sprintf(
+			"Year %d: BLOCKADE BROKEN! Warships of %s sallied from port and drove off %s's blockading fleet (lost %d vs %d enemy ships sunk).",
+			world.Year, nation.ShortName, foe.ShortName, myLoss, foeLoss,
+		))
+		return true, fmt.Sprintf(
+			"Victory off our coast! Our %d warships sallied from harbor and shattered %s's blockade (we lost %d %s; %s lost %d %s). Our ports and sea lanes are open for the rest of the year.",
+			info.HomeFleet, foe.ShortName, myLoss, Pluralize(myLoss, "ship", "ships"), foe.ShortName, foeLoss, Pluralize(foeLoss, "ship", "ships"),
+		)
+	}
+
+	if myPower >= foePower*0.80 {
+		minF := min(info.HomeFleet, info.BlockaderFleet)
+		foeLoss := min(foe.Fleet, max(1, int(math.Round(float64(minF)*0.22))))
+		myLoss := min(info.HomeFleet, max(1, int(math.Round(float64(minF)*0.18))))
+		foe.Fleet = max(0, foe.Fleet-foeLoss)
+		nation.Fleet = max(0, nation.Fleet-myLoss)
+
+		if remSev, remID := NavalBlockadeSeverity(nation, world); remSev < 0.15 || remID != info.BlockaderID {
+			world.TurnActionsUsed = append(world.TurnActionsUsed, "blockade_broken:"+nation.ID+":"+info.BlockaderID)
+			world.Chronicle = append(world.Chronicle, fmt.Sprintf(
+				"Year %d: BLOCKADE BROKEN! After a fierce coastal clash, %s's ships forced %s's blockading squadron to withdraw (lost %d vs %d enemy ships).",
+				world.Year, nation.ShortName, foe.ShortName, myLoss, foeLoss,
+			))
+			return true, fmt.Sprintf(
+				"Hard-fought breakthrough! Our %d warships bloodied %s's squadron (we lost %d %s; %s lost %d %s), forcing their blockade to lift.",
+				info.HomeFleet, foe.ShortName, myLoss, Pluralize(myLoss, "ship", "ships"), foe.ShortName, foeLoss, Pluralize(foeLoss, "ship", "ships"),
+			)
+		}
+		world.TurnActionsUsed = append(world.TurnActionsUsed, "blockade_harassed:"+nation.ID+":"+info.BlockaderID)
+		world.Chronicle = append(world.Chronicle, fmt.Sprintf(
+			"Year %d: Our fleet sallied against %s's blockade in a fierce coastal clash, loosening their grip on our ports (lost %d vs %d enemy ships).",
+			world.Year, foe.ShortName, myLoss, foeLoss,
+		))
+		return true, fmt.Sprintf(
+			"Fierce coastal clash! Our %d warships traded heavy blows with %s (we lost %d %s; %s lost %d %s), loosening their blockade for the rest of the year.",
+			info.HomeFleet, foe.ShortName, myLoss, Pluralize(myLoss, "ship", "ships"), foe.ShortName, foeLoss, Pluralize(foeLoss, "ship", "ships"),
+		)
+	}
+
+	myLoss := min(info.HomeFleet, max(1, int(math.Round(float64(info.HomeFleet)*Clamp(0.22+(foePower/math.Max(1.0, myPower)-1.0)*0.10, 0.22, 0.40)))))
+	foeLoss := min(foe.Fleet, max(0, int(math.Round(float64(info.HomeFleet)*0.10))))
+	nation.Fleet = max(0, nation.Fleet-myLoss)
+	foe.Fleet = max(0, foe.Fleet-foeLoss)
+	world.Chronicle = append(world.Chronicle, fmt.Sprintf(
+		"Year %d: Our sortie against %s's blockade was driven back to harbor (lost %d vs %d enemy ships).",
+		world.Year, foe.ShortName, myLoss, foeLoss,
+	))
+	return false, fmt.Sprintf(
+		"Sally repulsed! %s's stronger fleet drove our %d warships back into harbor (we lost %d %s; %s lost %d %s). Build more warships or seek peace to lift the blockade.",
+		foe.ShortName, info.HomeFleet, myLoss, Pluralize(myLoss, "ship", "ships"), foe.ShortName, foeLoss, Pluralize(foeLoss, "ship", "ships"),
+	)
 }

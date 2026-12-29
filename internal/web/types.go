@@ -144,6 +144,7 @@ type PlayerSnapshot struct {
 	Color              game.NationMapColor `json:"color"`
 	Alive              bool                `json:"alive"`
 	IsCoastal          bool                `json:"is_coastal"`
+	IsIsland           bool                `json:"is_island"`
 	Provinces          int                 `json:"provinces"`
 	ProvinceNames      []string            `json:"province_names"`
 	ProvinceDetails    []ProvinceInfoDTO   `json:"province_details,omitempty"`
@@ -275,6 +276,7 @@ type PlayerSnapshot struct {
 	HomeFleet           int                    `json:"home_fleet"`
 	SoldiersPerShip     int                    `json:"soldiers_per_ship"`
 	ArmyTraining        float64                `json:"army_training"`
+	DrillCeiling        float64                `json:"drill_ceiling"`
 	Fleet               int                    `json:"fleet"`
 	Fortifications      float64                `json:"fortifications"`
 	ServiceTerm         string                 `json:"service_term"`
@@ -301,6 +303,9 @@ type PlayerSnapshot struct {
 	IncomingCampaigns   []CampaignDTO          `json:"incoming_campaigns"`
 	BlockadeSeverityPct float64                `json:"blockade_severity_pct"`
 	BlockaderName       string                 `json:"blockader_name,omitempty"`
+	BlockaderFleet      int                    `json:"blockader_fleet,omitempty"`
+	BlockadeShipsNeeded int                    `json:"blockade_ships_needed,omitempty"`
+	BlockadeSortieOdds  string                 `json:"blockade_sortie_odds,omitempty"`
 
 	// Religion
 	StateReligionID        string                   `json:"state_religion_id"`

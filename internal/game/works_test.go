@@ -171,7 +171,7 @@ func TestSyncWorksInvariantLegacyDecodeAndTargetedFocus(t *testing.T) {
 		}
 	}
 
-	// 3. Targeted expansion concentrates 70% in chosen network; targeted retrenchment draws up to 75% from it
+	// 3. Targeted expansion concentrates 70% in chosen network; targeted retrenchment spares the priority network first
 	w2 := mustNewWorld(t, "orestia", "", 23, 50)
 	o := w2.Nations["orestia"]
 	o.Policy.CapitalStance = "expand"
@@ -186,13 +186,13 @@ func TestSyncWorksInvariantLegacyDecodeAndTargetedFocus(t *testing.T) {
 	checkSum("after focused expand", o.Greer)
 
 	o.Policy.CapitalStance = "retrench"
-	o.Policy.WorksFocus = "roads"
+	o.Policy.WorksFocus = "aqueducts"
 	roadsPreRet, aqPreRet := o.Greer.Roads, o.Greer.Aqueducts
 	RunAnnualEconomy(o, w2, NewRNG(24), 1.0, "Normal")
 	dropRoads := roadsPreRet - o.Greer.Roads
 	dropAq := aqPreRet - o.Greer.Aqueducts
-	if !(dropRoads > dropAq*2.5) {
-		t.Fatalf("focused retrenchment on roads should shed roads first: dropRoads=%.2f vs dropAq=%.2f", dropRoads, dropAq)
+	if !(dropAq < 0.01 && dropRoads > 0.5) {
+		t.Fatalf("focused retrenchment on aqueducts should spare aqueducts while trimming other networks: dropAq=%.2f vs dropRoads=%.2f", dropAq, dropRoads)
 	}
 	checkSum("after focused retrench", o.Greer)
 }
@@ -304,5 +304,48 @@ func TestAqueductCostMaintenancePlagueResistanceAndSqualor(t *testing.T) {
 	}
 	if !(gN.Stability > sN.Stability) {
 		t.Fatalf("urban squalor should drag down stability relative to clean waterworks: %.2f vs %.2f", gN.Stability, sN.Stability)
+	}
+}
+
+func TestCommissionPublicWorkImportsTimberWhenForestsScarce(t *testing.T) {
+	w := mustNewWorld(t, "solyma", "", 77, 50)
+	s := w.Nations["solyma"]
+	s.Treasury = 500.0
+	s.Greer.Forests = 12.0 // depleted forests (floor)
+	aqBefore := s.Greer.Aqueducts
+	covBefore := AqueductCoverage(s)
+
+	q, ok := QuoteCommissionPublicWork(s, w, "aqueducts")
+	if !ok || !q.ImportedTimber || q.TimberCost != 0 || !(q.CoinCost > 95.0) {
+		t.Fatalf("expected imported-timber quote with surcharge when forests=12, got %+v", q)
+	}
+	okC, msg := CommissionPublicWork(s, w, "aqueducts")
+	if !okC {
+		t.Fatalf("CommissionPublicWork(aqueducts) should succeed via imported timber when treasury can pay: %s", msg)
+	}
+	if !(s.Greer.Aqueducts > aqBefore+4.0) || !(AqueductCoverage(s) > covBefore) {
+		t.Fatalf("commissioned aqueducts should raise extent and coverage: aq %.2f->%.2f cov %.2f->%.2f",
+			aqBefore, s.Greer.Aqueducts, covBefore, AqueductCoverage(s))
+	}
+
+	// Regression check against saves/solyma_year19.json: commissioning aqueducts succeeds with thin forests
+	// and retrenching with works_focus="aqueducts" spares the newly built aqueducts.
+	solymaSave := filepath.Join("..", "..", "saves", "solyma_year19.json")
+	if sw, err := LoadWorld(solymaSave); err == nil {
+		sol := sw.Nations["solyma"]
+		aq0 := sol.Greer.Aqueducts
+		okS, msgS := CommissionPublicWork(sol, sw, "aqueducts")
+		if !okS {
+			t.Fatalf("Solyma year 19 CommissionPublicWork(aqueducts) failed: %s", msgS)
+		}
+		aqAfterComm := sol.Greer.Aqueducts
+		if !(aqAfterComm > aq0+4.0) {
+			t.Fatalf("Solyma year 19 aqueducts should increase after commission: %.2f -> %.2f", aq0, aqAfterComm)
+		}
+		RunAnnualEconomy(sol, sw, NewRNG(19), 1.0, "Normal")
+		if sol.Greer.Aqueducts < aqAfterComm-0.01 {
+			t.Fatalf("Solyma year 19 retrenchment with works_focus=aqueducts should spare aqueducts: %.2f -> %.2f",
+				aqAfterComm, sol.Greer.Aqueducts)
+		}
 	}
 }

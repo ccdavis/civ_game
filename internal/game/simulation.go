@@ -511,21 +511,37 @@ func BuildGranaries(nation *Nation, world *WorldState) (bool, string) {
 	if nation.Granaries >= MaxDedicatedGranaries {
 		return false, fmt.Sprintf("Your realm's public granaries have reached their fullest extent (%d storehouse complexes).", MaxDedicatedGranaries)
 	}
-	if nation.Treasury < GranaryBuildCoin {
-		return false, fmt.Sprintf("Building public granaries requires %.0f %s (treasury holds %.0f).", GranaryBuildCoin, nation.CurrencyName, nation.Treasury)
+	coinCost := GranaryBuildCoin
+	timberCost := GranaryBuildTimber
+	importedTimber := false
+	if nation.Greer.Forests < 14.0+timberCost {
+		_, _, hasTimberPartner, _ := TradeEndowmentBonuses(nation, world)
+		importedTimber = true
+		if hasTimberPartner {
+			coinCost += 10.0
+		} else {
+			coinCost += 25.0
+		}
+		timberCost = 0
 	}
-	if nation.Greer.Forests < 14.0+GranaryBuildTimber {
-		return false, fmt.Sprintf("Your woodlands are too thin to supply %.1f timber for new granaries.", GranaryBuildTimber)
+	if nation.Treasury < coinCost {
+		return false, fmt.Sprintf("Building public granaries requires %.0f %s (treasury holds %.0f).", coinCost, nation.CurrencyName, nation.Treasury)
 	}
-	nation.Treasury -= GranaryBuildCoin
-	nation.Greer.Forests = math.Max(12.0, nation.Greer.Forests-GranaryBuildTimber)
+	nation.Treasury -= coinCost
+	if timberCost > 0 {
+		nation.Greer.Forests = math.Max(12.0, nation.Greer.Forests-timberCost)
+	}
 	nation.Granaries++
 	if isPlayer {
 		world.TurnActionsUsed = append(world.TurnActionsUsed, "build_granaries")
 	}
+	costDesc := fmt.Sprintf("-%.0f %s, -%.1f timber", coinCost, nation.CurrencyName, timberCost)
+	if importedTimber {
+		costDesc = fmt.Sprintf("-%.0f %s, timber imported", coinCost, nation.CurrencyName)
+	}
 	return true, fmt.Sprintf(
-		"Built new public granaries (-%.0f %s, -%.1f timber): storage capacity rose by +%.0fk to %.0fk (modest yearly upkeep).",
-		GranaryBuildCoin, nation.CurrencyName, GranaryBuildTimber, GranaryStoragePerComplex, nation.GranaryCapacity(),
+		"Built new public granaries (%s): storage capacity rose by +%.0fk to %.0fk (modest yearly upkeep).",
+		costDesc, GranaryStoragePerComplex, nation.GranaryCapacity(),
 	)
 }
 
@@ -538,15 +554,25 @@ func InvestInAgriculture(nation *Nation, world *WorldState) (bool, string) {
 	}
 	costCoin := 50.0
 	timberCost := 2.0
+	importedTimber := false
+	if nation.Greer.Forests < 14.0+timberCost {
+		_, _, hasTimberPartner, _ := TradeEndowmentBonuses(nation, world)
+		importedTimber = true
+		if hasTimberPartner {
+			costCoin += 12.0
+		} else {
+			costCoin += 30.0
+		}
+		timberCost = 0
+	}
 	if nation.Treasury < costCoin {
 		return false, fmt.Sprintf("Need %.0f %s for irrigation, plows, and land reclamation.", costCoin, nation.CurrencyName)
 	}
-	if nation.Greer.Forests < 14.0+timberCost {
-		return false, "Your forests are too depleted to supply timber for sluices, terraces, and farmsteads."
-	}
 
 	nation.Treasury -= costCoin
-	nation.Greer.Forests = math.Max(12.0, nation.Greer.Forests-timberCost)
+	if timberCost > 0 {
+		nation.Greer.Forests = math.Max(12.0, nation.Greer.Forests-timberCost)
+	}
 	nation.Greer.SoilFertility = Clamp(nation.Greer.SoilFertility+6.0, 15.0, 120.0)
 	nation.Greer.VirginLand = Clamp(nation.Greer.VirginLand+3.0, 0.0, 100.0)
 	nation.Greer.SyncWorks(nation.ID)
@@ -565,9 +591,13 @@ func InvestInAgriculture(nation *Nation, world *WorldState) (bool, string) {
 	if world != nil {
 		world.TurnActionsUsed = append(world.TurnActionsUsed, "ag_invest")
 	}
+	timberDesc := fmt.Sprintf("-%.1f forests", timberCost)
+	if importedTimber {
+		timberDesc = "timber imported"
+	}
 	return true, fmt.Sprintf(
-		"Cut irrigation channels and terraced hillside plots (-%.0f %s, -%.1f forests): soil fertility rose to %.0f/120%s.",
-		costCoin, nation.CurrencyName, timberCost, nation.Greer.SoilFertility, resettledMsg,
+		"Cut irrigation channels and terraced hillside plots (-%.0f %s, %s): soil fertility rose to %.0f/120%s.",
+		costCoin, nation.CurrencyName, timberDesc, nation.Greer.SoilFertility, resettledMsg,
 	)
 }
 

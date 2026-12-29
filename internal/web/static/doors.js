@@ -3,7 +3,6 @@
   const { state, screens, actions, esc, int, kilo, list, words, terrainWords, choice, sure, page, frieze, keys, resultLine, post, render } = K;
 
   const parents = {
-    works_projects: "works",
     pickGeneral: "officers", pickDeputy: "officers", pickReform: "officers",
     campaign2: "campaign", campaign3: "campaign2",
     ransom: "audience", covert: "audience", faith: "audience",
@@ -24,8 +23,8 @@
       caption: o.caption || "",
       mapClick: o.mapClick || null,
       html: page({
-        head: `<h1>${esc(o.title)}</h1>${o.who ? `<p class="who">${esc(o.who)}</p>` : ""}${o.status ? `<p class="status">${o.status}</p>` : ""}`,
-        body: `${resultLine(ui)}${o.body}${o.mode === "beside" ? "" : frieze(o.picture || pictureFor[state.door] || "city")}`,
+        head: `<h1>${esc(o.title)}</h1>${o.who ? `<p class="who">${esc(o.who)}</p>` : ""}${o.status ? `<p class="status">${o.status}</p>` : ""}${resultLine(ui)}`,
+        body: `${o.body}${o.mode === "beside" ? "" : frieze(o.picture || pictureFor[state.door] || "city")}`,
         foot: `<button type="button" class="btn back" data-act="back">${back}<kbd aria-hidden="true">Esc</kbd></button><span class="spacer"></span>${o.foot || ""}`,
       }),
     };
@@ -84,6 +83,14 @@
     }
 
     if (state.sub === "land") {
+      const agMax = p.soil_fertility >= 110 && p.smallholders >= p.urban_free;
+      const agNote = used(p, "ag_invest")
+        ? "Done this year."
+        : agMax
+          ? "Your farmlands are already richly cultivated and well-staffed."
+          : p.forests < 16
+            ? "50 coin plus imported timber surcharge. Cuts irrigation channels and enriches tired soil."
+            : "50 coin and timber. Cuts irrigation channels and enriches tired soil.";
       return doorPage(ui, {
         title: "Land and farms", who, status,
         body: options("Land", key, pol.land_policy, [
@@ -92,65 +99,65 @@
           ["favor_estates", "Favour great estates", "Raises near-term grain and tax, while wearing out the soil and swallowing small farms."],
           ["fallow_restoration", "Rest the fields", "Lighter harvest this year in exchange for strong recovery of the soil."],
         ], "policy", "land_policy") + `<h2 class="group-title">This year</h2><div role="list" class="choices">
-          ${choice({ key: key(), label: "Improve the farmland", note: used(p, "ag_invest") ? "Done this year." : "50 coin and timber. Cuts irrigation channels and enriches tired soil.", act: "domestic", a: "ag_invest", disabled: used(p, "ag_invest"), cls: "opt" })}
+          ${choice({ key: key(), label: "Improve the farmland", note: agNote, act: "domestic", a: "ag_invest", disabled: used(p, "ag_invest") || agMax, cls: "opt" })}
         </div>`,
       });
     }
 
     // How the roads and buildings stand, what weighs on them and what would help. The engine
     // writes the words, so the terminal says the same.
-    if (state.sub === "works") {
+    if (state.sub === "works" || state.sub === "works_projects") {
       const w = p.works;
       const help = (w.help || []).length
         ? `<h2 class="group-title">What would help most</h2><ul class="works-list">${w.help.map((h) => `<li class="said">${esc(h.text)} <strong>Helps ${esc(h.size)}.</strong></li>`).join("")}</ul>` : "";
       const paid = used(p, "repairs");
       const built = used(p, "commission_work");
-      const focusNames = {
-        balanced: "steward balances all four networks",
-        roads: "focused on roads and bridges",
-        canals: "focused on canals and dikes",
-        aqueducts: "focused on aqueducts and sewers",
-        harbors: p.is_coastal ? "focused on harbours and granaries" : "focused on granaries and markets",
+      const focus = pol.works_focus || "balanced";
+      const aqLow = p.urban_free > 350 && p.aqueduct_coverage_pct < 55;
+      const harborLabel = p.is_coastal ? "Harbours & granaries" : "Granaries & markets";
+      const harborCommission = p.is_coastal ? "Commission harbours and granaries" : "Commission granaries and markets";
+      const focusShortNames = {
+        roads: "paved roads and bridges",
+        canals: "irrigation canals and dikes",
+        aqueducts: "aqueducts and sewers",
+        harbors: p.is_coastal ? "harbours and granaries" : "granaries and markets",
       };
-      const focusSummary = focusNames[pol.works_focus || "balanced"] || focusNames.balanced;
+      const netCost = (id, fallback) => ((w.networks || []).find((n) => n.id === id)?.commission_cost || fallback);
+      const nets = (w.networks || []).length
+        ? `<h2 class="group-title">The four networks</h2><ul class="works-list">${w.networks.map((n) => `<li class="said${n.id === "aqueducts" && aqLow ? " warn" : ""}"><strong>${esc(n.name)}</strong> — ${esc(n.note)}.</li>`).join("")}</ul>` : "";
       const highlightLine = w.highlight ? `<div class="said ${w.highlight.includes("pestilence") ? "warn" : ""}">${esc(w.highlight)}</div>` : "";
+      let priorityExplain = "When expanding, the steward concentrates routine building on your priority network; when letting works go, this network is spared first.";
+      if (pol.capital_stance === "retrench") {
+        priorityExplain = focus !== "balanced" && focusShortNames[focus]
+          ? `Because you are set to “Let some go”, the steward spares ${focusShortNames[focus]} while relinquishing other works. Switch to “Build more” for routine expansion, or commission a major work below.`
+          : "Because you are set to “Let some go”, all networks are being trimmed evenly. Set a priority network to spare it, switch to “Build more” to expand, or commission a major work below.";
+      } else if (pol.capital_stance === "maintain") {
+        priorityExplain = "Under “Keep what we have”, the steward maintains existing works without building anew. Switch to “Build more” for routine expansion into your priority network, or commission a major work below.";
+      }
+      const harborEffect = p.is_coastal
+        ? "Enlarges granaries, lowers sea-grain prices, and lifts trade."
+        : "Enlarges granaries, eases import costs, and lifts town trade.";
+      const atCap = p.capital_level >= 160;
+      const capTag = atCap ? " (at overall works ceiling: shifts lesser works into this network)" : "";
+      const workDisabled = (id, extent) => built || (atCap && extent >= 90);
       return doorPage(ui, {
         title: "Roads and public works", who, status: esc(w.state),
-        body: `<p class="sentence">${esc(w.weighs)}</p>${highlightLine}${help}` + options("What to do with them", key, pol.capital_stance, [
+        body: `<p class="sentence">${esc(w.weighs)}</p>${highlightLine}${nets}${help}` + options("Overall stance", key, pol.capital_stance, [
           ["expand", "Build more", `Every new work adds to future upkeep. ${w.stances.expand}`],
           ["maintain", "Keep what we have", `Keep existing works in repair and build nothing new. ${w.stances.maintain}`],
           ["retrench", "Let some go", `Relinquish lesser works each year to lighten upkeep. ${w.stances.retrench}`],
-        ], "policy", "capital_stance") + `<h2 class="group-title">This year & networks</h2><div role="list" class="choices">
-          ${choice({ key: key(), label: "Pay for repairs", note: paid ? "Paid for this year." : `${int(w.repair_coin)} coin. ${w.repair_note}`, act: "domestic", a: "repairs", disabled: paid, cls: "opt" })}
-          ${choice({ key: key(), label: "Direct or commission a network", note: `${K.cap(focusSummary)}. ${built ? "Major work commissioned this year." : "Inspect the four networks or fund a major project."}`, act: "sub", a: "works_projects", cls: "opt" })}
-        </div>`,
-      });
-    }
-
-    if (state.sub === "works_projects") {
-      const w = p.works;
-      const nets = (w.networks || []).length
-        ? `<ul class="works-list">${w.networks.map((n) => `<li class="said"><strong>${esc(n.name)}</strong> — ${esc(n.note)}.</li>`).join("")}</ul>` : "";
-      const built = used(p, "commission_work");
-      const focus = pol.works_focus || "balanced";
-      const harborLabel = p.is_coastal ? "Harbours & granaries" : "Granaries & markets";
-      const harborCommission = p.is_coastal ? "Commission harbours and granaries" : "Commission granaries and markets";
-      const harborNote = p.is_coastal
-        ? "60 coin and 2 timber. Enlarges granaries, lowers sea-grain prices, and lifts trade."
-        : "60 coin and 2 timber. Enlarges granaries, eases import costs, and lifts town trade.";
-      return doorPage(ui, {
-        title: "Public works networks", who, status: "The steward spreads routine building or retrenchment evenly unless you direct a focus. You may also commission one major work each year.",
-        body: `${nets}` + segment("Steward's focus", [
+        ], "policy", "capital_stance") + `<h2 class="group-title">Priority network</h2>` + segment("Steward's priority", [
           { label: "Balanced", a: "works_focus", b: "balanced", act: "policy", on: focus === "balanced" },
           { label: "Roads", a: "works_focus", b: "roads", act: "policy", on: focus === "roads" },
           { label: "Canals", a: "works_focus", b: "canals", act: "policy", on: focus === "canals" },
           { label: "Aqueducts", a: "works_focus", b: "aqueducts", act: "policy", on: focus === "aqueducts" },
           { label: harborLabel, a: "works_focus", b: "harbors", act: "policy", on: focus === "harbors" },
-        ]) + `<h2 class="group-title">Commission a major work (once a year)</h2><div role="list" class="choices">
-          ${choice({ key: key(), label: "Commission paved roads and bridges", note: built ? "A major public work was already commissioned this year." : "55 coin and 1.5 timber. Lifts rural and mine taxes, coinage reach, and overland trade.", act: "domestic", a: "commission_work", b: "roads", disabled: built, cls: "opt" })}
-          ${choice({ key: key(), label: "Commission irrigation canals and dikes", note: built ? "A major public work was already commissioned this year." : "55 coin and 2 timber. Enriches soil and harvests, cushions drought, and holds river floods.", act: "domestic", a: "commission_work", b: "canals", disabled: built, cls: "opt" })}
-          ${choice({ key: key(), label: "Commission aqueducts and sewers", note: built ? "A major public work was already commissioned this year." : "95 coin, 2.5 timber and 1.5 ore. Guards crowded wards against pestilence, at heavy annual upkeep.", act: "domestic", a: "commission_work", b: "aqueducts", disabled: built, cls: "opt" })}
-          ${choice({ key: key(), label: harborCommission, note: built ? "A major public work was already commissioned this year." : harborNote, act: "domestic", a: "commission_work", b: "harbors", disabled: built, cls: "opt" })}
+        ]) + `<p class="soft">${esc(priorityExplain)}</p><h2 class="group-title">Repairs and major works (once a year)</h2><div role="list" class="choices">
+          ${choice({ key: key(), label: "Pay for repairs", note: paid ? "Paid for this year." : `${int(w.repair_coin)} coin. ${w.repair_note}`, act: "domestic", a: "repairs", disabled: paid, cls: "opt" })}
+          ${choice({ key: key(), label: "Commission paved roads and bridges", note: built ? "A major public work was already commissioned this year." : `${netCost("roads", "55 coin, 1.5 timber")}. Lifts rural and mine taxes, coinage reach, and overland trade.${capTag}`, act: "domestic", a: "commission_work", b: "roads", disabled: workDisabled("roads", p.roads), cls: "opt" })}
+          ${choice({ key: key(), label: "Commission irrigation canals and dikes", note: built ? "A major public work was already commissioned this year." : `${netCost("canals", "55 coin, 2.0 timber")}. Enriches soil and harvests, cushions drought, and holds river floods.${capTag}`, act: "domestic", a: "commission_work", b: "canals", disabled: workDisabled("canals", p.canals), cls: "opt" })}
+          ${choice({ key: key(), label: "Commission aqueducts and sewers", flag: !built && aqLow ? "Needed" : "", note: built ? "A major public work was already commissioned this year." : `${netCost("aqueducts", "95 coin, 2.5 timber, 1.5 ore")}. Immediately expands waterworks (+5.0) to guard crowded wards against pestilence, at heavy annual upkeep.${capTag}`, act: "domestic", a: "commission_work", b: "aqueducts", disabled: workDisabled("aqueducts", p.aqueducts), cls: "opt" })}
+          ${choice({ key: key(), label: harborCommission, note: built ? "A major public work was already commissioned this year." : `${netCost("harbors", "60 coin, 2.0 timber")}. ${harborEffect}${capTag}`, act: "domestic", a: "commission_work", b: "harbors", disabled: workDisabled("harbors", p.harbors), cls: "opt" })}
         </div>`,
       });
     }
@@ -159,9 +166,8 @@
       const holdsPrisoners = p.held_mil_prisoners > 0 || p.held_civ_prisoners_k >= 0.05;
       const canFree = p.elig_mil_prisoners > 0 || p.elig_civ_prisoners_k >= 0.05;
       const canManumit = p.elig_slaves_free_k >= 0.05;
-      const held = holdsPrisoners
-        ? `<p class="sentence">The camps hold ${int(p.held_mil_prisoners)} captured soldiers and ${kilo(p.held_civ_prisoners_k)} civilians.${p.foreign_slaves_k >= 0.05 ? ` ${kilo(p.foreign_slaves_k)} foreign captives are enslaved.` : ""}</p>`
-        : (p.foreign_slaves_k >= 0.05 ? `<p class="sentence">${kilo(p.foreign_slaves_k)} foreign captives are enslaved. No prisoners are currently held in camps.</p>` : "");
+      const restiveBit = p.restive_slaves_k >= 0.05 ? ` (${kilo(p.restive_slaves_k)} newly enslaved and still restive)` : "";
+      const unrestLine = `<p class="sentence">Unrest among the slaves is ${words.unrest(p.slave_unrest)} (${Math.round(p.slave_unrest)}/100).${holdsPrisoners ? ` The camps hold ${int(p.held_mil_prisoners)} captured soldiers and ${kilo(p.held_civ_prisoners_k)} civilians.` : ""}${p.foreign_slaves_k >= 0.05 ? ` ${kilo(p.foreign_slaves_k)} foreign captives are enslaved${restiveBit}.` : ""}</p>`;
       const acts = [
         holdsPrisoners && choice({ key: key(), label: "Enslave the prisoners in the camps", note: "Ends camp upkeep while stirring servile unrest.", act: "domestic", a: "enslave_prisoners", cls: "opt" }),
         canFree && choice({ key: key(), label: "Free prisoners as citizens", note: "Those held two years or more; integration brings brief unrest.", act: "domestic", a: "free_prisoners", cls: "opt" }),
@@ -176,7 +182,7 @@
         ], "policy", "slavery_policy") + options("Captives taken in war", key, pol.captive_policy, [
           ["enslave", "Put them in bondage", "Spares camp upkeep, though newly enslaved captives remain restive for years."],
           ["hold_prisoners", "Hold them in camps", "Costs coin and grain each year, keeping captives ready for ransom, exchange, or eventual release."],
-        ], "policy", "captive_policy") + held + (acts.length ? `<div role="list" class="choices">${acts.join("")}</div>` : ""),
+        ], "policy", "captive_policy") + unrestLine + (acts.length ? `<div role="list" class="choices">${acts.join("")}</div>` : ""),
       });
     }
 
@@ -221,12 +227,13 @@
     const slaveWords = { expand_slavery: "Slavery expanding", status_quo: "Old slave laws", restrict_manumit: "Slavery restricted" };
     const taxWords = { low: "Low", moderate: "Moderate", heavy: "Heavy", punitive: "Punitive" };
     const coinWords = { sound_coin: "sound coin", mild_debase: "mild debasement", heavy_debase: "heavy debasement" };
+    const aqWarning = p.urban_free > 350 && p.aqueduct_coverage_pct < 55;
     return doorPage(ui, {
       title: "The steward", who, status,
       body: `<div role="list" class="choices">
         ${choice({ key: key(), label: "Taxes and coinage", note: `${taxWords[pol.tax_level]} taxes, ${coinWords[pol.coin_policy]}`, act: "sub", a: "taxes" })}
         ${choice({ key: key(), label: "Land and farms", note: K.cap(landWords[pol.land_policy]), act: "sub", a: "land" })}
-        ${choice({ key: key(), label: "Roads and public works", note: `${K.cap(worksWords[pol.capital_stance])}. ${{ good: "Upkeep is covered", warn: "Upkeep is only just covered", bad: "They are falling into ruin" }[p.works.tone]}`, act: "sub", a: "works" })}
+        ${choice({ key: key(), label: "Roads and public works", flag: aqWarning ? "Waterworks low" : "", note: `${K.cap(worksWords[pol.capital_stance])}. ${{ good: "Upkeep is covered", warn: "Upkeep is only just covered", bad: "They are falling into ruin" }[p.works.tone]}`, act: "sub", a: "works" })}
         ${choice({ key: key(), label: "Slavery and captives", note: `${slaveWords[pol.slavery_policy]}, captives ${pol.captive_policy === "hold_prisoners" ? "held in camps" : "enslaved"}`, act: "sub", a: "slavery" })}
         ${choice({ key: key(), label: "Granary and festival", note: "Build granaries, buy or sell grain, calm the people", act: "sub", a: "granary" })}
       </div>`,
@@ -384,16 +391,23 @@
     if (p.reform_target_name) status += ` The army is being reformed to the ${esc(p.reform_target_name)} tradition (${p.reform_years_left} ${p.reform_years_left === 1 ? "year" : "years"} left).`;
     if (p.blockade_severity_pct >= 15 && p.blockader_name) status += ` Warships of ${esc(p.blockader_name)} are blockading our ports, cutting sea trade and fisheries.`;
 
+    const blockaded = p.blockade_severity_pct >= 15 && Boolean(p.blockader_name);
+    const awayShips = Math.max(0, (p.fleet || 0) - (p.home_fleet || 0));
+    const blockadeBanner = blockaded
+      ? `<div class="said ${p.blockade_severity_pct >= 40 || p.is_island ? "bad" : "warn"}">Warships of ${esc(p.blockader_name)} (${p.blockader_fleet} ships) are blockading our ports (${Math.round(p.blockade_severity_pct)}% blockade), cutting sea trade, fisheries, and grain imports. To relieve it: build about ${p.blockade_ships_needed} more ${p.blockade_ships_needed === 1 ? "warship" : "warships"} at home to deter them${awayShips > 0 ? ` (or recall the ${awayShips} away at sea)` : ""}, sally out with our home fleet to break the blockade, or make peace through the envoys.</div>`
+      : "";
+
     if (state.sub === "muster") {
       const canDismiss = (n) => p.home_troops >= n;
       return doorPage(ui, {
         title: "Soldiers and ships", who, status,
         body: `
+          ${blockadeBanner}
           <p class="sentence">A thousand soldiers cost ${int(p.recruit_coin_per_1k)} ${esc(p.currency_name)} and ${p.recruit_grain_per_1k.toFixed(1)}k grain to raise, then ${p.upkeep_coin_per_1k.toFixed(1)} coin and ${p.upkeep_grain_per_1k.toFixed(1)}k grain every year. The realm can sustain about ${int(p.sustainable_troops)} and could call up ${int(p.max_levy_pool)} at most.</p>
           <div role="list" class="choices">
             ${[500, 1000, 2000].map((n) => choice({ key: key(), label: `Raise ${int(n)} soldiers`, act: "military", a: "recruit", b: n })).join("")}
             ${[500, 1000].map((n) => choice({ key: key(), label: `Dismiss ${int(n)} soldiers`, note: canDismiss(n) ? "" : "Not that many at home", act: "military", a: "disband", b: n, disabled: !canDismiss(n) })).join("")}
-            ${[1, 5, 10].map((n) => choice({ key: key(), label: `Build ${n} ${n === 1 ? "warship" : "warships"}`, note: p.is_coastal ? `${n * 16} coin and timber. Can carry ${int(n * p.soldiers_per_ship)} soldiers` : "We have no coast", act: "military", a: "build_ships", b: n, disabled: !p.is_coastal })).join("")}
+            ${[1, 5, 10].map((n) => choice({ key: key(), label: `Build ${n} ${n === 1 ? "warship" : "warships"}`, note: p.is_coastal ? `${n * 16} coin and timber. Can carry ${int(n * p.soldiers_per_ship)} soldiers${blockaded ? ". Helps deter and break the naval blockade" : ""}` : "We have no coast", act: "military", a: "build_ships", b: n, disabled: !p.is_coastal })).join("")}
           </div>`,
       });
     }
@@ -417,19 +431,27 @@
           <div role="list" class="choices">
             ${[250, 500].map((n) => choice({ key: key(), label: `Muster ${int(n)} fast horsemen`, note: cavRoom >= n ? "Scouts, raiders and flank pursuit" : "Pasture capacity reached", act: "military", a: "recruit_cavalry", b: n, disabled: cavRoom < n })).join("")}
             ${choice({ key: key(), label: "Dismiss 250 fast horsemen", note: canDismissCav(250) ? "Eases fodder and silver upkeep" : "Not that many at home", act: "military", a: "disband_cavalry", b: 250, disabled: !canDismissCav(250) })}
-            ${hasChariots ? [5, 10].map((n) => choice({ key: key(), label: `Build ${n} war-chariots`, note: chRoom >= n ? "Shatters heavy infantry on dry plains" : "Chariot stables full", act: "military", a: "build_chariots", b: n, disabled: chRoom < n })).join("") : ""}
+            ${hasChariots ? [5, 10].map((n) => {
+              const noOre = p.mine_reserves < 2 + n * 0.2;
+              const noTim = p.forests < 13 + n * 0.25;
+              const chNote = chRoom < n ? "Chariot stables full" : noOre ? "Too little bronze and iron ore in our mines" : noTim ? "Forests too thin for chariot timber" : "Shatters heavy infantry on dry plains";
+              return choice({ key: key(), label: `Build ${n} war-chariots`, note: chNote, act: "military", a: "build_chariots", b: n, disabled: chRoom < n || noOre || noTim });
+            }).join("") : ""}
             ${hasChariots ? choice({ key: key(), label: "Retire 5 war-chariots", note: canRetireCh(5) ? "Frees stables and fodder" : "Not that many at home", act: "military", a: "disband_chariots", b: 5, disabled: !canRetireCh(5) }) : ""}
           </div>`,
       });
     }
 
     if (state.sub === "readiness") {
+      const drillCap = p.drill_ceiling || 98;
+      const drillMaxed = p.army_training >= drillCap;
+      const fortMaxed = p.fortifications >= 95;
       return doorPage(ui, {
         title: "Drill, walls and terms of service", who, status,
         body: `
           <div role="list" class="choices">
-            ${choice({ key: key(), label: "Drill the army", note: used(p, "drill") ? "Drilled this year." : `35 coin. The soldiers are ${words.drill(p.army_training)} now.`, act: "military", a: "drill", disabled: used(p, "drill"), cls: "opt" })}
-            ${choice({ key: key(), label: "Strengthen the fortifications", note: used(p, "fortify") ? "Strengthened this year." : `45 coin. The walls are ${words.forts(p.fortifications)} now.`, act: "military", a: "fortify", disabled: used(p, "fortify"), cls: "opt" })}
+            ${choice({ key: key(), label: "Drill the army", note: used(p, "drill") ? "Drilled this year." : drillMaxed ? `Training is already at our doctrine's peak (${Math.round(drillCap)}).` : `35 coin. The soldiers are ${words.drill(p.army_training)} now.`, act: "military", a: "drill", disabled: used(p, "drill") || drillMaxed || p.standing_troops <= 0, cls: "opt" })}
+            ${choice({ key: key(), label: "Strengthen the fortifications", note: used(p, "fortify") ? "Strengthened this year." : fortMaxed ? "The walls and border forts are already formidable." : `45 coin. The walls are ${words.forts(p.fortifications)} now.`, act: "military", a: "fortify", disabled: used(p, "fortify") || fortMaxed, cls: "opt" })}
           </div>
           ${options("How long soldiers serve", key, p.service_term, [
             ["short_term", "Four years", "Cheap levies who go home after four years and never become veterans."],
@@ -464,8 +486,10 @@
         mapClick: (owner) => { if (living.some((n) => n.id === owner)) actions.campTarget({ a: owner }); },
         body: `<div role="list" class="choices">${living.map((n) => choice({
           key: key(), label: n.short_name,
-          note: `About ${int(n.standing_troops)} soldiers, ${routeWords(n)}${n.frontier_province ? `. They hold ${n.frontier_province}, within our reach by land` : ""}${n.at_war ? ". At war with us" : n.is_allied ? ". Our ally" : n.truce_years > 0 ? ". Under truce" : ""}`,
-          act: "campTarget", a: n.id,
+          note: n.truce_years > 0
+            ? `Under peace truce for ${n.truce_years} more ${n.truce_years === 1 ? "year" : "years"} (cannot attack).`
+            : `About ${int(n.standing_troops)} soldiers, ${routeWords(n)}${n.frontier_province ? `. They hold ${n.frontier_province}, within our reach by land` : ""}${n.at_war ? ". At war with us" : n.is_allied ? ". Our ally" : ""}`,
+          act: "campTarget", a: n.id, disabled: n.truce_years > 0,
         })).join("")}</div>`,
       });
     }
@@ -613,11 +637,24 @@
     const mountedNote = p.chariots > 0
       ? `${int(p.fast_cavalry || 0)} horsemen, ${p.chariots} ${p.chariots === 1 ? "war-chariot" : "war-chariots"}`
       : `${int(p.fast_cavalry || 0)} fast horsemen${p.max_chariots > 0 ? `, up to ${p.max_chariots} war-chariots` : ""}`;
+    const sortieDone = used(p, "break_blockade");
+    const oddsText = {
+      favorable: "favourable",
+      even: "evenly matched",
+      hard: "uphill",
+      desperate: "desperate",
+    }[p.blockade_sortie_odds] || "uncertain";
+    const sortieNote = sortieDone
+      ? "Our fleet has already sallied out against the blockade this year."
+      : p.home_fleet < 4
+        ? `Requires at least 4 warships at home to sally out (${p.home_fleet} at home; build warships${awayShips > 0 ? " or recall ships at sea" : ""} first).`
+        : `Send our ${p.home_fleet} home warships out against ${p.blockader_name}'s ${p.blockader_fleet} blockading ships (aided by harbour defences; odds look ${oddsText}). Victory lifts the blockade for the year.`;
     return doorPage(ui, {
       title: "The marshal", who, status,
-      body: `<div role="list" class="choices">
+      body: `${blockadeBanner}<div role="list" class="choices">
         ${threat ? choice({ key: key(), label: "Call out the militia", flag: "An enemy is marching on us", act: "sub", a: "militia" }) : ""}
-        ${choice({ key: key(), label: "Soldiers and ships", note: "Raise or dismiss soldiers, build warships", act: "sub", a: "muster" })}
+        ${blockaded ? choice({ key: key(), label: "Challenge the naval blockade", flag: "Blockaded", note: sortieNote, act: "military", a: "break_blockade", disabled: sortieDone || p.home_fleet < 4, cls: "opt" }) : ""}
+        ${choice({ key: key(), label: "Soldiers and ships", note: blockaded ? `Raise or dismiss soldiers, or build warships (~${p.blockade_ships_needed} more at home lifts the blockade)` : "Raise or dismiss soldiers, build warships", act: "sub", a: "muster" })}
         ${choice({ key: key(), label: hasChariots ? "Horsemen and war-chariots" : "Fast horsemen", note: mountedNote, act: "sub", a: "mounted" })}
         ${choice({ key: key(), label: "Drill, walls and terms of service", note: `${K.cap(words.drill(p.army_training))} soldiers, ${words.forts(p.fortifications)} walls`, act: "sub", a: "readiness" })}
         ${choice({ key: key(), label: "Send an army", note: p.home_troops >= 1000 ? `${int(p.home_troops)} soldiers are free to march` : "Too few soldiers at home", act: "campStart" })}
@@ -768,7 +805,7 @@
           ${t.has_captives ? choice({ key: key(), label: "Ransom and exchange captives", note: K.cap(captives.join("; ")) || "Captives are held", act: "sub", a: "ransom", cls: "opt" }) : ""}
           ${choice({ key: key(), label: "Spies and sabotage", note: t.covert_used ? "Agents were already sent this year." : "Work against them in secret, at some risk.", act: "sub", a: "covert", cls: "opt" })}
           ${choice({ key: key(), label: "Missionaries and temples", note: t.covert_used ? "Agents were already sent this year." : "Spread our faith among them, or strike at theirs.", act: "sub", a: "faith", cls: "opt" })}
-          ${choice({ key: key(), label: "March against them", note: "Take this to the marshal.", act: "campTarget", a: t.id, disabled: p.home_troops < 1000, cls: "opt" })}
+          ${choice({ key: key(), label: "March against them", note: t.truce_years > 0 ? `A truce binds us for ${t.truce_years} more ${t.truce_years === 1 ? "year" : "years"}.` : "Take this to the marshal.", act: "campTarget", a: t.id, disabled: p.home_troops < 1000 || t.truce_years > 0, cls: "opt" })}
         </div>`,
       });
     }

@@ -432,3 +432,41 @@ func TestNavalBlockadeFisheriesTradeGrainPricePrizeCoinAndAIResponse(t *testing.
 		t.Fatalf("AI with GrainStores<22 should switch active campaign to forage, got %q", wAI.Campaigns[0].SupplyMode)
 	}
 }
+
+func TestBreakNavalBlockadeSortieAndReliefInfo(t *testing.T) {
+	w := mustNewWorld(t, "solyma", "macedonian", 301, 50)
+	w.Wars = append(w.Wars, MakePair("solyma", "ardasha"))
+	s := w.Nations["solyma"]
+	a := w.Nations["ardasha"]
+	s.Fleet = 2
+	a.Fleet = 22
+
+	info := GetNavalBlockadeInfo(s, w)
+	if info.BlockaderID != "ardasha" || info.Severity < 0.15 || info.ShipsNeededToLift <= 0 || info.SortieOdds != "too_few" {
+		t.Fatalf("expected active blockade with ships needed and too_few odds, got %+v", info)
+	}
+	if ok, msg := BreakNavalBlockade(s, w); ok || !strings.Contains(msg, "At least 4 warships") {
+		t.Fatalf("sortie with <4 ships should refuse cleanly, got ok=%v msg=%q", ok, msg)
+	}
+
+	// With a credible home fleet and harbor defenses, sallying out can break or loosen the blockade
+	s.Fleet = 15
+	s.Greer.Harbors = 22.0
+	a.Fleet = 36
+	info2 := GetNavalBlockadeInfo(s, w)
+	if info2.Severity < 0.15 {
+		t.Fatalf("expected blockade to still be active before sortie, got %+v", info2)
+	}
+	ok, msg := BreakNavalBlockade(s, w)
+	if !ok {
+		t.Fatalf("expected strong harbor sortie to break or loosen blockade, got ok=false msg=%q", msg)
+	}
+	// Once-per-year guard
+	if ok2, _ := BreakNavalBlockade(s, w); ok2 {
+		t.Fatalf("second BreakNavalBlockade in the same year must be blocked")
+	}
+	sevAfter, _ := NavalBlockadeSeverity(s, w)
+	if !(sevAfter < info2.Severity) {
+		t.Fatalf("successful sortie must lower or eliminate blockade severity: %.3f -> %.3f (%s)", info2.Severity, sevAfter, msg)
+	}
+}

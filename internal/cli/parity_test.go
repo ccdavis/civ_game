@@ -184,6 +184,7 @@ func TestEveryCouncilOrderWorksInBothAlike(t *testing.T) {
 		{"build chariots", func(s *web.GameSession) { s.MilitaryAction("build_chariots", 5, "") }, []string{"3", "10", "3", "5", "0", "0"}},
 		{"disband chariots", func(s *web.GameSession) { s.MilitaryAction("disband_chariots", 5, "") }, []string{"3", "10", "4", "5", "0", "0"}},
 		{"ships", func(s *web.GameSession) { s.MilitaryAction("build_ships", 5, "") }, []string{"3", "3", "5", "0"}},
+		{"break blockade", func(s *web.GameSession) { s.MilitaryAction("break_blockade", 0, "") }, []string{"3", "b", "0"}},
 		{"drill", func(s *web.GameSession) { s.MilitaryAction("drill", 0, "") }, []string{"3", "4", "1", "0"}},
 		{"walls", func(s *web.GameSession) { s.MilitaryAction("fortify", 0, "") }, []string{"3", "4", "2", "0"}},
 		{"service", func(s *web.GameSession) { s.MilitaryAction("service_term", 0, "career") }, []string{"3", "9", "2", "0"}},
@@ -229,7 +230,9 @@ func TestEveryCouncilOrderWorksInBothAlike(t *testing.T) {
 	// priests and a strong minority faith, so that every order has something to act on.
 	p := w.Nations["orestia"]
 	p.Treasury, p.GrainStores, p.StandingTroops = 5000, 120, 6000
+	p.Fleet = 15
 	p.Tech.Mechanics = 1
+	w.Nations["ardasha"].Fleet = 45
 	w.Wars = append(w.Wars, game.MakePair("orestia", "ardasha"))
 	w.Campaigns = append(w.Campaigns, &game.Campaign{ID: "C90", AttackerID: "ardasha", DefenderID: "orestia", Objective: "conquer_border", TroopsCommitted: 4000, DistanceYears: 1, Terrain: "plain", GeneralName: "Artabanes", SupplyLevel: 100})
 	w.CaptureMilitary("ardasha", "orestia", 600)

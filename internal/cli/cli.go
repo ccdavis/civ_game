@@ -607,6 +607,8 @@ func (c *CLI) fieldCampMenu(w *game.WorldState, p *game.Nation) string {
 			}
 			c.println(c.Style.Gold("Bugles sound the recall! The host turns homeward."))
 			return "advance"
+		case "b":
+			c.printResult(game.BreakNavalBlockade(p, w))
 		case "s":
 			curMode := camp.SupplyMode
 			if curMode != "depot" && curMode != "forage" {
@@ -886,15 +888,15 @@ func (c *CLI) menuWorks(w *game.WorldState, p *game.Nation) {
 				{"retrench", "Let Some Go — relinquish lesser works each year to lighten upkeep. " + works.Stances["retrench"]},
 			}, pol.CapitalStance)
 		case "2":
-			harborFocusDesc := "Harbors, Granaries & Markets — concentrate new building or retrenchment upon harbors, storehouses, and market halls."
+			harborFocusDesc := "Harbors, Granaries & Markets — build this network first when expanding, and spare it first when retrenching."
 			if !p.IsCoastal {
-				harborFocusDesc = "Public Granaries & Markets — concentrate new building or retrenchment upon storehouses and market halls."
+				harborFocusDesc = "Public Granaries & Markets — build this network first when expanding, and spare it first when retrenching."
 			}
-			pol.WorksFocus = c.pickOption("Public Works Focus", []optionChoice{
-				{"balanced", "Balanced — spread new building or retrenchment evenly across all four public works networks."},
-				{"roads", "Paved Roads & Bridges — concentrate upon roads, bridges, and post-stations."},
-				{"canals", "Irrigation Canals & Dikes — concentrate upon canals, sluices, and flood-dikes."},
-				{"aqueducts", "Aqueducts & Sewers — concentrate upon aqueducts, cisterns, and urban sewers."},
+			pol.WorksFocus = c.pickOption("Public Works Priority", []optionChoice{
+				{"balanced", "Balanced — spread routine building or retrenchment evenly across all four public works networks."},
+				{"roads", "Paved Roads & Bridges — build first when expanding, spare first when retrenching."},
+				{"canals", "Irrigation Canals & Dikes — build first when expanding, spare first when retrenching."},
+				{"aqueducts", "Aqueducts & Sewers — build first when expanding, spare first when retrenching."},
 				{"harbors", harborFocusDesc},
 			}, pol.WorksFocus)
 		case "3":
@@ -911,10 +913,14 @@ func (c *CLI) menuCommissionWork(w *game.WorldState, p *game.Nation) {
 	if !p.IsCoastal {
 		harborTitle = "Public Granaries & Market Halls"
 	}
-	c.println("  [1] Paved Roads & Bridges         (55 coin, 1.5 timber -> +4.5 Roads, +0.5 Prestige; boosts rural/mine taxes & overland trade)")
-	c.println("  [2] Irrigation Canals & Dikes     (55 coin, 2.0 timber -> +4.5 Canals, +2.5 Soil, +0.5 Prestige; boosts harvests & cushions drought/floods)")
-	c.println("  [3] Aqueducts, Cisterns & Sewers  (95 coin, 2.5 timber, 1.5 ore -> +5.0 Aqueducts, +1.2 Prestige; costly upkeep, wards off urban plague)")
-	c.printf("  [4] %-29s (60 coin, 2.0 timber -> +4.5 Harbors, +0.5 Prestige; expands granaries, trade & cheaper imports)\n", harborTitle)
+	qRoads, _ := game.QuoteCommissionPublicWork(p, w, "roads")
+	qCanals, _ := game.QuoteCommissionPublicWork(p, w, "canals")
+	qAq, _ := game.QuoteCommissionPublicWork(p, w, "aqueducts")
+	qHarb, _ := game.QuoteCommissionPublicWork(p, w, "harbors")
+	c.printf("  [1] Paved Roads & Bridges         (%s -> +4.5 Roads, +0.5 Prestige; boosts rural/mine taxes & overland trade)\n", qRoads.CostText)
+	c.printf("  [2] Irrigation Canals & Dikes     (%s -> +4.5 Canals, +2.5 Soil, +0.5 Prestige; boosts harvests & cushions drought/floods)\n", qCanals.CostText)
+	c.printf("  [3] Aqueducts, Cisterns & Sewers  (%s -> +5.0 Aqueducts, +1.2 Prestige; costly upkeep, wards off urban plague)\n", qAq.CostText)
+	c.printf("  [4] %-29s (%s -> +4.5 Harbors, +0.5 Prestige; expands granaries, trade & cheaper imports)\n", harborTitle, qHarb.CostText)
 	c.println("  [0] Cancel")
 	switch strings.ToLower(c.Ask("Commission which work: ")) {
 	case "1":
@@ -1266,10 +1272,11 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 		if p.ReformTargetID != nil {
 			c.println(c.Style.Cyan(fmt.Sprintf("  Active Reform -> %s (%d yrs left)", game.Doctrines[*p.ReformTargetID].Name, p.ReformYearsLeft)))
 		}
-		if sev, bID := game.NavalBlockadeSeverity(p, w); sev >= 0.15 && w.Nations[bID] != nil {
+		blockInfo := game.GetNavalBlockadeInfo(p, w)
+		if blockInfo.Severity >= 0.15 && blockInfo.BlockaderName != "" {
 			c.println(c.Style.Red(fmt.Sprintf(
-				"  *** NAVAL BLOCKADE: Warships of %s are blockading our ports (%.0f%% blockade) — sea trade, fisheries, and grain imports suffer! ***",
-				w.Nations[bID].ShortName, sev*100,
+				"  *** NAVAL BLOCKADE: Warships of %s (%d ships) are blockading our ports (%.0f%% blockade) — build ~%d more warships at home, sally out [b], or make peace to relieve it! ***",
+				blockInfo.BlockaderName, blockInfo.BlockaderFleet, blockInfo.Severity*100, blockInfo.ShipsNeededToLift,
 			)))
 		}
 		if len(myCamps) > 0 {
@@ -1334,6 +1341,14 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 		}
 		if militiaThreatObj != "" && !p.MilitiaRaisedThisYear {
 			extraOpts += "\n  [m] Raise Emergency Home Militia (1-yr defense against incoming invasion)"
+		}
+		if blockInfo.Severity >= 0.15 && blockInfo.BlockaderName != "" {
+			bTag := ""
+			if slices.Contains(w.TurnActionsUsed, "break_blockade") {
+				bTag = " [done]"
+			}
+			extraOpts += fmt.Sprintf("\n  [b] Challenge the Naval Blockade (%d home ships vs %s's %d; odds: %s)%s",
+				blockInfo.HomeFleet, blockInfo.BlockaderName, blockInfo.BlockaderFleet, blockInfo.SortieOdds, bTag)
 		}
 		c.println(
 			"  [1] Recruit Troops          [5] Launch Military Campaign (with or without Ruler)\n" +
@@ -1403,6 +1418,8 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 				amt = n
 			}
 			c.printResult(game.RaiseMilitia(p, w, militiaThreatObj, amt))
+		case "b":
+			c.printResult(game.BreakNavalBlockade(p, w))
 		case "s":
 			c.campaignSupplyFlow(w, p)
 		case "10":

@@ -217,6 +217,7 @@ kbd {
 }
 .page-head .who { color: var(--ink-soft); font-style: italic; }
 .page-head .status { margin-top: 6px; max-width: 78ch; }
+.page-head .result { margin-top: 8px; }
 
 .page-body {
   position: relative; /* keeps text meant for screen readers inside, or it would stretch the window */

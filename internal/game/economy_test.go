@@ -475,6 +475,30 @@ func TestCaptivesEnslaveVsPrisonerUpkeepForeignRestivenessAndManumissionDelay(t 
 	}
 }
 
+func TestForeignSlaveRestivenessStaysNonZeroUnderRestrictManumit(t *testing.T) {
+	w := mustNewWorld(t, "solyma", "", 91, 50)
+	s := w.Nations["solyma"]
+	s.Policy.SlaveryPolicy = "restrict_manumit"
+	s.Policy.CaptivePolicy = "enslave"
+	s.SlaveUnrest = 0.0
+
+	if !w.CaptureMilitary("solyma", "ardasha", 3500) {
+		t.Fatalf("expected enslave policy to enslave captured soldiers")
+	}
+	if !(s.SlaveUnrest >= 3.0) {
+		t.Fatalf("enslaving 3,500 war captives in a rescaled realm should noticeably raise SlaveUnrest, got %.2f", s.SlaveUnrest)
+	}
+	notes := RunAnnualEconomy(s, w, NewRNG(91), 1.0, "Normal")
+	if !(s.SlaveUnrest >= 2.0) {
+		t.Fatalf("restive foreign war captives should keep SlaveUnrest above 0 under restrict_manumit, got %.2f", s.SlaveUnrest)
+	}
+	for _, note := range notes {
+		if strings.Contains(note, "Foreign slave restiveness") && strings.Contains(note, "now 0/100") {
+			t.Fatalf("foreign slave restiveness note must never report 0/100: %q", note)
+		}
+	}
+}
+
 func TestDemographicsBirthsDeathsRecruitmentFromCiviliansAndServiceMustering(t *testing.T) {
 	w := mustNewWorld(t, "veldria", "frontier", 55, 50)
 	v := w.Nations["veldria"]

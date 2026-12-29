@@ -37,41 +37,20 @@ func RunAIDomesticPolicy(nation *Nation, world *WorldState, rng *RNG) []string {
 		p.CapitalStance = "maintain"
 	}
 
-	// 1b. Choose a sensible public works focus (and avoid foolishly gutting aqueducts in a large city first).
+	// 1b. Choose a sensible public works priority (built first when expanding, spared first when retrenching).
 	g.SyncWorks(nation.ID)
 	cov := AqueductCoverage(nation)
-	if p.CapitalStance == "retrench" {
-		// Pick the largest non-critical network to scale back first
-		critical := map[string]bool{
-			"aqueducts": nation.UrbanFree >= 350.0 && cov < 0.95,
-			"canals":    g.SoilFertility < 72.0 || world.ClimatePhase == "Arid Drift",
-			"harbors":   nation.IsCoastal && len(world.TradePartnersOf(nation.ID)) >= 2,
-		}
-		bestKind := "balanced"
-		bestVal := 2.0
-		for _, k := range workNetworkOrder {
-			if critical[k] {
-				continue
-			}
-			if v := *g.workPtr(k); v > bestVal {
-				bestVal = v
-				bestKind = k
-			}
-		}
-		p.WorksFocus = bestKind
-	} else {
-		switch {
-		case cov < 0.75 && nation.UrbanFree >= 350.0:
-			p.WorksFocus = "aqueducts"
-		case g.SoilFertility < 70.0 || world.ClimatePhase == "Arid Drift":
-			p.WorksFocus = "canals"
-		case (nation.IsCoastal && len(world.TradePartnersOf(nation.ID)) >= 1) || nation.GrainStores >= nation.GranaryCapacity()*0.90:
-			p.WorksFocus = "harbors"
-		case g.Roads < 18.0:
-			p.WorksFocus = "roads"
-		default:
-			p.WorksFocus = "balanced"
-		}
+	switch {
+	case cov < 0.75 && nation.UrbanFree >= 350.0:
+		p.WorksFocus = "aqueducts"
+	case g.SoilFertility < 70.0 || world.ClimatePhase == "Arid Drift":
+		p.WorksFocus = "canals"
+	case (nation.IsCoastal && len(world.TradePartnersOf(nation.ID)) >= 1) || nation.GrainStores >= nation.GranaryCapacity()*0.90:
+		p.WorksFocus = "harbors"
+	case g.Roads < 18.0:
+		p.WorksFocus = "roads"
+	default:
+		p.WorksFocus = "balanced"
 	}
 
 	// 1c. A rich realm pays for repairs when its upkeep falls short, or commissions a needed public work.
@@ -232,13 +211,13 @@ func RunAIDomesticPolicy(nation *Nation, world *WorldState, rng *RNG) []string {
 	blockadeSev, _ := NavalBlockadeSeverity(nation, world)
 	underBlockade := blockadeSev >= 0.20
 	if nation.IsCoastal && g.Forests > minShipForests {
-		if underBlockade && nation.Fleet < 40 && nation.Treasury > 80.0 {
-			ships := min(8, int((nation.Treasury-40.0)/16.0))
+		if underBlockade && nation.Fleet < 30 && nation.Treasury > 80.0 {
+			ships := min(6, int((nation.Treasury-40.0)/16.0))
 			if ships > 0 {
 				BuildWarships(nation, ships, world)
 			}
-		} else if doc.Naval >= 1.2 && nation.Fleet < 55 && nation.Treasury > 140.0 {
-			ships := min(8, int((nation.Treasury-100.0)/16.0))
+		} else if doc.Naval >= 1.2 && nation.Fleet < 40 && nation.Treasury > 140.0 {
+			ships := min(6, int((nation.Treasury-100.0)/16.0))
 			if ships > 0 {
 				BuildWarships(nation, ships, world)
 			}

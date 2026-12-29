@@ -125,9 +125,13 @@ func (n *Nation) IsChastened(world *WorldState) bool {
 // drillCost is what one season of manoeuvres costs.
 const drillCost = 35.0
 
-// drillCeiling is the best training a realm's doctrine can reach by drill.
-func drillCeiling(nation *Nation) float64 {
+// DrillCeiling is the best training a realm's doctrine can reach by drill.
+func DrillCeiling(nation *Nation) float64 {
 	return math.Min(98.0, Doctrines[nation.DoctrineID].TrainingBase+14.0)
+}
+
+func drillCeiling(nation *Nation) float64 {
+	return DrillCeiling(nation)
 }
 
 // applyDrill pays for and applies one season of drill, returning the gain and the troops away on campaign.
