@@ -31,6 +31,9 @@ const (
 	ctrlBackID    uint16 = 401
 	ctrlPrimaryID uint16 = 402
 	dynCtrlBase   uint16 = 1000
+	// dynCtrlMax is how many controls one screen may give an id to. A handler is registered
+	// for every id in the range when the window is made (see wireEvents).
+	dynCtrlMax uint16 = 2000
 )
 
 type ctrlBinding struct {
@@ -186,23 +189,20 @@ func (w *winUI) wireEvents() {
 	w.mainWnd.On().WmCommandAccelMenu(menuEnvoys, func() { w.openDoorIfInGame("envoys") })
 	w.mainWnd.On().WmCommandAccelMenu(menuTemple, func() { w.openDoorIfInGame("temple") })
 
-	w.mainWnd.On().Wm(co.WM_COMMAND, func(p ui.Wm) uintptr {
-		id := p.WParam.LoWord()
-		notif := p.WParam.HiWord()
-		if notif != uint16(co.BN_CLICKED) {
-			return 0
+	// The footer buttons. windigo passes a WM_COMMAND only to handlers registered for its
+	// control id and notification (WmCommand); a handler registered for the message as a whole
+	// with Wm(co.WM_COMMAND, ...) is never called, so each id is registered by itself.
+	goBack := func() {
+		if w.screen.CanBack {
+			w.dispatch("back", "", "")
 		}
-		switch id {
-		case ctrlBackID, 2: // 2 == IDCANCEL (Escape key via IsDialogMessage)
-			if w.screen.CanBack {
-				w.dispatch("back", "", "")
-			}
-		case ctrlPrimaryID:
-			if w.screen.PrimaryAction != "" {
-				w.dispatch(w.screen.PrimaryAction, w.screen.PrimaryArg, "")
-			}
+	}
+	w.mainWnd.On().WmCommand(ctrlBackID, co.BN_CLICKED, goBack)
+	w.mainWnd.On().WmCommand(2, co.BN_CLICKED, goBack) // 2 == IDCANCEL (Escape key via IsDialogMessage)
+	w.mainWnd.On().WmCommand(ctrlPrimaryID, co.BN_CLICKED, func() {
+		if w.screen.PrimaryAction != "" {
+			w.dispatch(w.screen.PrimaryAction, w.screen.PrimaryArg, "")
 		}
-		return 0
 	})
 
 	w.mainWnd.On().Wm(co.WM(0x020A), func(p ui.Wm) uintptr { // WM_MOUSEWHEEL
@@ -236,30 +236,15 @@ func (w *winUI) wireEvents() {
 		}
 	})
 
-	// Right pane: handle dynamic child control clicks, radio selection, edits, scrolling
-	w.rightPane.On().Wm(co.WM_COMMAND, func(p ui.Wm) uintptr {
-		if w.rebuilding {
-			return 0
-		}
-		id := p.WParam.LoWord()
-		notif := p.WParam.HiWord()
-		b, ok := w.byID[id]
-		if !ok {
-			return 0
-		}
-		switch b.kind {
-		case WidgetButton, WidgetRadioGroup, WidgetCheckBox:
-			if notif == uint16(co.BN_CLICKED) {
-				w.dispatch(b.action, b.arg, b.secondary)
-			}
-		case WidgetTextInput:
-			if notif == uint16(co.EN_CHANGE) {
-				txt, _ := b.hwnd.GetWindowText()
-				w.app.Dispatch(b.action, txt, "")
-			}
-		}
-		return 0
-	})
+	// Right pane: handle dynamic child control clicks, radio selection, edits, scrolling.
+	// The controls of a screen are made anew for each screen, with ids from dynCtrlBase up, but
+	// handlers can only be registered before the window exists; so one is registered here for
+	// every id a screen may use, and looks up what that id is bound to when it is called.
+	for i := uint16(0); i < dynCtrlMax; i++ {
+		id := dynCtrlBase + i
+		w.rightPane.On().WmCommand(id, co.BN_CLICKED, func() { w.onDynCommand(id, co.BN_CLICKED) })
+		w.rightPane.On().WmCommand(id, co.EN_CHANGE, func() { w.onDynCommand(id, co.EN_CHANGE) })
+	}
 
 	w.rightPane.On().WmVScroll(func(p ui.WmScroll) {
 		w.handleVScroll(p.Request())
@@ -273,6 +258,36 @@ func (w *winUI) wireEvents() {
 		}
 		return 0
 	})
+}
+
+// onDynCommand handles a notification from one of the right pane's controls.
+func (w *winUI) onDynCommand(id uint16, notif co.CMD) {
+	if w.rebuilding {
+		return
+	}
+	b, ok := w.byID[id]
+	if !ok {
+		return
+	}
+	switch b.kind {
+	case WidgetButton, WidgetRadioGroup, WidgetCheckBox:
+		if notif == co.BN_CLICKED {
+			w.dispatch(b.action, b.arg, b.secondary)
+		}
+	case WidgetTextInput:
+		if notif == co.EN_CHANGE {
+			txt, _ := b.hwnd.GetWindowText()
+			w.app.Dispatch(b.action, txt, "")
+		}
+	}
+}
+
+// winLabel prepares the label of a button, checkbox, radio button or group box. Windows reads
+// "&" there as marking the next character as the control's shortcut key. A label that means
+// one says so with "&" before a letter ("&Begin Reign"); an "&" before a space is the word
+// "and" in the game's own text ("Royal Roads & Steppe Marches") and is doubled to show as itself.
+func winLabel(s string) string {
+	return strings.ReplaceAll(s, "& ", "&& ")
 }
 
 func (w *winUI) openDoorIfInGame(door string) {
@@ -530,7 +545,7 @@ func (w *winUI) rebuildScreen() {
 			id := nextID
 			nextID++
 			h := int32(24)
-			hwnd, _ := win.CreateWindowEx(0, win.ClassNameStr("BUTTON"), wd.Label,
+			hwnd, _ := win.CreateWindowEx(0, win.ClassNameStr("BUTTON"), winLabel(wd.Label),
 				co.WS_CHILD|co.WS_VISIBLE|co.WS_TABSTOP|co.WS(co.BS_AUTOCHECKBOX),
 				win.POINT{X: 12, Y: y}, win.SIZE{Cx: availW - 4, Cy: h}, parent, win.HMENU(id), hInst, 0)
 			setFont(hwnd, w.fontBody)
@@ -546,7 +561,14 @@ func (w *winUI) rebuildScreen() {
 			y += h + 6
 
 		case WidgetTextInput:
-			lblH := addStatic(wd.Label, w.fontBold, 10, availW)
+			// The label is a static that takes "&" as a shortcut mark (no SS_NOPREFIX), so that
+			// Alt and the letter move to the text box that follows it.
+			lblH := int32(estimateLines(wd.Label, int(availW), 7)*17 + 4)
+			lblHwnd, _ := win.CreateWindowEx(0, win.ClassNameStr("STATIC"), winLabel(wd.Label),
+				co.WS_CHILD|co.WS_VISIBLE|co.WS(co.SS_LEFT),
+				win.POINT{X: 10, Y: y}, win.SIZE{Cx: availW, Cy: lblH}, parent, 0, hInst, 0)
+			setFont(lblHwnd, w.fontBold)
+			w.bindings = append(w.bindings, ctrlBinding{hwnd: lblHwnd, kind: WidgetText, baseY: y, x: 10, w: availW, h: lblH})
 			y += lblH + 2
 			id := nextID
 			nextID++
@@ -565,7 +587,7 @@ func (w *winUI) rebuildScreen() {
 			boxTop := y
 			innerY := y + 20
 			groupIdx := len(w.bindings)
-			boxHwnd, _ := win.CreateWindowEx(0, win.ClassNameStr("BUTTON"), wd.Label,
+			boxHwnd, _ := win.CreateWindowEx(0, win.ClassNameStr("BUTTON"), winLabel(wd.Label),
 				co.WS_CHILD|co.WS_VISIBLE|co.WS(co.BS_GROUPBOX),
 				win.POINT{X: 10, Y: boxTop}, win.SIZE{Cx: availW, Cy: 40}, parent, 0, hInst, 0)
 			setFont(boxHwnd, w.fontBold)
@@ -587,7 +609,7 @@ func (w *winUI) rebuildScreen() {
 					rh = 34
 					style |= co.WS(co.BS_MULTILINE)
 				}
-				rhwnd, _ := win.CreateWindowEx(0, win.ClassNameStr("BUTTON"), lbl, style,
+				rhwnd, _ := win.CreateWindowEx(0, win.ClassNameStr("BUTTON"), winLabel(lbl), style,
 					win.POINT{X: 20, Y: innerY}, win.SIZE{Cx: availW - 22, Cy: rh}, parent, win.HMENU(id), hInst, 0)
 				setFont(rhwnd, w.fontBody)
 				if opt.Selected {
@@ -616,7 +638,7 @@ func (w *winUI) rebuildScreen() {
 			id := nextID
 			nextID++
 			bh := int32(29)
-			hwnd, _ := win.CreateWindowEx(0, win.ClassNameStr("BUTTON"), wd.Label,
+			hwnd, _ := win.CreateWindowEx(0, win.ClassNameStr("BUTTON"), winLabel(wd.Label),
 				co.WS_CHILD|co.WS_VISIBLE|co.WS_TABSTOP|co.WS(co.BS_PUSHBUTTON|co.BS_LEFT),
 				win.POINT{X: 10, Y: y}, win.SIZE{Cx: availW, Cy: bh}, parent, win.HMENU(id), hInst, 0)
 			if wd.Tone == "bad" {
