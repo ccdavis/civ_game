@@ -297,6 +297,8 @@ begin
       ObjectiveDesc := PS('Besiege Capital -- batter the enemy capital walls to topple and annex the entire realm.');
     objSubjugate:
       ObjectiveDesc := PS('Subjugate -- force the enemy to swear annual tribute and lay down arms.');
+    objNavalRaid:
+      ObjectiveDesc := PS('Raid by Sea -- strike a coastal foe directly by ship, bypassing land borders and passes.');
   end;
 end;
 

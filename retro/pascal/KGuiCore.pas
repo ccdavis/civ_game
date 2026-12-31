@@ -306,85 +306,102 @@ end;
 
 function MenuFindSpatial(const m: TGuiMenu; dir: Char): Integer;
 var
-  i, curCx, itCx, dy, dx, best, bestVal, sc: Integer;
-  curY: Integer;
-  sameCol: Boolean;
+  i, curX0, curX1, curCx, curY: Integer;
+  itX0, itX1, itCx, dy, dx, ov, best, bestY, bestDx, bestVal, sc: Integer;
+  sameCol, sideBySide: Boolean;
 begin
   MenuFindSpatial := m.Sel;
   if m.Count <= 1 then Exit;
-  curCx := m.Items[m.Sel].X + (m.Items[m.Sel].W shr 1);
+  curX0 := m.Items[m.Sel].X;
+  curX1 := curX0 + m.Items[m.Sel].W;
+  curCx := curX0 + (m.Items[m.Sel].W shr 1);
   curY := m.Items[m.Sel].Y;
   best := -1;
 
-  if dir = #72 then { Up: nearest above in same column, else wrap to bottom of column }
+  if dir = #72 then { Up: nearest row above overlapping horizontally, else wrap to bottom }
   begin
-    bestVal := -32000;
+    bestY := -32000; bestDx := 32000;
     for i := 0 to m.Count - 1 do
     begin
       if i = m.Sel then Continue;
-      itCx := m.Items[i].X + (m.Items[i].W shr 1);
-      sameCol := (m.Cols = 1) or (Abs(itCx - curCx) <= 48);
-      if sameCol and (m.Items[i].Y < curY) and (m.Items[i].Y > bestVal) then
+      itX0 := m.Items[i].X; itX1 := itX0 + m.Items[i].W;
+      itCx := itX0 + (m.Items[i].W shr 1);
+      ov := MinI(curX1, itX1) - MaxI(curX0, itX0);
+      sameCol := (m.Cols = 1) or (ov > 0);
+      if sameCol and (m.Items[i].Y < curY) then
       begin
-        bestVal := m.Items[i].Y;
-        best := i;
+        dx := Abs(itCx - curCx);
+        if (m.Items[i].Y > bestY) or ((m.Items[i].Y = bestY) and (dx < bestDx)) then
+        begin bestY := m.Items[i].Y; bestDx := dx; best := i; end;
       end;
     end;
     if best < 0 then
     begin
-      bestVal := -32000;
+      bestY := -32000; bestDx := 32000;
       for i := 0 to m.Count - 1 do
       begin
         if i = m.Sel then Continue;
-        itCx := m.Items[i].X + (m.Items[i].W shr 1);
-        sameCol := (m.Cols = 1) or (Abs(itCx - curCx) <= 48);
-        if sameCol and (m.Items[i].Y > bestVal) then
+        itX0 := m.Items[i].X; itX1 := itX0 + m.Items[i].W;
+        itCx := itX0 + (m.Items[i].W shr 1);
+        ov := MinI(curX1, itX1) - MaxI(curX0, itX0);
+        sameCol := (m.Cols = 1) or (ov > 0);
+        if sameCol then
         begin
-          bestVal := m.Items[i].Y;
-          best := i;
+          dx := Abs(itCx - curCx);
+          if (m.Items[i].Y > bestY) or ((m.Items[i].Y = bestY) and (dx < bestDx)) then
+          begin bestY := m.Items[i].Y; bestDx := dx; best := i; end;
         end;
       end;
     end;
   end
-  else if dir = #80 then { Down: nearest below in same column, else wrap to top of column }
+  else if dir = #80 then { Down: nearest row below overlapping horizontally, else wrap to top }
+  begin
+    bestY := 32000; bestDx := 32000;
+    for i := 0 to m.Count - 1 do
+    begin
+      if i = m.Sel then Continue;
+      itX0 := m.Items[i].X; itX1 := itX0 + m.Items[i].W;
+      itCx := itX0 + (m.Items[i].W shr 1);
+      ov := MinI(curX1, itX1) - MaxI(curX0, itX0);
+      sameCol := (m.Cols = 1) or (ov > 0);
+      if sameCol and (m.Items[i].Y > curY) then
+      begin
+        dx := Abs(itCx - curCx);
+        if (m.Items[i].Y < bestY) or ((m.Items[i].Y = bestY) and (dx < bestDx)) then
+        begin bestY := m.Items[i].Y; bestDx := dx; best := i; end;
+      end;
+    end;
+    if best < 0 then
+    begin
+      bestY := 32000; bestDx := 32000;
+      for i := 0 to m.Count - 1 do
+      begin
+        if i = m.Sel then Continue;
+        itX0 := m.Items[i].X; itX1 := itX0 + m.Items[i].W;
+        itCx := itX0 + (m.Items[i].W shr 1);
+        ov := MinI(curX1, itX1) - MaxI(curX0, itX0);
+        sameCol := (m.Cols = 1) or (ov > 0);
+        if sameCol then
+        begin
+          dx := Abs(itCx - curCx);
+          if (m.Items[i].Y < bestY) or ((m.Items[i].Y = bestY) and (dx < bestDx)) then
+          begin bestY := m.Items[i].Y; bestDx := dx; best := i; end;
+        end;
+      end;
+    end;
+  end
+  else if dir = #77 then { Right: non-overlapping column to the right on nearest row, else wrap }
   begin
     bestVal := 32000;
     for i := 0 to m.Count - 1 do
     begin
       if i = m.Sel then Continue;
-      itCx := m.Items[i].X + (m.Items[i].W shr 1);
-      sameCol := (m.Cols = 1) or (Abs(itCx - curCx) <= 48);
-      if sameCol and (m.Items[i].Y > curY) and (m.Items[i].Y < bestVal) then
-      begin
-        bestVal := m.Items[i].Y;
-        best := i;
-      end;
-    end;
-    if best < 0 then
-    begin
-      bestVal := 32000;
-      for i := 0 to m.Count - 1 do
-      begin
-        if i = m.Sel then Continue;
-        itCx := m.Items[i].X + (m.Items[i].W shr 1);
-        sameCol := (m.Cols = 1) or (Abs(itCx - curCx) <= 48);
-        if sameCol and (m.Items[i].Y < bestVal) then
-        begin
-          bestVal := m.Items[i].Y;
-          best := i;
-        end;
-      end;
-    end;
-  end
-  else if dir = #77 then { Right: strictly right column on nearest Y row, else wrap leftmost }
-  begin
-    bestVal := 32000;
-    for i := 0 to m.Count - 1 do
-    begin
-      if i = m.Sel then Continue;
-      itCx := m.Items[i].X + (m.Items[i].W shr 1);
+      itX0 := m.Items[i].X; itX1 := itX0 + m.Items[i].W;
+      itCx := itX0 + (m.Items[i].W shr 1);
+      ov := MinI(curX1, itX1) - MaxI(curX0, itX0);
       dx := itCx - curCx;
-      if dx > 48 then
+      sideBySide := ((m.Cols = 1) and (dx > 48)) or ((m.Cols > 1) and (ov <= 0) and (dx > 0));
+      if sideBySide then
       begin
         dy := Abs(m.Items[i].Y - curY);
         sc := dy * 8 + dx;
@@ -397,8 +414,12 @@ begin
       for i := 0 to m.Count - 1 do
       begin
         if i = m.Sel then Continue;
-        itCx := m.Items[i].X + (m.Items[i].W shr 1);
-        if itCx < curCx - 48 then
+        itX0 := m.Items[i].X; itX1 := itX0 + m.Items[i].W;
+        itCx := itX0 + (m.Items[i].W shr 1);
+        ov := MinI(curX1, itX1) - MaxI(curX0, itX0);
+        sideBySide := ((m.Cols = 1) and (itCx < curCx - 48)) or
+                      ((m.Cols > 1) and (ov <= 0) and (itCx < curCx));
+        if sideBySide then
         begin
           dy := Abs(m.Items[i].Y - curY);
           sc := dy * 8 + itCx;
@@ -407,15 +428,18 @@ begin
       end;
     end;
   end
-  else if dir = #75 then { Left: strictly left column on nearest Y row, else wrap rightmost }
+  else if dir = #75 then { Left: non-overlapping column to the left on nearest row, else wrap }
   begin
     bestVal := 32000;
     for i := 0 to m.Count - 1 do
     begin
       if i = m.Sel then Continue;
-      itCx := m.Items[i].X + (m.Items[i].W shr 1);
+      itX0 := m.Items[i].X; itX1 := itX0 + m.Items[i].W;
+      itCx := itX0 + (m.Items[i].W shr 1);
+      ov := MinI(curX1, itX1) - MaxI(curX0, itX0);
       dx := curCx - itCx;
-      if dx > 48 then
+      sideBySide := ((m.Cols = 1) and (dx > 48)) or ((m.Cols > 1) and (ov <= 0) and (dx > 0));
+      if sideBySide then
       begin
         dy := Abs(m.Items[i].Y - curY);
         sc := dy * 8 + dx;
@@ -428,8 +452,12 @@ begin
       for i := 0 to m.Count - 1 do
       begin
         if i = m.Sel then Continue;
-        itCx := m.Items[i].X + (m.Items[i].W shr 1);
-        if itCx > curCx + 48 then
+        itX0 := m.Items[i].X; itX1 := itX0 + m.Items[i].W;
+        itCx := itX0 + (m.Items[i].W shr 1);
+        ov := MinI(curX1, itX1) - MaxI(curX0, itX0);
+        sideBySide := ((m.Cols = 1) and (itCx > curCx + 48)) or
+                      ((m.Cols > 1) and (ov <= 0) and (itCx > curCx));
+        if sideBySide then
         begin
           dy := Abs(m.Items[i].Y - curY);
           sc := dy * 8 + (320 - itCx);
@@ -693,11 +721,13 @@ var
   lastTick, nowTick: LongInt;
 begin
   { Returns 'h' (Council Hall), 'e' (Envoys to envoyNat), '0' (End Year), or #27 (Back) }
+  if (envoyNat >= 0) and (envoyNat < NATION_COUNT) then sel := envoyNat
+  else if w <> nil then sel := w^.Core.PlayerId
+  else sel := NAT_THALASSOS;
   envoyNat := NAT_NONE;
   GuiShowMap := 'h';
   gGuiLastArt := GUI_ART_NONE;
   firstDraw := True;
-  if w <> nil then sel := w^.Core.PlayerId else sel := NAT_THALASSOS;
   repeat
     GfxBeginFrame;
     GfxDrawMap(w, 0, sel, not firstDraw);
@@ -737,6 +767,10 @@ begin
           if w^.HasTrade(w^.Core.PlayerId, sel) then st := st + ' TRD';
           if w^.TruceYears(w^.Core.PlayerId, sel) > 0 then
             st := st + ' TRUCE ' + FmtInt(w^.TruceYears(w^.Core.PlayerId, sel)) + 'y';
+          if w^.Core.Tributes[sel].Overlord = w^.Core.PlayerId then
+            st := st + ' TRIB(' + FmtFx0(w^.Core.Tributes[sel].Amount) + 'c)'
+          else if w^.Core.Tributes[w^.Core.PlayerId].Overlord = sel then
+            st := st + ' OVLRD';
         end;
         info := NationShort(sel) + ' Pr:' + FmtInt(n^.Provinces) +
                 ' Pop:' + FmtPopK(n^.TotalPop) + ' Arm:' + FmtComma(n^.StandingTroops) + st;
@@ -1100,6 +1134,7 @@ begin
   GfxFillRect(30, 144, 289, 185, GuiBarBgCol);
   GfxDrawBox(30, 144, 289, 185, 14);
   GfxText57Center(149, 'SAVE / LOAD CHRONICLE', 14);
+  GuiFootBar('[Arrows/1-2] Select  [Enter] Pick  [Esc] Cancel');
   GuiMenuInit(m, 2, 0);
   GuiMenuAdd(m, 44, 163, 100, '1', '[1] Save Game', 15);
   GuiMenuAdd(m, 162, 163, 100, '2', '[2] Load Game', 15);

@@ -259,7 +259,7 @@ begin
   availC := HomeCav(w, n^.Id);
   if availC > 0 then cavCommit := MinL(availC, FxRound(FxMul(FxI(availC), frac)));
   availCh := HomeChariots(w, n^.Id);
-  if (availCh > 0) and (obj <> objRaid) then
+  if (availCh > 0) and (not (obj in [objRaid, objNavalRaid])) then
     chCommit := Byte(MinI(availCh, Integer(FxRound(FxMul(FxI(availCh), frac)))));
 end;
 
@@ -271,7 +271,7 @@ end;
 
 function GoesBySea(const route: TRouteInfo; obj: TObjective): Boolean;
 begin
-  GoesBySea := route.NeedsSea or (route.Kind = rkSea);
+  GoesBySea := route.NeedsSea or (route.Kind = rkSea) or (obj = objNavalRaid);
 end;
 
 procedure LoadShips(troops: TTroops; ships: TFleetCount; var carried: TTroops; var sent: TFleetCount);
@@ -297,6 +297,17 @@ var
   n, i, j: Integer;
 begin
   isFrontier := False;
+  if obj = objNavalRaid then
+  begin
+    FillChar(route, SizeOf(route), 0);
+    route.Distance := 1;
+    route.Terrain := terCoastal;
+    route.Kind := rkSea;
+    route.NeedsSea := True;
+    route.PathCount := 2;
+    route.Path[0] := src; route.Path[1] := dst;
+    Exit;
+  end;
   if AimsAtFrontier(obj) then
   begin
     fp := FrontierProvince(w, src, dst);

@@ -508,6 +508,7 @@ begin
     objConquerBorder:  ObjectiveName := 'border conquest';
     objBesiegeCapital: ObjectiveName := 'siege';
     objSubjugate:      ObjectiveName := 'subjugation';
+    objNavalRaid:      ObjectiveName := 'coastal raid';
   end;
 end;
 

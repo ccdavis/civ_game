@@ -27,6 +27,7 @@ const
 
 function DetectBestSound: Byte;
 function SndModeName(m: Byte): string;
+function SndNextMode(m: Byte): Byte;
 procedure SndSilence;
 procedure SfxPlayPending;
 
@@ -81,6 +82,16 @@ begin
   else
     SndModeName := 'Silent';
   end;
+end;
+
+function SndNextMode(m: Byte): Byte;
+begin
+  if DetectBestSound = SND_TANDY then
+    SndNextMode := (m + 1) mod 3
+  else if m = SND_NONE then
+    SndNextMode := SND_SPEAKER
+  else
+    SndNextMode := SND_NONE;
 end;
 
 { ---- CPU-speed-independent wait in 18.2 Hz BIOS ticks (~55 ms/tick) ---- }

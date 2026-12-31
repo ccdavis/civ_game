@@ -27,6 +27,7 @@ procedure RunAIReligionPolicy(n: PNation; w: PWorld; var rng: TRNG);
 
 function SetReligiousPolicy(n: PNation; pol: TReligPolicy; var msg: string): Boolean;
 function DonateToTemples(n: PNation; w: PWorld; var msg: string): Boolean;
+function TempleProjectCost(n: PNation; w: PWorld; var impTimber: Boolean): TFixed;
 function SponsorTempleProject(n: PNation; w: PWorld; var msg: string): Boolean;
 function HoldSacredRites(n: PNation; w: PWorld; var msg: string): Boolean;
 function MissionaryEffort(n: PNation; w: PWorld; var rng: TRNG; var msg: string): Boolean;
@@ -155,6 +156,7 @@ begin
     Dec(defRegs, lost);
     dfn^.StandingTroops := MaxL(0, dfn^.StandingTroops - lost);
     RemoveTroopsProp(dfn, lost);
+    NoteHomeLosses(w, dfn^.Id, lost, 0);
     dfn^.ArmyTraining := FxClamp(dfn^.ArmyTraining - FxI(2), FxI(20), FxI(100));
     wallFactor := FxPct(70);
     note := PS('FIFTH COLUMN! ') + who + PS(' fired the barracks, costing ') + FmtComma(lost) + PS(' soldiers.');
@@ -462,7 +464,11 @@ begin
     if n^.Religion.Pending.YearsLeft > 1 then Dec(n^.Religion.Pending.YearsLeft)
     else
     begin
+      if isPlayer and n^.Religion.Pending.Accepted and (n^.Religion.Pending.Kind = rrConquest) then
+        notes.Add(ThePriesthood(n^.Religion.PriesthoodName) + PS(' rebuked our unfulfilled vow against ') +
+                  NationShort(n^.Religion.Pending.TargetNat) + PS(' (-5 Priest Sat).'));
       Exclude(n^.Religion.Flags, tfHasPending);
+      n^.Religion.Pending.Accepted := False;
       n^.Religion.Satisfaction := FxClamp(n^.Religion.Satisfaction - FxI(5), 0, FxI(100));
     end;
   end
@@ -539,18 +545,47 @@ begin
   DonateToTemples := True;
 end;
 
-function SponsorTempleProject(n: PNation; w: PWorld; var msg: string): Boolean;
+function TempleProjectCost(n: PNation; w: PWorld; var impTimber: Boolean): TFixed;
+var
+  i: TNationIdx;
+  hasT: Boolean;
 begin
-  if not CheckRelAction(w, n, taTempleProj, FxI(85), PS('Already sponsored a great temple this year.'), msg) then
+  impTimber := False;
+  if n^.Greer.Forests >= FxI(17) then
+  begin
+    TempleProjectCost := FxI(85);
+    Exit;
+  end;
+  impTimber := True;
+  hasT := False;
+  if w <> nil then
+    for i := 0 to NATION_COUNT - 1 do
+      if (i in w^.Core.TradePacts[n^.Id]) and (w^.Nations[i] <> nil) and
+         w^.Nations[i]^.IsAlive and (w^.Nations[i]^.Greer.Forests >= FxI(80)) then
+        hasT := True;
+  if hasT then TempleProjectCost := FxI(99)
+  else TempleProjectCost := FxI(115);
+end;
+
+function SponsorTempleProject(n: PNation; w: PWorld; var msg: string): Boolean;
+var
+  cost: TFixed;
+  impT: Boolean;
+begin
+  cost := TempleProjectCost(n, w, impT);
+  if not CheckRelAction(w, n, taTempleProj, cost, PS('Already sponsored a great temple this year.'), msg) then
   begin SponsorTempleProject := False; Exit; end;
-  n^.Greer.Forests := FxMax(FxI(12), n^.Greer.Forests - FxI(2));
+  if not impT then n^.Greer.Forests := FxMax(FxI(12), n^.Greer.Forests - FxI(2));
   if n^.Religion.GreatTemples < 250 then Inc(n^.Religion.GreatTemples);
   n^.Religion.Network := FxClamp(n^.Religion.Network + FxI(7), FxI(5), FxI(100));
   n^.Religion.Satisfaction := FxClamp(n^.Religion.Satisfaction + FxI(14), 0, FxI(100));
   n^.Religion.Influence := FxClamp(n^.Religion.Influence + FxPct(350), FxI(5), FxI(100));
   n^.Prestige := FxClamp(n^.Prestige + FxPct(250), 0, FxI(100));
   n^.Stability := FxClamp(n^.Stability + FxPct(250), 0, FxI(100));
-  msg := PS('Raised a Great Temple (-85 coin, -2 timber; +7 Network, +14 Sat, +2.5 Prestige).');
+  if impT then
+    msg := PS('Raised a Great Temple (-') + FmtFx0(cost) + PS('c, timber imported; +7 Net, +14 Sat).')
+  else
+    msg := PS('Raised a Great Temple (-85c, -2 timber; +7 Net, +14 Sat, +2.5 Prest).');
   SponsorTempleProject := True;
 end;
 
@@ -569,6 +604,11 @@ function MissionaryEffort(n: PNation; w: PWorld; var rng: TRNG; var msg: string)
 var
   shifted: TFixed;
 begin
+  if n^.StateFaithShare >= FxPct(98) then
+  begin
+    msg := PS('The realm is already united in our state faith.');
+    MissionaryEffort := False; Exit;
+  end;
   if not CheckRelAction(w, n, taMission, FX_HOME_MISSION_COST,
                         PS('Domestic missionary effort already conducted this year.'), msg) then
   begin MissionaryEffort := False; Exit; end;
@@ -586,6 +626,12 @@ function AnswerRelRequest(n: PNation; w: PWorld; accept: Boolean; var msg: strin
 begin
   if not (tfHasPending in n^.Religion.Flags) then
   begin msg := PS('No pending priesthood petition.'); AnswerRelRequest := False; Exit; end;
+  if n^.Religion.Pending.Accepted then
+  begin
+    msg := PS('Already sworn to answer this call (') +
+           Pluralize(n^.Religion.Pending.YearsLeft, 'year left).', 'years left).');
+    AnswerRelRequest := False; Exit;
+  end;
   if not accept then
   begin
     Exclude(n^.Religion.Flags, tfHasPending);

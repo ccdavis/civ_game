@@ -127,9 +127,10 @@ end;
 procedure PrintBanner(w: PWorld; p: PNation);
 var
   i: TNationIdx;
-  warS: string;
+  warS, tribS: string;
   heldMil: TTroops;
   heldCiv, pC, pG, vb: TFixed;
+  c: PCampaign;
 begin
   Hr('=', 78);
   WriteLn('  YEAR ', w^.Core.Year, ' | ', NationName(p^.Id),
@@ -138,7 +139,14 @@ begin
   if p^.RulerInCap then
     WriteLn(PS('  Ruler: In Capital ('), NationCapital(p^.Id), ')')
   else
-    WriteLn(PS('  Ruler: On Campaign (Deputy Governing '), NationCapital(p^.Id), ')');
+  begin
+    c := w^.FindCampaignById(p^.RulerCampId);
+    if c <> nil then
+      WriteLn(PS('  Ruler: On Campaign vs '), NationShort(c^.Defender),
+              PS(' (Deputy Governing '), NationCapital(p^.Id), ')')
+    else
+      WriteLn(PS('  Ruler: On Campaign (Deputy Governing '), NationCapital(p^.Id), ')');
+  end;
 
   WriteLn('  Treasury: ', FmtFx0(p^.Treasury), ' ', NationCurrency(p^.Id),
           ' (', FmtSignedFx1(p^.LastCoinNet), '/yr, Purity ', FmtFx0(FxMulI(p^.CoinPurity, 100)), '%)',
@@ -189,8 +197,22 @@ begin
         '%) | Inf ', FmtFx0(p^.Religion.Influence), ', Sat ', FmtFx0(p^.Religion.Satisfaction),
         ' | Temples ', FmtFx0(p^.Religion.Network));
   if gVerbose then Write(' (Wealth ', FmtFx0(p^.Religion.Wealth), ')');
-  if tfHasPending in p^.Religion.Flags then Write(PS(' [APPEAL PENDING]'));
+  if (tfHasPending in p^.Religion.Flags) and (not p^.Religion.Pending.Accepted) then
+    Write(PS(' [APPEAL PENDING]'))
+  else if (tfHasPending in p^.Religion.Flags) and p^.Religion.Pending.Accepted then
+    Write(PS(' [SWORN VOW]'));
   WriteLn;
+  tribS := '';
+  if w^.Core.Tributes[p^.Id].Overlord <> NAT_NONE then
+    tribS := 'Paying ' + FmtFx0(w^.Core.Tributes[p^.Id].Amount) + 'c/yr to ' +
+             NationShort(w^.Core.Tributes[p^.Id].Overlord);
+  for i := 0 to NATION_COUNT - 1 do
+    if w^.Core.Tributes[i].Overlord = p^.Id then
+    begin
+      if Length(tribS) > 0 then tribS := tribS + ' | ';
+      tribS := tribS + 'Receiving ' + FmtFx0(w^.Core.Tributes[i].Amount) + 'c/yr from ' + NationShort(i);
+    end;
+  if Length(tribS) > 0 then WriteLn(PS('  Tribute: '), tribS);
   Hr('-', 78);
 end;
 
@@ -228,6 +250,11 @@ begin
   if gVerbose and (gb.WarDisruptPct >= FX_ONE) then
     WriteLn(PS('    War & mobilization currently disrupt harvests by -'),
             FmtFx0(gb.WarDisruptPct), '%.');
+  for i := 0 to NATION_COUNT - 1 do
+    if w^.Core.Tributes[i].Overlord <> NAT_NONE then
+      WriteLn(PS('  TRIBUTE: '), NationShort(i), ' -> ',
+              NationShort(w^.Core.Tributes[i].Overlord), ' (',
+              FmtFx0(w^.Core.Tributes[i].Amount), 'c/yr)');
   WriteLn(PS('  WORLD COMPARISON:'));
   for i := 0 to NATION_COUNT - 1 do
   begin
@@ -247,21 +274,24 @@ end;
 procedure ShowChronicle(w: PWorld);
 var
   nd: PNoteNode;
-  skip, idx: Integer;
+  buf: array[0..24] of PNoteNode;
+  skip, idx, cnt, i: Integer;
 begin
   WriteLn;
   Hr('=', 78);
-  WriteLn(PS('  CHRONICLE OF KALYRIA ('), w^.Chronicle.Count, PS(' entries)'));
+  WriteLn(PS('  CHRONICLE OF KALYRIA (newest first, '), w^.Chronicle.Count, PS(' entries)'));
   Hr('-', 78);
   skip := MaxI(0, Integer(w^.Chronicle.Count) - 25);
   nd := w^.Chronicle.Head;
-  idx := 0;
+  idx := 0; cnt := 0;
   while nd <> nil do
   begin
-    if idx >= skip then WriteLn('  ', nd^.Text);
+    if (idx >= skip) and (cnt < 25) then begin buf[cnt] := nd; Inc(cnt); end;
     nd := nd^.Next;
     Inc(idx);
   end;
+  for i := cnt - 1 downto 0 do
+    WriteLn('  ', buf[i]^.Text);
   Hr('=', 78);
 end;
 
@@ -512,7 +542,8 @@ procedure MenuDomestic(w: PWorld; p: PNation);
 var
   ch, msg: string;
   pick: Integer;
-  amt: TFixed;
+  amt, gCost, sAmt, sProc, sAvg, sEnd: TFixed;
+  impT: Boolean;
   gb: TGrainBalance;
   tl: TTaxLevel;
   lp: TLandPolicy;
@@ -520,6 +551,8 @@ var
   cp: TCoinPolicy;
 begin
   repeat
+    gCost := GranaryBuildCost(p, w, impT);
+    QuoteGrainSale(p, w, FxI(10), sAmt, sProc, sAvg, sEnd);
     WriteLn;
     WriteLn(PS('  DOMESTIC POLICY & STEWARDSHIP'));
     if gVerbose then
@@ -538,8 +571,11 @@ begin
             ' | Land: ', LandPolName(p^.Policy.LandPolicy),
             ' | Slavery: ', SlaveryName(p^.Policy.SlaveryPolicy),
             ' | Coin: ', CoinPolName(p^.Policy.CoinPolicy));
-    WriteLn(PS('  [1] Tax Level            [6] Buy / Sell Grain (Buy '), FmtFx2(GrainPrice(p, w)), '/k)');
-    WriteLn(PS('  [2] Land Policy          [7] Build Granary Complex (55 coin, 1/yr)'));
+    WriteLn(PS('  [1] Tax Level            [6] Grain (Buy '), FmtFx2(GrainPrice(p, w)),
+            '/k, Sell ', FmtFx2(sAvg), '/k)');
+    Write(PS('  [2] Land Policy          [7] Build Granary ('), FmtFx0(gCost), 'c');
+    if impT then Write(PS(' imp timber'));
+    WriteLn(', ', p^.Granaries, '/12, 1/yr)');
     WriteLn(PS('  [3] Public Works Menu    [8] Invest in Agriculture (50 coin, 1/yr)'));
     WriteLn(PS('  [4] Slavery Policy       [9] Hold Civic Festival (35 coin, 1/yr)'));
     WriteLn(PS('  [5] Coinage Policy       [c] War Captives & Prisoners   [0] Back'));
@@ -654,10 +690,13 @@ procedure MenuReligion(w: PWorld; p: PNation);
 var
   ch, msg: string;
   pick, i: Integer;
+  tCost: TFixed;
+  impT: Boolean;
   rp: TReligPolicy;
   rng: TRNG;
 begin
   repeat
+    tCost := TempleProjectCost(p, w, impT);
     WriteLn;
     WriteLn(PS('  RELIGION, TEMPLES & PRIESTHOOD'));
     WriteLn('    State Faith: ', RelName(p^.Religion.StateRel));
@@ -669,12 +708,17 @@ begin
             ', Great Temples ', p^.Religion.GreatTemples,
             ', Wealth ', FmtFx0(p^.Religion.Wealth),
             ' | Policy: ', ReligPolName(p^.Religion.Policy));
-    if tfHasPending in p^.Religion.Flags then
+    if (tfHasPending in p^.Religion.Flags) and (not p^.Religion.Pending.Accepted) then
       WriteLn(PS('    PENDING PETITION: '), p^.Religion.Pending.Title, ' -- ',
-              p^.Religion.Pending.Desc);
+              p^.Religion.Pending.Desc)
+    else if (tfHasPending in p^.Religion.Flags) and p^.Religion.Pending.Accepted then
+      WriteLn(PS('    SWORN VOW: Campaign against '), NationShort(p^.Religion.Pending.TargetNat),
+              ' (', Pluralize(p^.Religion.Pending.YearsLeft, 'year left)', 'years left)'));
     WriteLn(PS('  [1] Set Religious Policy      [5] Domestic Missionary Effort (40 coin)'));
     WriteLn(PS('  [2] Donate to Temples (40)    [6] Answer Priesthood Petition'));
-    WriteLn(PS('  [3] Sponsor Great Temple (85) [7] Adopt New State Religion'));
+    Write(PS('  [3] Sponsor Great Temple ('), FmtFx0(tCost));
+    if impT then Write(PS(' imp'));
+    WriteLn(PS(') [7] Adopt New State Religion'));
     WriteLn(PS('  [4] Hold Sacred Rites (30)    [0] Back'));
     ch := LowerStr(Ask(PS('Religion choice: ')));
     if (ch = '0') or (ch = '') or (ch = 'q') then Break
@@ -697,6 +741,8 @@ begin
     else if ch = '6' then
     begin
       if not (tfHasPending in p^.Religion.Flags) then PrintRes(False, PS('No pending petition.'))
+      else if p^.Religion.Pending.Accepted then
+        PrintRes(False, PS('Already sworn against ') + NationShort(p^.Religion.Pending.TargetNat) + '.')
       else
       begin
         ch := LowerStr(Ask(PS('Accept priesthood petition? (y/n, or Enter to decide later): ')));
@@ -712,7 +758,12 @@ begin
         if gVerbose then PrintRelDesc(TReligionId(i));
       end;
       pick := PickIdx(PS('Adopt which faith (1-7)? '), RELIGION_COUNT);
-      if pick >= 0 then PrintRes(AdoptStateReligion(p, w, TReligionId(pick), msg), msg);
+      if pick >= 0 then
+      begin
+        if (pick = p^.Religion.StateRel) or (p^.Religion.FaithShares[pick] < FxPct(15)) or
+           (LowerStr(Ask(PS('Adopt ') + RelShort(TReligionId(pick)) + PS(' (-12 Stability)? (y/n): '))) = 'y') then
+          PrintRes(AdoptStateReligion(p, w, TReligionId(pick), msg), msg);
+      end;
     end;
   until False;
 end;

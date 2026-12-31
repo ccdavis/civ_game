@@ -539,20 +539,23 @@ function RivalFacts(w: PWorld; id: TNationId): string;
 var
   n: PNation;
   i: TNationIdx;
-  wars, allies: string;
+  wars, allies, trib: string;
 begin
   n := w^.Nations[id];
-  wars := ''; allies := '';
+  wars := ''; allies := ''; trib := '';
   for i := 0 to NATION_COUNT - 1 do
   begin
     if i = id then Continue;
     if w^.AtWar(id, i) then wars := wars + ' ' + UpperStr(Copy(NationShort(i), 1, 3));
     if w^.IsAllied(id, i) then allies := allies + ' ' + UpperStr(Copy(NationShort(i), 1, 3));
   end;
+  if w^.Core.Tributes[id].Overlord <> NAT_NONE then
+    trib := ' Trib->' + UpperStr(Copy(NationShort(w^.Core.Tributes[id].Overlord), 1, 3)) +
+            '(' + FmtFx0(w^.Core.Tributes[id].Amount) + 'c)';
   if Length(wars) > 0 then wars := ' War:' + wars;
   if Length(allies) > 0 then allies := ' Ally:' + allies;
   RivalFacts := 'Stab ' + FmtFx0(n^.Stability) + ' Forts ' + FmtFx0(n^.Fortifications) +
-                ' Drill ' + FmtFx0(n^.ArmyTraining) + ' Ships ' + FmtInt(n^.Fleet) + wars + allies;
+                ' Drill ' + FmtFx0(n^.ArmyTraining) + ' Ships ' + FmtInt(n^.Fleet) + trib + wars + allies;
 end;
 
 procedure EstimateMilitiaCap(n: PNation; obj: TObjective; var cap: TMilitiaCap);

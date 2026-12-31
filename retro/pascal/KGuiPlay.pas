@@ -195,7 +195,7 @@ begin
     Inc(y, 9);
   end;
 
-  if (rep.RoundNum = 1) and (Length(gCurNavRep) > 0) and (y <= 152) then
+  if (rep.RoundNum = 1) and (Length(gCurNavRep) > 0) and (y <= 144) then
   begin
     Inc(y, 2);
     GfxWrapText(15, y, 48, 2, gCurNavRep, 11, used);
@@ -359,7 +359,7 @@ begin
   SfxBattle;
   GuiDrawScene(GFX_SC_CAMP, gWorld, p);
   GfxText57(4, 119, 'URGENT FIELD DISPATCH!', 14);
-  GfxWrapText(4, 130, GUI_COLS, 3, ev.Desc, 15, used);
+  GfxWrapText(4, 130, GUI_COLS, 2, ev.Desc, 15, used);
   GuiCbVisitPrompt := GuiAsk('Ride out to take command from Round 2?', False, False) = 'y';
 end;
 
@@ -452,13 +452,16 @@ begin
   GfxText57(4, 118, 'RND ' + FmtInt(roundNum) + ' | YOU ' + FmtComma(me.Troops) +
             ' (M' + FmtFx0(me.Morale) + ') vs FOE ' + FmtComma(enemy.Troops) +
             ' (M' + FmtFx0(enemy.Morale) + ')', 14);
-  infoLine := 'Trn ' + FmtFx0(me.Training) + ' vs ' + FmtFx0(enemy.Training);
-  if me.Sick > 0 then infoLine := infoLine + ' | Sick ' + FmtComma(me.Sick);
+  infoLine := 'Trn ' + FmtFx0(me.Training) + '/' + FmtFx0(enemy.Training) + ' | ' +
+              TerrainName(me.Terrain) + '/' + WeatherName(me.Weather);
+  if me.Sick > 0 then infoLine := infoLine + ' | Sck ' + FmtComma(me.Sick);
   if me.FastCav > 0 then infoLine := infoLine + ' | Cav ' + FmtComma(me.FastCav);
   if me.Chariots > 0 then infoLine := infoLine + ' | Chr ' + FmtInt(me.Chariots);
-  if (not hasPrev) and (Length(gCurModSum) > 0) then infoLine := gCurModSum;
   GfxText57(4, 127, FitStr(infoLine, GUI_COLS), 7);
-  GfxText57(4, 136, FitStr('Rec: ' + ShortTactic(rec) + ' -- ' + reason, GUI_COLS), 10);
+  if IsMilitiaForce(me) then
+    GfxText57(4, 136, FitStr('Militia force (irregular tactics) | Rec: ' + ShortTactic(rec), GUI_COLS), 10)
+  else
+    GfxText57(4, 136, FitStr('Rec: ' + ShortTactic(rec) + ' -- ' + reason, GUI_COLS), 10);
 
   cnt := 0;
   if IsMilitiaForce(me) then
@@ -577,19 +580,56 @@ end;
 
 function GuiEndgame(w: PWorld): Boolean;
 var
-  p, n: PNation;
+  p, n, startN: PNation;
   i: TNationIdx;
+  title, shortNm: string;
+  nd: PNoteNode;
+  shown: Integer;
 begin
   p := w^.Nations[w^.Core.PlayerId];
   if p^.IsAlive then SfxVictory else SfxDefeat;
+  New(startN);
+  InitSingleNation(p^.Id, startN);
+  if not p^.IsAlive then title := 'The Last Ruler of ' + NationShort(p^.Id)
+  else if p^.Provinces >= startN^.Provinces + 3 then title := 'The Conqueror'
+  else if (p^.Provinces > startN^.Provinces) and (p^.Greer.CollapseStage <= 1) then
+    title := 'The Builder'
+  else if (p^.Provinces >= startN^.Provinces) and (p^.Greer.CollapseStage = 0) and
+          (p^.Stability >= FxI(55)) then title := 'The Good Steward'
+  else if (p^.Provinces < startN^.Provinces) or (p^.Greer.CollapseStage >= 3) then
+    title := 'The Diminished'
+  else title := 'The Survivor';
+
   GuiPageBegin('THE CHRONICLE CONCLUDES -- YEAR ' + FmtInt(w^.Core.Year), w, p);
+  GuiPageLn('EPITAPH: ' + UpperStr(title), 14);
   if not p^.IsAlive then
-    GuiPageWrap(NationName(p^.Id) + ' fell to ' + NationName(p^.ConqueredBy) + '.', 12)
+    GuiPageWrap(NationName(p^.Id) + ' fell in Year ' + FmtInt(w^.Core.Year) +
+                ' to ' + NationName(p^.ConqueredBy) + '.', 12)
   else
     GuiPageWrap(NationName(p^.Id) + ' endures through Year ' + FmtInt(w^.Core.Year) +
                 ' with ' + FmtInt(p^.Provinces) + ' provinces, ' + FmtPopK(p^.TotalPop) +
                 ' people, and Prestige ' + FmtFx0(p^.Prestige) + '.', 10);
-  GuiPageLn('', 7);
+  GuiPageLn('THEN AND NOW:', 14);
+  GuiPageLn('  Provinces: ' + FmtInt(startN^.Provinces) + ' -> ' + FmtInt(p^.Provinces) +
+            ' | Pop: ' + FmtPopK(startN^.TotalPop) + ' -> ' + FmtPopK(p^.TotalPop), 15);
+  GuiPageLn('  Capital:   ' + FmtFx0(startN^.Greer.Capital) + ' -> ' + FmtFx0(p^.Greer.Capital) +
+            ' | Renown: ' + FmtFx0(startN^.Prestige) + ' -> ' + FmtFx0(p^.Prestige), 15);
+  Dispose(startN);
+
+  shortNm := NationShort(p^.Id);
+  shown := 0;
+  nd := w^.Chronicle.Head;
+  while (nd <> nil) and (shown < 4) do
+  begin
+    if (Pos(shortNm, nd^.Text) > 0) or (Pos(NationName(p^.Id), nd^.Text) > 0) then
+    begin
+      if shown = 0 then GuiPageLn('MEMORABLE MOMENTS:', 14);
+      GuiPageWrap('* ' + nd^.Text, 7);
+      Inc(shown);
+    end;
+    nd := nd^.Next;
+  end;
+
   GuiPageLn('FINAL STANDINGS:', 14);
   for i := 0 to NATION_COUNT - 1 do
   begin
@@ -701,7 +741,7 @@ begin
     msg := '* Treasury low (' + FmtFx0(p^.Treasury) + ' ' + NationCurrency(p^.Id) + ')';
     col := 14;
   end
-  else if tfHasPending in p^.Religion.Flags then
+  else if (tfHasPending in p^.Religion.Flags) and (not p^.Religion.Pending.Accepted) then
   begin
     msg := '* Priesthood petition awaits in The Temple [5]';
     col := 14;
@@ -726,6 +766,7 @@ var
 begin
   { startMode: 0 = Council Hall, 1 = Live Map (new game), 2 = Spring Briefing (after year end) }
   sel := 0;
+  envoyNat := NAT_NONE;
   wantMap := (startMode = 1);
   wantBrief := (startMode = 2);
   repeat
@@ -742,9 +783,10 @@ begin
       else if (mapAct = 'e') and (envoyNat <> NAT_NONE) then
       begin
         GuiDoorEnvoys(w, p, envoyNat);
-        wantMap := True; { Return to map after visiting envoys from map }
+        wantMap := True; { Return to map with same nation selected }
         Continue;
       end;
+      envoyNat := NAT_NONE;
     end;
 
     GuiDrawScene(GuiCityArtId(p), w, p);
@@ -774,11 +816,15 @@ begin
     else
       enNote := 'At peace with all realms';
 
-    if tfHasPending in p^.Religion.Flags then tmNote := 'PETITION AWAITING REPLY!'
+    if (tfHasPending in p^.Religion.Flags) and (not p^.Religion.Pending.Accepted) then
+      tmNote := 'PETITION AWAITING REPLY!'
+    else if (tfHasPending in p^.Religion.Flags) and p^.Religion.Pending.Accepted then
+      tmNote := 'Vow vs ' + NationShort(p^.Religion.Pending.TargetNat) + ' (' +
+                FmtInt(p^.Religion.Pending.YearsLeft) + 'y)'
     else tmNote := RelShort(p^.Religion.StateRel) + ' (Sat ' + FmtFx0(p^.Religion.Satisfaction) + ')';
 
     GfxText57(4, 119, 'Year ' + FmtInt(w^.Core.Year) + ' -- ' +
-              Copy(p^.DeputyTitled, 1, 30), 14);
+              Copy(p^.DeputyTitled, 1, 28), 14);
     GfxText57(4, 129, Copy(hl, 1, GUI_COLS), hlCol);
     GfxHLine(4, 315, 138, 8);
 
@@ -832,11 +878,12 @@ function GuiFieldCamp(w: PWorld; p: PNation): string;
 var
   c: PCampaign;
   ch: Char;
-  msg, lastMsg: string;
+  msg, lastMsg, stLine: string;
   lastOk: Boolean;
   envoyNat: TNationId;
   m: TGuiMenu;
   sel: Integer;
+  stCol: Byte;
 begin
   c := w^.FindCampaignById(p^.RulerCampId);
   if c = nil then
@@ -849,25 +896,45 @@ begin
   lastMsg := ''; lastOk := True; sel := 0;
   repeat
     GuiDrawScene(GFX_SC_CAMP, w, p);
-    GfxText57(4, 118, 'FIELD CAMP -- Campaign #' + FmtInt(c^.Id) + ' vs ' +
-              UpperStr(NationShort(c^.Defender)), 14);
-    GfxText57(4, 128, FmtComma(c^.Troops) + ' troops | ' + ObjectiveName(c^.Objective) +
-              ' | Prog ' + FmtFx0(c^.Progress) + '% | Sup ' + FmtFx0(c^.SupplyLevel) + '%', 15);
-    GuiMenuInit(m, 2, sel);
-    GuiMenuAdd(m, 4, 140, 154, '1', '[1] Stay & Advance Year', 11);
-    GuiMenuAdd(m, 4, 150, 154, '2', '[2] Ride Home to Capital', 11);
-    GuiMenuAdd(m, 4, 160, 154, '3', '[3] Recall Host Home', 11);
-    GuiMenuAdd(m, 164, 140, 150, '4', '[4] Live Map', 11);
-    GuiMenuAdd(m, 164, 150, 150, '5', '[5] Realm Ledger', 11);
-    GuiMenuAdd(m, 164, 160, 153, 's', '[S] Supply: ' + SupplyModeName(c^.SupplyMode), 11);
+    GfxText57(4, 118, 'FIELD CAMP -- Host vs ' + UpperStr(NationShort(c^.Defender)) +
+              ' (' + ObjectiveName(c^.Objective) + ')', 14);
+    stLine := FmtComma(c^.Troops) + ' tr | Prog ' + FmtFx0(c^.Progress) +
+              '% | Sup ' + FmtFx0(c^.SupplyLevel) + '%';
+    if c^.MarchYearsLeft > 0 then stLine := stLine + ' | March 1y';
+    if c^.DeadOfSickness > 0 then stLine := stLine + ' | Fev -' + FmtComma(c^.DeadOfSickness);
+    if c^.SupplyLevel < FxI(45) then
+    begin stLine := '! STARVING: ' + stLine; stCol := 12; end
+    else stCol := 15;
+    GfxText57(4, 127, Copy(stLine, 1, GUI_COLS), stCol);
+    GuiMenuInit(m, 3, sel);
+    GuiMenuAdd(m, 4, 138, 148, '1', '[1] Stay & Advance Yr', 10);
+    GuiMenuAdd(m, 4, 148, 148, '2', '[2] Ride Home', 11);
+    GuiMenuAdd(m, 4, 158, 148, '3', '[3] Recall Host Home', 11);
+    GuiMenuAdd(m, 4, 168, 148, 's', '[S] Sup:' + SupplyModeName(c^.SupplyMode), 15);
+    GuiMenuAdd(m, 156, 138, 86, '4', '[4] Map', 11);
+    GuiMenuAdd(m, 156, 148, 86, '5', '[5] Ledger', 11);
+    GuiMenuAdd(m, 156, 158, 86, '6', '[6] Chron', 11);
+    GuiMenuAdd(m, 156, 168, 86, '7', '[7] Save', 11);
+    GuiMenuAdd(m, 246, 138, 70, 't', '[T] Title', 14);
+    GuiMenuAdd(m, 246, 148, 70, 'q', '[Q] Quit', 12);
     if Length(lastMsg) > 0 then GuiToast(lastOk, lastMsg);
-    GuiFootBar('[6] Chronicle  [7] Save/Load  [T] Title  [Q] Quit');
+    GuiFootBar('[Arrows] Move  [Enter] Select  [1/0] End Year');
 
-    ch := GuiMenuRun(m, '0678tq');
+    ch := GuiMenuRun(m, '08');
     sel := m.Sel;
     if (ch = '1') or (ch = '0') then begin GuiFieldCamp := 'advance'; Exit; end
-    else if ch = '2' then begin RulerComesHome(w, c); GuiFieldCamp := 'advance'; Exit; end
-    else if ch = '3' then begin RecallCampaign(w, c); GuiFieldCamp := 'advance'; Exit; end
+    else if ch = '2' then
+    begin
+      GfxFillRect(0, 135, 319, 187, 0);
+      if GuiAsk('Hand command to general & ride home?', True, True) = 'y' then
+      begin RulerComesHome(w, c); GuiFieldCamp := 'advance'; Exit; end;
+    end
+    else if ch = '3' then
+    begin
+      GfxFillRect(0, 135, 319, 187, 0);
+      if GuiAsk('Recall the host and end this campaign?', True, True) = 'y' then
+      begin RecallCampaign(w, c); GuiFieldCamp := 'advance'; Exit; end;
+    end
     else if ch = 's' then
     begin
       lastOk := SetCampSupplyMode(w, c^.Id, TSupplyMode((Ord(c^.SupplyMode) + 1) mod 3), msg);
@@ -875,6 +942,7 @@ begin
     end
     else if ch = '4' then
     begin
+      envoyNat := NAT_NONE;
       if GuiShowMap(w, True, envoyNat) = '0' then begin GuiFieldCamp := 'advance'; Exit; end;
     end
     else if ch = '5' then GuiShowLedger(w, p)
@@ -1016,7 +1084,7 @@ begin
       if GuiShowMap(nil, False, dummyNat) = #0 then ;
     end
     else if ch = 'v' then begin gVerbose := not gVerbose; SfxClick; end
-    else if ch = 's' then begin gSndMode := (gSndMode + 1) mod 3; SfxClick; end
+    else if ch = 's' then begin gSndMode := SndNextMode(gSndMode); SfxClick; end
     else if ch = 'g' then
     begin
       { Offer only what this machine can show, and say so before leaving the graphical game }

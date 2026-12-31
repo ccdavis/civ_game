@@ -2184,11 +2184,53 @@ begin
       end;
 end;
 
+procedure DrawCampArrow(x0, y0, x1, y1: Integer; col, rimCol: Byte);
+var
+  dx, dy, len, tx, ty, bx, by, px, py: Integer;
+  d2, r, bit: LongInt;
+begin
+  dx := x1 - x0;
+  dy := y1 - y0;
+  d2 := LongInt(dx) * dx + LongInt(dy) * dy;
+  r := 0;
+  bit := LongInt(1) shl 16;
+  while bit > d2 do bit := bit shr 2;
+  while bit <> 0 do
+  begin
+    if d2 >= r + bit then
+    begin
+      Dec(d2, r + bit);
+      r := (r shr 1) + bit;
+    end
+    else
+      r := r shr 1;
+    bit := bit shr 2;
+  end;
+  len := Integer(r);
+  if len < 10 then
+  begin
+    DrawLine(x0, y0, x1, y1, col);
+    Exit;
+  end;
+  tx := x1 - Integer((LongInt(dx) * 6) div len);
+  ty := y1 - Integer((LongInt(dy) * 6) div len);
+  bx := tx - Integer((LongInt(dx) * 6) div len);
+  by := ty - Integer((LongInt(dy) * 6) div len);
+  px := Integer((LongInt(-dy) * 3) div len);
+  py := Integer((LongInt(dx) * 3) div len);
+  DrawLine(x0, y0, tx, ty, rimCol);
+  DrawLine(x0 + 1, y0, tx + 1, ty, col);
+  DrawLine(tx, ty, bx + px, by + py, col);
+  DrawLine(tx, ty, bx - px, by - py, col);
+  DrawLine(tx + 1, ty, bx + px + 1, by + py, rimCol);
+  DrawLine(tx + 1, ty, bx - px + 1, by - py, rimCol);
+end;
+
 procedure GfxDrawMap(w: PWorld; yStart: Integer; hlNat: TNationId; fast: Boolean);
 var
   i, cx, cy: Integer;
   own: TNationId;
-  col: Byte;
+  col, aCol, aRim: Byte;
   c: PCampaign;
 begin
   if not fast then
@@ -2223,10 +2265,14 @@ begin
     begin
       c := w^.Campaigns[i];
       if c = nil then Continue;
-      DrawLine(MapCapX[c^.Attacker], Integer(MapCapY[c^.Attacker]) + yStart,
-               MapCapX[c^.Defender], Integer(MapCapY[c^.Defender]) + yStart, 4);
-      DrawLine(MapCapX[c^.Attacker] + 1, Integer(MapCapY[c^.Attacker]) + yStart,
-               MapCapX[c^.Defender] + 1, Integer(MapCapY[c^.Defender]) + yStart, 15);
+      if c^.Defender = w^.Core.PlayerId then
+      begin aCol := 12; aRim := 4; end
+      else if c^.Attacker = w^.Core.PlayerId then
+      begin aCol := 15; aRim := 11; end
+      else
+      begin aCol := 14; aRim := 6; end;
+      DrawCampArrow(MapCapX[c^.Attacker], Integer(MapCapY[c^.Attacker]) + yStart,
+                    MapCapX[c^.Defender], Integer(MapCapY[c^.Defender]) + yStart, aCol, aRim);
     end;
   end;
 

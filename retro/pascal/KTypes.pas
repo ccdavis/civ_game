@@ -142,7 +142,7 @@ type
   TRouteKind     = (rkLand, rkSea, rkTransit, rkDistant);
   TTactic        = (tacPhalanx, tacFlankCav, tacSkirmish, tacShieldWall,
                     tacFeignedRet, tacWithdraw, tacAmbush, tacChariotShock);
-  TObjective     = (objRaid, objConquerBorder, objBesiegeCapital, objSubjugate);
+  TObjective     = (objRaid, objConquerBorder, objBesiegeCapital, objSubjugate, objNavalRaid);
   TSupplyMode    = (supNormal, supForage, supTight);
   TTaxLevel      = (taxLow, taxModerate, taxHeavy, taxPunitive);
   TLandPolicy    = (landFavorSmall, landBalanced, landFavorEstates, landFallow, landUrbanCrafts);

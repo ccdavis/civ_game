@@ -158,12 +158,19 @@ begin
     printed := True;
   end;
 
-  if tfHasPending in p^.Religion.Flags then
+  if (tfHasPending in p^.Religion.Flags) and (not p^.Religion.Pending.Accepted) then
   begin
     WriteLn(PS('   * The priesthood awaits your reply: '), p^.Religion.Pending.Title,
             PS(' [8] Religion'));
     if gVerbose and (Length(p^.Religion.Pending.Desc) > 0) then
       WriteLn('     ', p^.Religion.Pending.Desc);
+    printed := True;
+  end;
+
+  if (p^.General.Off.Loyalty < FxI(40)) or (p^.Deputy.Off.Loyalty < FxI(40)) then
+  begin
+    WriteLn(PS('   * Urgent: Officer loyalty is low (Gen '), FmtFx0(p^.General.Off.Loyalty),
+            ', Dep ', FmtFx0(p^.Deputy.Off.Loyalty), PS(') [3] Military'));
     printed := True;
   end;
 

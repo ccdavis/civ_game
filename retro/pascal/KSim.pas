@@ -31,14 +31,30 @@ var
   visits, stay, pInv: Boolean;
   tmpNotes: TNoteList;
   nd: PNoteNode;
+  campP, counterP: PCampaign;
+  ov: TNationId;
+  paid, due: TFixed;
 begin
   summary.Init(w^.Core.Year);
   rng.Seed(w^.Core.RNGSeed xor (LongInt(w^.Core.Year) * 31337));
   w^.Core.RNGSeed := rng.NextRaw;
 
-  { 1. Deputy runs spring if ruler is away and CLI didn't already run it }
-  if (not opts.DeputyAlreadyRan) and (not w^.Nations[w^.Core.PlayerId]^.RulerInCap) then
-    DeputySpring(w, summary.DeputyRep);
+  { 1. Deputy runs spring if ruler is away; preserve spring dispatch for year-end summary }
+  if not w^.Nations[w^.Core.PlayerId]^.RulerInCap then
+  begin
+    if w^.Core.DeputyYear <> w^.Core.Year then
+      DeputySpring(w, summary.DeputyRep)
+    else if w^.DeputyLetter.Count > 0 then
+    begin
+      nd := w^.DeputyLetter.Head;
+      while nd <> nil do
+      begin
+        summary.DeputyRep.Add(nd^.Text);
+        nd := nd^.Next;
+      end;
+    end;
+    w^.DeputyLetter.Clear;
+  end;
 
   { 2. Climate & regional weather }
   if @opts.SeasonTick <> nil then opts.SeasonTick(0, 'Weather & Foreign Courts...');
@@ -78,6 +94,12 @@ begin
   AdvanceMarches(w, summary.PlayerNotes);
   UpdateCampaignSupplies(w, rng, summary.PlayerNotes, summary.WorldNews);
   CampaignSickness(w, rng, summary.PlayerNotes, summary.WorldNews);
+  for i := 0 to Integer(w^.CampCount) - 1 do
+    if (w^.Campaigns[i] <> nil) and (w^.Campaigns[i]^.Troops <= 0) and
+       (w^.Campaigns[i]^.Attacker = w^.Core.PlayerId) then
+      summary.PlayerNotes.Add(PS('Your campaign army against ') +
+                              NationShort(w^.Campaigns[i]^.Defender) +
+                              PS(' perished in the field from hunger and camp fever.'));
   ReconcileCampaignForces(w);
 
   New(pairs);
@@ -85,9 +107,17 @@ begin
   pCnt := BuildBattleEvents(w, rng, pairs^, MAX_CAMPAIGNS);
   for k := 0 to pCnt - 1 do
   begin
-    if (pairs^[k].Camp = nil) or (not (cfActive in pairs^[k].Camp^.Flags)) then Continue;
+    campP := w^.FindCampaignById(pairs^[k].CampId);
+    if (campP = nil) or (not (cfActive in campP^.Flags)) then Continue;
+    if pairs^[k].CounterId <> 0 then
+    begin
+      counterP := w^.FindCampaignById(pairs^[k].CounterId);
+      if counterP = nil then Continue;
+    end
+    else
+      counterP := nil;
     ev := pairs^[k].Ev;
-    RefreshBattleEventForces(w, pairs^[k].Camp, pairs^[k].Counter, ev);
+    RefreshBattleEventForces(w, campP, counterP, ev);
     if ev.AtkTroops <= 0 then Continue;
 
     atk := w^.Nations[ev.Attacker];
@@ -97,33 +127,33 @@ begin
 
     { Announce incoming battle to player }
     if pInv and (@opts.BattleAnnounce <> nil) then
-      opts.BattleAnnounce(ev, pairs^[k].Camp);
+      opts.BattleAnnounce(ev, campP);
 
     { Militia call-up for defender }
-    if (pairs^[k].Counter = nil) and IsMilitiaEligibleObj(pairs^[k].Camp^.Objective) and
+    if (counterP = nil) and IsMilitiaEligibleObj(campP^.Objective) and
        (not (nfMilitiaRaised in dfn^.Flags)) then
     begin
-      EstimateMilitiaCap(dfn, pairs^[k].Camp^.Objective, cap);
+      EstimateMilitiaCap(dfn, campP^.Objective, cap);
       if cap.MaxTroops >= 200 then
       begin
         milWant := 0;
         if (dfn^.Id = w^.Core.PlayerId) and (@opts.MilitiaPrompt <> nil) then
-          milWant := opts.MilitiaPrompt(ev, pairs^[k].Camp, cap)
+          milWant := opts.MilitiaPrompt(ev, campP, cap)
         else if dfn^.Id <> w^.Core.PlayerId then
-          milWant := ShouldAIRaiseMilitia(w, dfn, pairs^[k].Camp, ev);
+          milWant := ShouldAIRaiseMilitia(w, dfn, campP, ev);
         if milWant >= 200 then
         begin
-          if RaiseMilitia(dfn, w, pairs^[k].Camp^.Objective, milWant, mMsg) then
+          if RaiseMilitia(dfn, w, campP^.Objective, milWant, mMsg) then
           begin
             if dfn^.Id = w^.Core.PlayerId then summary.BattleNotes.Add(mMsg);
-            RefreshBattleEventForces(w, pairs^[k].Camp, pairs^[k].Counter, ev);
+            RefreshBattleEventForces(w, campP, counterP, ev);
           end;
         end;
       end;
     end;
 
     { Fifth column check }
-    if pairs^[k].Counter = nil then
+    if counterP = nil then
     begin
       FifthColumn(w, atk, dfn, ev.DfnTroops, rng, wallF, fcNote);
       ev.WallsBetrayed := wallF;
@@ -131,7 +161,7 @@ begin
       if Length(fcNote) > 0 then
       begin
         if pInv and (@opts.BattleAnnounce <> nil) then
-          opts.BattleAnnounce(ev, pairs^[k].Camp);
+          opts.BattleAnnounce(ev, campP);
         summary.BattleNotes.Add(fcNote);
       end;
     end;
@@ -140,7 +170,7 @@ begin
     visits := False;
     if pInv and (not (bfPlayerHere in ev.Flags)) and (bfComplicated in ev.Flags) and
        (@opts.VisitPrompt <> nil) then
-      visits := opts.VisitPrompt(ev, pairs^[k].Camp);
+      visits := opts.VisitPrompt(ev, campP);
 
     ResolveBattle(w, ev, rng, visits, opts.TacticChooser, opts.PreBattleBrief,
                   opts.RoundReport, res^);
@@ -152,23 +182,24 @@ begin
       Inc(summary.BattleCount);
     end;
 
-    if pairs^[k].Counter <> nil then
-      ApplyMeetingOutcome(w, pairs^[k].Camp, pairs^[k].Counter, res^, rng, summary.BattleNotes)
+    if counterP <> nil then
+      ApplyMeetingOutcome(w, campP, counterP, res^, rng, summary.BattleNotes)
     else
-      ApplyBattleAndCampOutcome(w, pairs^[k].Camp, res^, rng, summary.BattleNotes);
+      ApplyBattleAndCampOutcome(w, campP, res^, rng, summary.BattleNotes);
 
-    { If player rode out to campaign, ask whether to stay in the field }
-    if visits and (bfPlayerIsAtk in ev.Flags) and (pairs^[k].Camp <> nil) and
-       (cfActive in pairs^[k].Camp^.Flags) and (not (cfSentHome in pairs^[k].Camp^.Flags)) and
+    { Look up campP fresh: ApplyBattleAndCampOutcome/ApplyMeetingOutcome may have freed it! }
+    campP := w^.FindCampaignById(pairs^[k].CampId);
+    if visits and (bfPlayerIsAtk in ev.Flags) and (campP <> nil) and
+       (cfActive in campP^.Flags) and (not (cfSentHome in campP^.Flags)) and
        (@opts.PostVisitStay <> nil) then
     begin
-      stay := opts.PostVisitStay(pairs^[k].Camp);
+      stay := opts.PostVisitStay(campP);
       if stay then
       begin
         p := w^.Nations[w^.Core.PlayerId];
         Exclude(p^.Flags, nfRulerInCapital);
-        p^.RulerCampId := pairs^[k].Camp^.Id;
-        Include(pairs^[k].Camp^.Flags, cfRulerHere);
+        p^.RulerCampId := campP^.Id;
+        Include(campP^.Flags, cfRulerHere);
       end;
     end;
   end;
@@ -216,6 +247,42 @@ begin
     n^.BattleDeathsK := 0;
   end;
   ClearAnnualTrade(w);
+
+  { 5b. Settle annual tributes cleanly once all treasuries have collected taxes }
+  for i := 0 to NATION_COUNT - 1 do
+  begin
+    ov := w^.Core.Tributes[i].Overlord;
+    if ov = NAT_NONE then Continue;
+    if (w^.Nations[i] = nil) or (not w^.Nations[i]^.IsAlive) or
+       (w^.Nations[ov] = nil) or (not w^.Nations[ov]^.IsAlive) or
+       w^.AtWar(TNationId(i), ov) then
+    begin
+      w^.Core.Tributes[i].Overlord := NAT_NONE;
+      w^.Core.Tributes[i].Amount := 0;
+      Continue;
+    end;
+    due := w^.Core.Tributes[i].Amount;
+    paid := FxMin(due, FxMax(0, w^.Nations[i]^.Treasury));
+    if paid > 0 then
+    begin
+      Dec(w^.Nations[i]^.Treasury, paid);
+      Dec(w^.Nations[i]^.LastCoinNet, paid);
+      Inc(w^.Nations[ov]^.Treasury, paid);
+      Inc(w^.Nations[ov]^.LastCoinNet, paid);
+    end;
+    if ov = w^.Core.PlayerId then
+    begin
+      if paid >= due then
+        summary.PlayerNotes.Add(PS('TRIBUTE RECEIVED: ') + NationShort(TNationId(i)) +
+                                PS(' sent ') + FmtFx0(paid) + ' ' + NationCurrency(ov) + '.')
+      else
+        summary.PlayerNotes.Add(PS('TRIBUTE SHORTFALL: ') + NationShort(TNationId(i)) +
+                                PS(' paid only ') + FmtFx0(paid) + ' of ' + FmtFx0(due) + 'c.');
+    end
+    else if i = w^.Core.PlayerId then
+      summary.PlayerNotes.Add(PS('TRIBUTE PAID: Sent ') + FmtFx0(paid) + ' ' +
+                              NationCurrency(TNationId(i)) + PS(' to ') + NationShort(ov) + '.');
+  end;
 
   { 6. Tick truces & alliance strain }
   if @opts.SeasonTick <> nil then opts.SeasonTick(3, 'Temples, Laws & Reckoning...');

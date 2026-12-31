@@ -341,9 +341,14 @@ begin
     Exit;
   end;
   repeat
-    WriteLn('  Campaign #', c^.Id, ': ', FmtComma(c^.Troops), ' troops vs ',
-            NationShort(c^.Defender), ' (', ObjectiveName(c^.Objective), ', Prog ',
-            FmtFx0(c^.Progress), '%, Sup ', FmtFx0(c^.SupplyLevel), '%)');
+    Write('  Campaign #', c^.Id, ': ', FmtComma(c^.Troops), ' troops vs ',
+          NationShort(c^.Defender), ' (', ObjectiveName(c^.Objective), ', Prog ',
+          FmtFx0(c^.Progress), '%, Sup ', FmtFx0(c^.SupplyLevel), '%');
+    if c^.MarchYearsLeft > 0 then Write(PS(', Marching 1y'));
+    if c^.DeadOfSickness > 0 then Write(PS(', Fever -'), FmtComma(c^.DeadOfSickness));
+    WriteLn(')');
+    if c^.SupplyLevel < FxI(45) then
+      WriteLn(PS('  *** STARVING: Short supplies causing desertion! Switch to Forage [s] or Recall. ***'));
     WriteLn(PS('  [1] Stay with Army & Advance Year   [4] Reference Map   [7] Save / Load'));
     WriteLn(PS('  [2] Ride Home to Capital            [5] Realm Ledger    [t] Title Screen'));
     WriteLn(PS('  [3] Recall Campaign & March Home    [6] Chronicle       [q] Quit'));
@@ -355,16 +360,22 @@ begin
     if (ch = '1') or (ch = '') or (ch = '0') then begin FieldCampMenu := 'advance'; Exit; end
     else if ch = '2' then
     begin
-      RulerComesHome(w, c);
-      WriteLn(PS('  You hand command to '), c^.GeneralName, PS(' and ride for '),
-              NationCapital(p^.Id), '.');
-      FieldCampMenu := 'advance'; Exit;
+      if LowerStr(Ask(PS('Hand command to ') + c^.GeneralName + PS(' and ride home? (y/n): '))) = 'y' then
+      begin
+        RulerComesHome(w, c);
+        WriteLn(PS('  You hand command to '), c^.GeneralName, PS(' and ride for '),
+                NationCapital(p^.Id), '.');
+        FieldCampMenu := 'advance'; Exit;
+      end;
     end
     else if ch = '3' then
     begin
-      RecallCampaign(w, c);
-      WriteLn(PS('  Bugles sound the recall! The host turns homeward.'));
-      FieldCampMenu := 'advance'; Exit;
+      if LowerStr(Ask(PS('Recall the host and end this campaign? (y/n): '))) = 'y' then
+      begin
+        RecallCampaign(w, c);
+        WriteLn(PS('  Bugles sound the recall! The host turns homeward.'));
+        FieldCampMenu := 'advance'; Exit;
+      end;
     end
     else if ch = 's' then
     begin
@@ -767,7 +778,7 @@ begin
     end
     else if choice = 's' then
     begin
-      gSndMode := (gSndMode + 1) mod 3;
+      gSndMode := SndNextMode(gSndMode);
       PrintRes(True, PS('Sound switched to ') + SndModeName(gSndMode) + '.');
       SfxClick;
       PrintTitleMenu;

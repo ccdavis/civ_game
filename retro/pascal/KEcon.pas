@@ -905,21 +905,6 @@ begin
   SustainableTroops := MaxL(0, MinL(maxPool, MinL(grainCap, coinCap)));
 end;
 
-function SettleTribute(w: PWorld; trib: TNationIdx; due, means: TFixed): TFixed;
-var
-  paid: TFixed;
-begin
-  if w^.TributeYear <> w^.Core.Year then
-  begin
-    FillChar(w^.TributePaid, SizeOf(w^.TributePaid), 0);
-    w^.TributeYear := w^.Core.Year;
-  end;
-  if w^.TributePaid[trib] > 0 then begin SettleTribute := w^.TributePaid[trib]; Exit; end;
-  paid := FxMin(due, FxMax(0, means));
-  w^.TributePaid[trib] := paid;
-  SettleTribute := paid;
-end;
-
 procedure AdvanceTechAndCohorts(n: PNation; w: PWorld; var rng: TRNG; isPlayer: Boolean; var notes: TNoteList);
 var
   relMult, baseProg, need, gain: TFixed;
@@ -992,7 +977,11 @@ begin
       n^.Doctrine := n^.ReformTarget; n^.ReformTarget := DOC_NONE;
       n^.ArmyTraining := FxClamp((n^.ArmyTraining + DocSpecs[n^.Doctrine].TrainBase) shr 1, FxI(30), FxI(95));
       if isPlayer then
+      begin
         notes.Add(PS('MILITARY REFORM COMPLETE: Army now fights in the ') + DocName(n^.Doctrine) + PS(' tradition!'));
+        w^.AddChronicle('Year ' + FmtInt(w^.Core.Year) + ': ' + NationShort(n^.Id) +
+                        PS(' completed reform to the ') + DocShort(n^.Doctrine) + PS(' doctrine.'));
+      end;
     end;
   end;
 
@@ -1028,7 +1017,6 @@ procedure RunAnnualEconomy(n: PNation; w: PWorld; var rng: TRNG;
 var
   doc: TDocSpec;
   activeWars: Byte;
-  i: TNationIdx;
   ci: Integer;
   isPlayer, famine, insolv: Boolean;
   warDisrupt: TFixed;
@@ -1038,8 +1026,8 @@ var
   gb: TGrainBalance;
   tf: TNationTradeFlow;
   grainNet, preOverNet, baseC, fixedC, mntC, campC, armyC, blkSev, prizeC: TFixed;
-  blkId, ov: TNationId;
-  domGrossC, tribIn, tribOut, grossC, debaseB, recoinC, coinNet: TFixed;
+  blkId: TNationId;
+  domGrossC, grossC, debaseB, recoinC, coinNet: TFixed;
   needed, impP, canBuy, cost, capLim, overf, expShare, exported, spoiled, satD, satM, mSale: TFixed;
   famDeathsK, shortf, mort, lostS, lostU, lostSl, shortBy: TFixed;
   fbR, fdR, abBoost, fillR, surpR, popPerP, sbBon, slbR, sldR, cov, uDAdj: TFixed;
@@ -1167,20 +1155,7 @@ begin
                 PS(' choked sea trade (') + FmtFx0(FxMulI(blkSev, 100)) + PS('% blockade).'));
   end;
   domGrossC := baseC + tf.TotalCoin;
-
-  tribIn := 0; tribOut := 0;
-  for i := 0 to NATION_COUNT - 1 do
-  begin
-    ov := w^.Core.Tributes[i].Overlord;
-    if ov = NAT_NONE then Continue;
-    if (not w^.Nations[i]^.IsAlive) or (not w^.Nations[ov]^.IsAlive) or w^.AtWar(i, ov) then
-    begin w^.Core.Tributes[i].Overlord := NAT_NONE; w^.Core.Tributes[i].Amount := 0; end
-    else if ov = n^.Id then
-      Inc(tribIn, SettleTribute(w, i, w^.Core.Tributes[i].Amount, w^.Nations[i]^.Treasury))
-    else if i = n^.Id then
-      Inc(tribOut, SettleTribute(w, i, w^.Core.Tributes[i].Amount, n^.Treasury + domGrossC));
-  end;
-  grossC := domGrossC + tribIn;
+  grossC := domGrossC;
 
   debaseB := 0; recoinC := 0;
   case n^.Policy.CoinPolicy of
@@ -1203,7 +1178,7 @@ begin
   end;
 
   armyC := FxMul(FxFrac(n^.StandingTroops, 1000), doc.UpkeepCoinK);
-  coinNet := grossC + debaseB - (armyC + fixedC + tribOut + recoinC);
+  coinNet := grossC + debaseB - (armyC + fixedC + recoinC);
   Inc(n^.Treasury, coinNet);
 
   { Emergency grain import }

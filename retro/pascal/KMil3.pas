@@ -7,8 +7,8 @@ uses KFixed, KCore, KStrPool, KTypes, KData, KProvs, KModels, KRelig, KEcon, KMi
 
 type
   TCampBattlePair = record
-    Camp: PCampaign;
-    Counter: PCampaign;
+    CampId: Word;
+    CounterId: Word;
     Ev: TBattleEvent;
   end;
 
@@ -84,6 +84,13 @@ var
   rng: TRNG;
   gb: TGrainBalance;
   cost, buyAmt, gp: TFixed;
+
+  procedure AddDep(const s: string);
+  begin
+    notes.Add(s);
+    w^.DeputyLetter.Add(s);
+  end;
+
 begin
   p := w^.Nations[w^.Core.PlayerId];
   if (p = nil) or p^.RulerInCap then Exit;
@@ -92,8 +99,8 @@ begin
   w^.DeputyLetter.Clear;
   ActionRNG(w, 17, rng);
 
-  notes.Add(PS('DISPATCH FROM ') + UpperStr(p^.DeputyTitled) + PS(' IN ') +
-            UpperStr(NationCapital(p^.Id)) + ':');
+  AddDep(PS('DISPATCH FROM ') + UpperStr(p^.DeputyTitled) + PS(' IN ') +
+         UpperStr(NationCapital(p^.Id)) + ':');
   EstimateGrainBalance(p, w, FX_ONE, -FX_ONE, gb);
   if (p^.GrainStores < FxI(40)) and (gb.Net < 0) and (p^.Treasury > FxI(60)) then
   begin
@@ -102,19 +109,17 @@ begin
     cost := FxRound1(FxMul(buyAmt, gp));
     Dec(p^.Treasury, cost);
     Inc(p^.GrainStores, buyAmt);
-    notes.Add(PS('  Bought ') + FmtFx0(buyAmt) + PS('k emergency grain for ') +
-              FmtFx0(cost) + ' ' + NationCurrency(p^.Id) + '.');
+    AddDep(PS('  Bought ') + FmtFx0(buyAmt) + PS('k emergency grain for ') +
+           FmtFx0(cost) + ' ' + NationCurrency(p^.Id) + '.');
   end;
   if (p^.Stability < FxI(52)) and (p^.Treasury > FxI(60)) then
   begin
     Dec(p^.Treasury, FxI(30));
     p^.Stability := FxClamp(p^.Stability + FxI(5), 0, FxI(100));
-    notes.Add(PS('  Held civic games in your absence (-30 coin, +5 Stability).'));
+    AddDep(PS('  Held civic games in your absence (-30 coin, +5 Stability).'));
   end
   else
-    notes.Add(PS('  Kept the magistracies, granaries, and home garrisons in order.'));
-  w^.DeputyLetter.Add(PS('Deputy stewarded ') + NationCapital(p^.Id) +
-                      PS(' while you led the host.'));
+    AddDep(PS('  Kept the magistracies, granaries, and home garrisons in order.'));
 end;
 
 function EvaluateTransitPermission(w: PWorld; atk, tgt, transit: TNationId; var msg: string): Boolean;
@@ -274,6 +279,8 @@ begin
   w^.SetRelation(atk, dfn, MinI(-40, Integer(w^.Core.Relations[atk, dfn]) - 60));
   notes.Add(PS('WAR DECLARED! ') + NationShort(atk) + PS(' marched against ') +
             NationShort(dfn) + '!');
+  w^.AddChronicle('Year ' + FmtInt(w^.Core.Year) + ': War broke out between ' +
+                  NationShort(atk) + ' and ' + NationShort(dfn) + '.');
   CallDefensiveAllies(w, atk, dfn, notes);
 end;
 
@@ -296,6 +303,11 @@ begin
   if (dfn = nil) or (not dfn^.IsAlive) or (tgt = p^.Id) then
   begin
     msg := PS('Invalid target realm.');
+    LaunchPlayerCampaign := False; Exit;
+  end;
+  if (obj = objNavalRaid) and ((not p^.IsCoastal) or (not dfn^.IsCoastal)) then
+  begin
+    msg := PS('Coastal raids require both realms to have harbors on the sea.');
     LaunchPlayerCampaign := False; Exit;
   end;
   if (not w^.AtWar(p^.Id, tgt)) and (w^.TruceYears(p^.Id, tgt) > 0) then
@@ -435,9 +447,10 @@ procedure ApplyBattleAndCampOutcome(w: PWorld; c: PCampaign; const res: TBattleR
 var
   atk, dfn: PNation;
   totAtkLoss, totDfnRegLoss, milLoss: TTroops;
-  loot, civCap: TFixed;
+  loot, grainLoot, civCap: TFixed;
   pid: TProvinceId;
-  lesson, relNote: string;
+  lesson, relNote, tag: string;
+  ret: TReturnedPris;
 begin
   atk := w^.Nations[c^.Attacker];
   dfn := w^.Nations[c^.Defender];
@@ -481,18 +494,27 @@ begin
     lesson := RecordAttackOutcome(w, atk^.Id, dfn^.Id, True, False);
 
     case c^.Objective of
-      objRaid: begin
+      objRaid, objNavalRaid: begin
         loot := FxI(FxRound(FxMin(FxMulFrac(dfn^.Treasury, 28, 100) + FxI(30), FxI(110))));
         dfn^.Treasury := FxMax(0, dfn^.Treasury - FxMulFrac(loot, 70, 100));
         Inc(atk^.Treasury, loot);
+        grainLoot := FxI(FxRound(FxMin(FxMulFrac(dfn^.GrainStores, 18, 100), FxI(32))));
+        if grainLoot > 0 then
+        begin
+          dfn^.GrainStores := FxMax(0, dfn^.GrainStores - grainLoot);
+          atk^.GrainStores := FxMin(atk^.GranaryCapacity, atk^.GrainStores + grainLoot);
+        end;
         civCap := FxRound1(FxMin(FxI(8), FxMulFrac(dfn^.Smallholders, 15, 1000)));
         if civCap > FxPct(20) then
         begin
           dfn^.Smallholders := FxMax(FxI(40), dfn^.Smallholders - civCap);
           CaptureCivilians(w, atk^.Id, dfn^.Id, civCap);
         end;
-        notes.Add(PS('RAID SUCCESS: ') + NationShort(atk^.Id) + PS(' carried off ') +
-                  FmtFx0(loot) + PS(' coin and ') + FmtFx1(civCap) + PS('k captives.'));
+        if c^.Objective = objNavalRaid then tag := PS('COASTAL RAID: ')
+        else tag := PS('RAID SUCCESS: ');
+        notes.Add(tag + NationShort(atk^.Id) + PS(' carried off ') +
+                  FmtFx0(loot) + PS(' coin, ') + FmtFx0(grainLoot) + PS('k grain & ') +
+                  FmtFx1(civCap) + PS('k captives.'));
         SendHome(w, c);
       end;
       objConquerBorder: begin
@@ -530,15 +552,30 @@ begin
                     FmtFx0(c^.Progress) + '%).');
       end;
       objSubjugate: begin
-        w^.Core.Tributes[dfn^.Id].Overlord := atk^.Id;
-        w^.Core.Tributes[dfn^.Id].Amount :=
-          FxI(FxRound(FxMax(FxI(25), FxMulFrac(dfn^.Treasury, 14, 100) + FxI(25))));
-        w^.SetWar(atk^.Id, dfn^.Id, False);
-        w^.SetTruce(atk^.Id, dfn^.Id, 6);
-        notes.Add(PS('SUBJUGATION: ') + NationShort(dfn^.Id) + PS(' swore tribute (') +
-                  FmtFx0(w^.Core.Tributes[dfn^.Id].Amount) + PS('/yr) to ') +
-                  NationShort(atk^.Id) + '.');
-        SendHome(w, c);
+        Inc(c^.Progress, FxI(60));
+        if (brOverwhelming in res.Flags) or (dfn^.Provinces <= 1) or (dfn^.StandingTroops < 1500) then
+          Inc(c^.Progress, FxI(50));
+        if c^.Progress >= FxI(100) then
+        begin
+          w^.Core.Tributes[dfn^.Id].Overlord := atk^.Id;
+          w^.Core.Tributes[dfn^.Id].Amount :=
+            FxI(FxRound(FxMax(FxI(25), FxMulFrac(dfn^.Treasury, 14, 100) + FxI(25))));
+          w^.SetWar(atk^.Id, dfn^.Id, False);
+          w^.SetTruce(atk^.Id, dfn^.Id, 6);
+          EndCampaignsBetween(w, atk^.Id, dfn^.Id, c^.Id);
+          ReturnAllPrisonersBetween(w, atk^.Id, dfn^.Id, ret);
+          notes.Add(PS('SUBJUGATION: ') + NationShort(dfn^.Id) + PS(' swore tribute (') +
+                    FmtFx0(w^.Core.Tributes[dfn^.Id].Amount) + PS('/yr) to ') +
+                    NationShort(atk^.Id) + PS(' (6-yr truce; captives returned).'));
+          w^.AddChronicle('Year ' + FmtInt(w^.Core.Year) + ': ' + NationShort(dfn^.Id) +
+                          PS(' swore annual tribute (') +
+                          FmtFx0(w^.Core.Tributes[dfn^.Id].Amount) + PS('c/yr) to ') +
+                          NationShort(atk^.Id) + '.');
+          SendHome(w, c);
+        end
+        else
+          notes.Add(PS('SUBJUGATION PROGRESS: ') + NationShort(dfn^.Id) +
+                    PS(' yielded ground but still resists (') + FmtFx0(c^.Progress) + '%).');
       end;
     end;
   end
@@ -562,25 +599,57 @@ procedure ApplyMeetingOutcome(w: PWorld; cA, cB: PCampaign; const res: TBattleRe
 var
   nA, nB: PNation;
   lossA, lossB: TTroops;
+  lesson: string;
 begin
   nA := w^.Nations[cA^.Attacker];
   nB := w^.Nations[cB^.Attacker];
   lossA := res.AtkLosses + res.AtkCaptured;
   lossB := res.DfnLosses + res.DfnCaptured;
   cA^.Troops := MaxL(0, cA^.Troops - lossA);
+  cA^.Cavalry := MaxL(0, cA^.Cavalry - res.AtkCavLoss);
+  if cA^.Chariots > res.AtkChariotLoss then Dec(cA^.Chariots, res.AtkChariotLoss) else cA^.Chariots := 0;
+  if cA^.Fleet > res.AtkFleetLoss then Dec(cA^.Fleet, res.AtkFleetLoss) else cA^.Fleet := 0;
   cB^.Troops := MaxL(0, cB^.Troops - lossB);
+  cB^.Cavalry := MaxL(0, cB^.Cavalry - res.DfnCavLoss);
+  if cB^.Chariots > res.DfnChariotLoss then Dec(cB^.Chariots, res.DfnChariotLoss) else cB^.Chariots := 0;
+  if cB^.Fleet > res.DfnFleetLoss then Dec(cB^.Fleet, res.DfnFleetLoss) else cB^.Fleet := 0;
+
   nA^.StandingTroops := MaxL(0, nA^.StandingTroops - lossA);
+  nA^.FastCavalry := MaxL(0, nA^.FastCavalry - res.AtkCavLoss);
+  if nA^.Chariots > res.AtkChariotLoss then Dec(nA^.Chariots, res.AtkChariotLoss) else nA^.Chariots := 0;
+  if nA^.Fleet > res.AtkFleetLoss then Dec(nA^.Fleet, res.AtkFleetLoss) else nA^.Fleet := 0;
+  Inc(nA^.BattleDeathsK, FxFrac(res.AtkLosses, 1000));
+
   nB^.StandingTroops := MaxL(0, nB^.StandingTroops - lossB);
+  nB^.FastCavalry := MaxL(0, nB^.FastCavalry - res.DfnCavLoss);
+  if nB^.Chariots > res.DfnChariotLoss then Dec(nB^.Chariots, res.DfnChariotLoss) else nB^.Chariots := 0;
+  if nB^.Fleet > res.DfnFleetLoss then Dec(nB^.Fleet, res.DfnFleetLoss) else nB^.Fleet := 0;
+  Inc(nB^.BattleDeathsK, FxFrac(res.DfnLosses, 1000));
+
   RemoveTroopsProp(nA, lossA);
   RemoveTroopsProp(nB, lossB);
   if brWinnerAtk in res.Flags then
   begin
     if res.DfnCaptured > 0 then CaptureMilitary(w, nA^.Id, nB^.Id, res.DfnCaptured);
+    if nA^.General.BattlesWon < 250 then Inc(nA^.General.BattlesWon);
+    if nB^.General.BattlesLost < 250 then Inc(nB^.General.BattlesLost);
+    nA^.Prestige := FxClamp(nA^.Prestige + FxI(3), 0, FxI(100));
+    nB^.Prestige := FxClamp(nB^.Prestige - FxPct(250), 0, FxI(100));
+    nB^.Stability := FxClamp(nB^.Stability - FxPct(250), 0, FxI(100));
+    lesson := RecordAttackOutcome(w, nB^.Id, nA^.Id, False, True);
+    if Length(lesson) > 0 then notes.Add(lesson);
     RecallCampaign(w, cB);
   end
   else
   begin
     if res.AtkCaptured > 0 then CaptureMilitary(w, nB^.Id, nA^.Id, res.AtkCaptured);
+    if nB^.General.BattlesWon < 250 then Inc(nB^.General.BattlesWon);
+    if nA^.General.BattlesLost < 250 then Inc(nA^.General.BattlesLost);
+    nB^.Prestige := FxClamp(nB^.Prestige + FxI(3), 0, FxI(100));
+    nA^.Prestige := FxClamp(nA^.Prestige - FxPct(250), 0, FxI(100));
+    nA^.Stability := FxClamp(nA^.Stability - FxPct(250), 0, FxI(100));
+    lesson := RecordAttackOutcome(w, nA^.Id, nB^.Id, False, True);
+    if Length(lesson) > 0 then notes.Add(lesson);
     RecallCampaign(w, cA);
   end;
 end;
@@ -666,7 +735,7 @@ begin
         ev.Desc := NationShort(c^.Attacker) + PS(' met ') + NationShort(c2^.Attacker) +
                    PS(' on the march!');
         RefreshBattleEventForces(w, c, c2, ev);
-        pairs[cnt].Camp := c; pairs[cnt].Counter := c2; pairs[cnt].Ev := ev;
+        pairs[cnt].CampId := c^.Id; pairs[cnt].CounterId := c2^.Id; pairs[cnt].Ev := ev;
         Inc(cnt);
         Break;
       end;
@@ -696,12 +765,13 @@ begin
     if pAtk then Include(ev.Flags, bfPlayerIsAtk);
     if (pAtk and (cfRulerHere in c^.Flags)) or ((not pAtk) and dfn^.RulerInCap) then
       Include(ev.Flags, bfPlayerHere);
-    if (c^.Troops >= 1500) or (c^.Objective <> objRaid) then Include(ev.Flags, bfComplicated);
+    if (c^.Troops >= 1500) or (not (c^.Objective in [objRaid, objNavalRaid])) then
+      Include(ev.Flags, bfComplicated);
     ev.Desc := NationShort(c^.Attacker) + PS(' (') + FmtComma(c^.Troops) + PS(') vs ') +
                NationShort(c^.Defender) + PS(' (') + ObjectiveName(c^.Objective) + PS(', ') +
                TerrainName(c^.Terrain) + PS(' ground).');
     RefreshBattleEventForces(w, c, nil, ev);
-    pairs[cnt].Camp := c; pairs[cnt].Counter := nil; pairs[cnt].Ev := ev;
+    pairs[cnt].CampId := c^.Id; pairs[cnt].CounterId := 0; pairs[cnt].Ev := ev;
     Inc(cnt);
   end;
   BuildBattleEvents := cnt;

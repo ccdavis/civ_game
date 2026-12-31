@@ -207,7 +207,9 @@ begin
     if bestTgt <> nil then
     begin
       if bestTgt^.Provinces <= 1 then obj := objBesiegeCapital
-      else if rng.Fx01 < FxPct(65) then obj := objConquerBorder
+      else if rng.Fx01 < FxPct(60) then obj := objConquerBorder
+      else if n^.IsCoastal and bestTgt^.IsCoastal and (HomeFleet(w, n^.Id) >= 20) and
+              (rng.Fx01 < FxPct(45)) then obj := objNavalRaid
       else obj := objRaid;
       LaunchAICampaign(w, n, bestTgt, obj, rng, transitPrompt, notes);
       Continue;
@@ -259,7 +261,7 @@ begin
      (not IsMilitiaEligibleObj(c^.Objective)) then Exit;
   EstimateMilitiaCap(dfn, c^.Objective, cap);
   if cap.MaxTroops < 400 then Exit;
-  if ((c^.Objective = objBesiegeCapital) and
+  if ((c^.Objective in [objBesiegeCapital, objSubjugate]) and
       (ev.AtkTroops >= FxMulFrac(MaxL(1, ev.DfnTroops), 70, 100))) or
      ((c^.Objective = objConquerBorder) and
       (ev.AtkTroops >= FxMulFrac(MaxL(1, ev.DfnTroops), 95, 100))) then

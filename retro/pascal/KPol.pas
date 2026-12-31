@@ -13,6 +13,7 @@ procedure RunAnnualPolitics(n: PNation; w: PWorld; var rng: TRNG; var notes: TNo
 
 { Espionage & covert ops }
 function CovertOpAvailable(w: PWorld; actor, target: TNationId; op: TCovertOp; var msg: string): Boolean;
+function PickUndermineThirdParty(w: PWorld; actor, target: TNationId): TNationId;
 procedure EstimateCovertOdds(w: PWorld; actor, target: TNationId; op: TCovertOp; var odds: TCovertOdds);
 procedure RunCovertOp(w: PWorld; actor, target: TNationId; op: TCovertOp;
                       thirdParty: TNationId; var rng: TRNG; var res: TCovertResult);
@@ -40,6 +41,7 @@ function DisbandTroops(n: PNation; w: PWorld; amt: TTroops; var msg: string): Bo
 function SetServiceTerm(n: PNation; w: PWorld; term: TServiceTerm; var msg: string): Boolean;
 function RaiseMilitia(n: PNation; w: PWorld; obj: TObjective; amt: TTroops; var msg: string): Boolean;
 procedure StandDownMilitia(n: PNation; var ret: TTroops; var note: string);
+function GranaryBuildCost(n: PNation; w: PWorld; var impTimber: Boolean): TFixed;
 function BuildGranaries(n: PNation; w: PWorld; var msg: string): Boolean;
 function InvestInAgri(n: PNation; w: PWorld; var msg: string): Boolean;
 function HoldFestival(n: PNation; w: PWorld; var msg: string): Boolean;
@@ -127,6 +129,7 @@ end;
 procedure RunAnnualPolitics(n: PNation; w: PWorld; var rng: TRNG; var notes: TNoteList);
 var
   isP: Boolean;
+  stolen: TFixed;
 begin
   if not n^.IsAlive then Exit;
   isP := n^.Id = w^.Core.PlayerId;
@@ -162,6 +165,16 @@ begin
       notes.Add(PS('COUP ATTEMPT! Disgruntled Gen. ') + n^.General.Off.Name +
                 PS(' moved against the throne before loyalists restored order (-8 Stability).'));
     ReplaceGeneral(n, rng, FxI(65));
+  end;
+  if (n^.Deputy.Off.Loyalty < FxI(24)) and (rng.Fx01 < FxPct(22)) then
+  begin
+    stolen := FxMin(FxI(35), FxMax(0, n^.Treasury) div 5);
+    Dec(n^.Treasury, stolen);
+    n^.Stability := FxClamp(n^.Stability - FxI(5), 0, FxI(100));
+    if isP then
+      notes.Add(PS('COURT SCANDAL! Disloyal ') + n^.DeputyTitled +
+                PS(' embezzled ') + FmtFx0(stolen) + PS('c and intrigued against you (-5 Stability).'));
+    ReplaceDeputy(n, rng, FxI(65));
   end;
 end;
 
@@ -215,6 +228,27 @@ begin
   end;
   msg := '';
   CovertOpAvailable := True;
+end;
+
+function PickUndermineThirdParty(w: PWorld; actor, target: TNationId): TNationId;
+var
+  i: TNationIdx;
+  best: TNationId;
+  bestScore, sc: Integer;
+begin
+  best := NAT_NONE;
+  bestScore := -999;
+  for i := 0 to NATION_COUNT - 1 do
+  begin
+    if (i = actor) or (i = target) or (not w^.Nations[i]^.IsAlive) or
+       w^.AtWar(target, i) then Continue;
+    sc := -1;
+    if i in w^.Core.Alliances[target] then sc := 300 + w^.Core.Relations[target, i]
+    else if i in w^.Core.TradePacts[target] then sc := 200 + w^.Core.Relations[target, i]
+    else if w^.Core.Relations[target, i] >= 10 then sc := 100 + w^.Core.Relations[target, i];
+    if sc > bestScore then begin bestScore := sc; best := i; end;
+  end;
+  PickUndermineThirdParty := best;
 end;
 
 procedure EstimateCovertOdds(w: PWorld; actor, target: TNationId; op: TCovertOp; var odds: TCovertOdds);
@@ -718,6 +752,8 @@ begin
       begin
         w^.SetAlliance(p^.Id, target, True);
         w^.AdjRelation(p^.Id, target, 12);
+        w^.AddChronicle('Year ' + FmtInt(w^.Core.Year) + ': ' + NationShort(p^.Id) +
+                        PS(' forged an alliance with ') + NationShort(target) + '.');
         msg := PS('Forged a Defensive Alliance with ') + NationShort(target) + '!';
         DiplomacyAction := True;
       end
@@ -747,7 +783,11 @@ begin
       end
       else
       begin
-        msg := NationShort(target) + PS(' rejected peace. ') + pev.Reasons;
+        if pev.RequiredIndem > 0 then
+          msg := NationShort(target) + PS(' rejected peace (need ~') +
+                 FmtFx0(pev.RequiredIndem) + PS('c or stronger proof of arms).')
+        else
+          msg := NationShort(target) + PS(' rejected peace. ') + pev.Reasons;
         DiplomacyAction := False;
       end;
     end;
@@ -827,6 +867,29 @@ begin
     end
     else
       EnvoyRemember(n, ekTrade, p^.Id, w^.Core.Year + 5);
+    Exit;
+  end;
+
+  { AI proposes alliance to player when relations are warm }
+  if (not w^.AtWar(n^.Id, p^.Id)) and (not w^.IsAllied(n^.Id, p^.Id)) and
+     (w^.Core.Relations[n^.Id, p^.Id] >= 38) and EnvoyMayAsk(n, ekAlliance, p^.Id, w^.Core.Year) and
+     (rng.Fx01 < FxPct(14)) then
+  begin
+    pr.Kind := ekAlliance; pr.FromNat := n^.Id;
+    pr.Title := PS('Alliance Embassy from ') + NationShort(n^.Id);
+    pr.Text := NationName(n^.Id) + PS(' proposes a sworn Defensive Alliance between our realms.');
+    pr.AcceptText := PS('Swear Alliance');
+    pr.RefuseText := PS('Decline');
+    if prompt(pr) then
+    begin
+      w^.SetAlliance(n^.Id, p^.Id, True);
+      w^.AdjRelation(n^.Id, p^.Id, 12);
+      w^.AddChronicle('Year ' + FmtInt(w^.Core.Year) + ': ' + NationShort(p^.Id) +
+                      PS(' forged an alliance with ') + NationShort(n^.Id) + '.');
+      notes.Add(PS('Forged a Defensive Alliance with envoys of ') + NationShort(n^.Id) + '.');
+    end
+    else
+      EnvoyRemember(n, ekAlliance, p^.Id, w^.Core.Year + 6);
     Exit;
   end;
 
@@ -944,16 +1007,41 @@ begin
   Exclude(n^.Flags, nfMilitiaRaised);
 end;
 
+function GranaryBuildCost(n: PNation; w: PWorld; var impTimber: Boolean): TFixed;
+var
+  exG, exC: TFixed;
+  hasT, hasO: Boolean;
+begin
+  impTimber := False;
+  if n^.Greer.Forests >= FxI(16) then
+  begin
+    GranaryBuildCost := FX_GRANARY_COIN;
+    Exit;
+  end;
+  impTimber := True;
+  TradeEndowmentBonuses(n, w, exG, exC, hasT, hasO);
+  if hasT then GranaryBuildCost := FX_GRANARY_COIN + FxI(12)
+  else GranaryBuildCost := FX_GRANARY_COIN + FxI(25);
+end;
+
 function BuildGranaries(n: PNation; w: PWorld; var msg: string): Boolean;
+var
+  cost: TFixed;
+  impT: Boolean;
 begin
   if n^.Granaries >= MaxDedicatedGranaries then
   begin msg := PS('Maximum granary complexes already built.'); BuildGranaries := False; Exit; end;
-  if not SpendTurnAction(w, n, taGranary, FX_GRANARY_COIN,
+  cost := GranaryBuildCost(n, w, impT);
+  if not SpendTurnAction(w, n, taGranary, cost,
                          PS('Already built a granary complex this year.'), msg) then
   begin BuildGranaries := False; Exit; end;
-  n^.Greer.Forests := FxMax(FxI(12), n^.Greer.Forests - FX_GRANARY_TIMBER);
+  if not impT then n^.Greer.Forests := FxMax(FxI(12), n^.Greer.Forests - FX_GRANARY_TIMBER);
   Inc(n^.Granaries);
-  msg := PS('Granary built (-55 coin; room for ') + FmtFx0(n^.GranaryCapacity) + 'k).';
+  if impT then
+    msg := PS('Granary built (-') + FmtFx0(cost) + PS('c, timber imported; cap ') +
+           FmtFx0(n^.GranaryCapacity) + 'k).'
+  else
+    msg := PS('Granary built (-55c; room for ') + FmtFx0(n^.GranaryCapacity) + 'k).';
   BuildGranaries := True;
 end;
 
