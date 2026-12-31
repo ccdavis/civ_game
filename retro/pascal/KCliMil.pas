@@ -54,12 +54,12 @@ begin
     else if ch = '3' then
     begin
       if ParseLong(Ask(PS('Build how many war-chariots? ')), v) then
-        PrintRes(BuildChariots(p, w, Integer(v), msg), msg);
+        PrintRes(BuildChariots(p, w, ToInt(v), msg), msg);
     end
     else if ch = '4' then
     begin
       if ParseLong(Ask(PS('Retire how many war-chariots? ')), v) then
-        PrintRes(DisbandChariots(p, w, Integer(v), msg), msg);
+        PrintRes(DisbandChariots(p, w, ToInt(v), msg), msg);
     end;
   until False;
 end;
@@ -74,9 +74,11 @@ var
   rulerGoes, forcePass, isFr: Boolean;
   route: TRouteInfo;
   cns: TCounsel;
-  msg: string;
+  transit: TNationId;
+  pass: Boolean;
+  msg, why: string;
 begin
-  if not PickForeignNation(w, p, False, PS('Target realm (0 to cancel): '), tgt) then Exit;
+  if not PickForeignNation(w, p, True, PS('Target realm (0 to cancel): '), tgt) then Exit;
 
   if gVerbose then
     for ob := objRaid to objSubjugate do
@@ -85,25 +87,38 @@ begin
   objPick := PickIdx(PS('Objective (1-4): '), 4);
   if objPick < 0 then Exit;
 
+  if (not w^.AtWar(p^.Id, tgt)) and (w^.TruceYears(p^.Id, tgt) > 0) then
+  begin PrintRes(False, TruceMsg(w, tgt)); Exit; end;
+  pass := PickTransit(w, tgt, TObjective(objPick), transit, why);
+
   availT := HomeTroops(w, p^.Id);
   availF := HomeFleet(w, p^.Id);
   WriteLn(PS('  Available at home: '), FmtComma(availT), PS(' troops, '), availF, PS(' warships.'));
   if not ParseLong(Ask(PS('Commit how many troops? ')), troops) then Exit;
-  CampaignRoute(w, p^.Id, tgt, TObjective(objPick), NAT_NONE, route, isFr);
+  CampaignRoute(w, p^.Id, tgt, TObjective(objPick), transit, route, isFr);
   fleet := 0;
   if GoesBySea(route, TObjective(objPick)) then
   begin
     WriteLn(PS('  Sea route requires '), ShipsNeeded(troops), PS(' warships.'));
-    if ParseLong(Ask(PS('Commit how many ships? ')), fv) and (fv >= 0) then fleet := TFleetCount(fv)
+    if ParseLong(Ask(PS('Commit how many ships? ')), fv) and (fv >= 0) then fleet := TFleetCount(ToInt(fv))
     else fleet := TFleetCount(MinI(availF, ShipsNeeded(troops)));
   end;
   rulerGoes := LowerStr(Ask(PS('Lead this host personally as Ruler? (y/n): '))) = 'y';
-  CampaignCounsel(w, tgt, TObjective(objPick), NAT_NONE, troops, fleet, rulerGoes, cns);
+  CampaignCounsel(w, tgt, TObjective(objPick), transit, troops, fleet, rulerGoes, cns);
   WriteLn(PS('  Marshal Counsel ['), cns.Verdict, ']: ', cns.Text);
-  if LowerStr(Ask(PS('Confirm launch? (y/n): '))) <> 'y' then Exit;
-  forcePass := False;
+  if pass then
+  begin
+    if LowerStr(Ask(PS('Confirm launch? (y/n): '))) <> 'y' then Exit;
+  end
+  else
+  begin
+    WriteLn('  ', why);
+    if LowerStr(Ask(PS('Force the passage, making war on ') + NationShort(transit) +
+                    PS('? (y/n): '))) <> 'y' then Exit;
+  end;
+  forcePass := not pass;
   PrintRes(LaunchPlayerCampaign(w, tgt, TObjective(objPick), troops, fleet, rulerGoes,
-                                NAT_NONE, forcePass, msg), msg);
+                                transit, forcePass, msg), msg);
 end;
 
 procedure MenuMilitary(w: PWorld; p: PNation);
@@ -165,7 +180,7 @@ begin
     end;
     WriteLn(PS('  [1] Recruit Troops          [6] Initiate Doctrine Reform'));
     WriteLn(PS('  [2] Disband Troops          [7] Appoint / Honor Officers'));
-    WriteLn(PS('  [3] Build Warships          [8] Recall Active Campaign'));
+    WriteLn(PS('  [3] Build Warships          [8] Armies: Recall / Supply'));
     WriteLn(PS('  [4] Drill Army / Fortify    [9] Change Service Term'));
     WriteLn(PS('  [5] Launch Campaign         [10] Mounted Arms   [b] Break Blockade  [0] Back'));
     ch := LowerStr(Ask(PS('Military order: ')));
@@ -183,7 +198,7 @@ begin
     else if ch = '3' then
     begin
       if ParseLong(Ask(PS('Build how many warships (14 coin each)? ')), v) then
-        PrintRes(BuildWarships(p, Integer(v), w, msg), msg);
+        PrintRes(BuildWarships(p, ToInt(v), w, msg), msg);
     end
     else if ch = '4' then
     begin
@@ -238,11 +253,18 @@ begin
       for i := 0 to Integer(w^.CampCount) - 1 do
         if (w^.Campaigns[i] <> nil) and (w^.Campaigns[i]^.Attacker = p^.Id) then
           WriteLn('    [', i + 1, '] vs ', NationShort(w^.Campaigns[i]^.Defender));
-      pick := PickIdx(PS('Recall campaign index (0 cancel): '), w^.CampCount);
+      pick := PickIdx(PS('Which army (0 cancel): '), w^.CampCount);
       if (pick >= 0) and (w^.Campaigns[pick]^.Attacker = p^.Id) then
       begin
-        RecallCampaign(w, w^.Campaigns[pick]);
-        PrintRes(True, PS('Campaign recalled.'));
+        ch := LowerStr(Ask(PS('  [1] Recall  [2] Depot wagons  [3] Forage  [4] Tight rations: ')));
+        if ch = '1' then
+        begin
+          RecallCampaign(w, w^.Campaigns[pick]);
+          PrintRes(True, PS('Campaign recalled.'));
+        end
+        else if (ch = '2') or (ch = '3') or (ch = '4') then
+          PrintRes(SetCampSupplyMode(w, w^.Campaigns[pick]^.Id,
+                                     TSupplyMode(Ord(ch[1]) - Ord('2')), msg), msg);
       end;
     end
     else if ch = '9' then
@@ -303,7 +325,7 @@ var
   mPick: Integer;
   em: TExchMode;
   tgt: TNationId;
-  ch, msg: string;
+  ch, act, msg: string;
   idem: TFixed;
   rng: TRNG;
 begin
@@ -312,7 +334,8 @@ begin
     WriteLn(PS('  DIPLOMACY & FOREIGN REALMS'));
     if not PickForeignNation(w, p, True, PS('Select realm (0 back): '), tgt) then Break;
     WriteLn(PS('  Envoys to '), NationName(tgt), ':');
-    WriteLn(PS('    [1] Send Gift (45 coin)   [4] Propose Peace      [7] Covert Operations'));
+    WriteLn('    ', RivalFacts(w, tgt));
+    WriteLn(PS('    [1] Send Gift (45 coin)   [4] Peace Terms        [7] Covert Operations'));
     WriteLn(PS('    [2] Propose Trade Pact    [5] Declare War        [8] Prisoner Exchange'));
     WriteLn(PS('    [3] Propose Alliance      [6] Break Trade/Ally   [0] Back'));
     ch := LowerStr(Ask(PS('Diplomatic order: ')));
@@ -322,14 +345,41 @@ begin
     else if ch = '3' then PrintRes(DiplomacyAction(w, tgt, 3, 0, rng, msg), msg)
     else if ch = '4' then
     begin
-      if not ParseFixed(Ask(PS('Indemnity offered (0 for white peace): ')), idem) then idem := 0;
-      PrintRes(DiplomacyAction(w, tgt, 4, idem, rng, msg), msg);
+      act := Ask(PS('    [1] Offer Peace   [2] Demand Coin for Peace: '));
+      if act = '2' then PrintRes(DiplomacyAction(w, tgt, 8, 0, rng, msg), msg)
+      else if act = '1' then
+      begin
+        if not ParseFixed(Ask(PS('Indemnity offered (0 for white peace): ')), idem) then idem := 0;
+        PrintRes(DiplomacyAction(w, tgt, 4, idem, rng, msg), msg);
+      end;
     end
-    else if ch = '5' then PrintRes(DiplomacyAction(w, tgt, 5, 0, rng, msg), msg)
+    else if ch = '5' then
+    begin
+      if w^.IsAllied(p^.Id, tgt) then act := PS('Betray our ally ') else act := PS('Declare war on ');
+      if w^.AtWar(p^.Id, tgt) or (w^.TruceYears(p^.Id, tgt) > 0) or
+         (LowerStr(Ask(act + NationShort(tgt) + PS('? (y/n): '))) = 'y') then
+        PrintRes(DiplomacyAction(w, tgt, 5, 0, rng, msg), msg);
+    end
     else if ch = '6' then
     begin
-      if w^.IsAllied(p^.Id, tgt) then PrintRes(DiplomacyAction(w, tgt, 7, 0, rng, msg), msg)
-      else PrintRes(DiplomacyAction(w, tgt, 6, 0, rng, msg), msg);
+      act := 't';
+      if w^.IsAllied(p^.Id, tgt) then
+      begin
+        act := 'a';
+        if w^.HasTrade(p^.Id, tgt) then
+          act := LowerStr(Ask(PS('End which: [t]rade pact or [a]lliance? ')));
+      end;
+      if (act = 'a') and w^.IsAllied(p^.Id, tgt) then
+      begin
+        if LowerStr(Ask(PS('End our alliance with ') + NationShort(tgt) + PS('? (y/n): '))) = 'y' then
+          PrintRes(DiplomacyAction(w, tgt, 7, 0, rng, msg), msg);
+      end
+      else if act = 't' then
+      begin
+        if (not w^.HasTrade(p^.Id, tgt)) or
+           (LowerStr(Ask(PS('End our trade pact with ') + NationShort(tgt) + PS('? (y/n): '))) = 'y') then
+          PrintRes(DiplomacyAction(w, tgt, 6, 0, rng, msg), msg);
+      end;
     end
     else if ch = '7' then CovertOpsFlow(w, p, tgt)
     else if ch = '8' then

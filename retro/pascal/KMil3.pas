@@ -16,6 +16,13 @@ procedure ActionRNG(w: PWorld; salt: LongInt; var rng: TRNG);
 procedure CallDefensiveAllies(w: PWorld; atk, dfn: TNationId; var notes: TNoteList);
 procedure DeputySpring(w: PWorld; var notes: TNoteList);
 function EvaluateTransitPermission(w: PWorld; atk, tgt, transit: TNationId; var msg: string): Boolean;
+{ Finds the road to tgt and who must let us pass (NAT_NONE if nobody). False if they refuse. }
+function PickTransit(w: PWorld; tgt: TNationId; obj: TObjective;
+                     var transit: TNationId; var why: string): Boolean;
+function TruceMsg(w: PWorld; tgt: TNationId): string;
+procedure CampaignCounsel(w: PWorld; tgt: TNationId; obj: TObjective;
+                          transitId: TNationId; troops: TTroops; fleet: TFleetCount;
+                          rulerLeads: Boolean; var res: TCounsel);
 procedure EnsureWarState(w: PWorld; atk, dfn: TNationId; var wasAtWar: Boolean; var notes: TNoteList);
 function LaunchPlayerCampaign(w: PWorld; tgt: TNationId; obj: TObjective;
                               troops: TTroops; fleet: TFleetCount; rulerGoes: Boolean;
@@ -145,15 +152,126 @@ begin
   end;
 end;
 
+function PickTransit(w: PWorld; tgt: TNationId; obj: TObjective;
+                     var transit: TNationId; var why: string): Boolean;
+var
+  route: TRouteInfo;
+  routes: array[0..7] of TRouteInfo;
+  isFr: Boolean;
+  n, i: Integer;
+  me: TNationId;
+  s: string;
+begin
+  PickTransit := True;
+  transit := NAT_NONE;
+  why := '';
+  me := w^.Core.PlayerId;
+  CampaignRoute(w, me, tgt, obj, NAT_NONE, route, isFr);
+  if route.TransitCount = 0 then Exit;
+  n := FindTransitRoutes(me, tgt, True, routes, 8);
+  for i := 0 to n - 1 do
+    if (routes[i].TransitCount > 0) and
+       EvaluateTransitPermission(w, me, tgt, routes[i].Transit[0], s) then
+    begin
+      transit := routes[i].Transit[0];
+      why := s;
+      Exit;
+    end;
+  transit := route.Transit[0];
+  PickTransit := EvaluateTransitPermission(w, me, tgt, transit, why);
+end;
+
+function TruceMsg(w: PWorld; tgt: TNationId): string;
+begin
+  TruceMsg := PS('Our sworn truce with ') + NationShort(tgt) + PS(' holds for ') +
+              Pluralize(w^.TruceYears(w^.Core.PlayerId, tgt), 'more year.', 'more years.');
+end;
+
+procedure CampaignCounsel(w: PWorld; tgt: TNationId; obj: TObjective;
+                          transitId: TNationId; troops: TTroops; fleet: TFleetCount;
+                          rulerLeads: Boolean; var res: TCounsel);
+var
+  p, t: PNation;
+  route: TRouteInfo;
+  isFr: Boolean;
+  garr, mil: TTroops;
+  cap: TMilitiaCap;
+  ratio: TFixed;
+  s: string;
+
+  procedure Say(level: Byte; const line: string);
+  begin
+    if level > res.Level then res.Level := level;
+    if Length(res.Text) + Length(line) < 150 then
+    begin
+      if Length(res.Text) > 0 then res.Text := res.Text + ' ';
+      res.Text := res.Text + line;
+    end;
+  end;
+
+begin
+  p := w^.Nations[w^.Core.PlayerId];
+  t := w^.Nations[tgt];
+  res.Level := 0;
+  res.Text := '';
+  CampaignRoute(w, p^.Id, tgt, obj, transitId, route, isFr);
+
+  if GoesBySea(route, obj) and (fleet < ShipsNeeded(troops)) then
+    Say(2, PS('This army needs ') + FmtInt(ShipsNeeded(troops)) + PS(' ships to cross.'));
+  if transitId <> NAT_NONE then
+  begin
+    if EvaluateTransitPermission(w, p^.Id, tgt, transitId, s) then
+      Say(0, NationShort(transitId) + PS(' will let us pass.'))
+    else
+      Say(2, NationShort(transitId) + PS(' will refuse us passage.'));
+  end;
+
+  { Count the militia they will call out to defend their own land }
+  garr := HomeTroops(w, tgt);
+  mil := 0;
+  if IsMilitiaEligibleObj(obj) then
+  begin
+    EstimateMilitiaCap(t, obj, cap);
+    if cap.MaxTroops >= 400 then mil := cap.MaxTroops;
+  end;
+  if garr + mil <= 0 then ratio := FxI(3) else ratio := FxFrac(troops, garr + mil);
+  s := FmtComma(garr) + PS(' soldiers');
+  if mil > 0 then s := s + PS(' and up to ') + FmtComma(mil) + PS(' militia');
+  if ratio < FxPct(60) then Say(2, PS('They could meet us with ') + s + PS(': far too many.'))
+  else if ratio < FX_ONE then Say(1, PS('They could meet us with ') + s + PS(', and outnumber us.'))
+  else Say(0, PS('We should outnumber their ') + s + '.');
+
+  if route.Distance >= 2 then Say(0, PS('The march takes a year each way.'));
+  if (obj = objBesiegeCapital) and (t^.Fortifications >= FxI(70)) then
+    Say(1, PS('Their walls are strong.'));
+  if not w^.AtWar(p^.Id, tgt) then
+  begin
+    if w^.IsAllied(p^.Id, tgt) then Say(2, PS('They are our sworn allies!'))
+    else Say(0, PS('This means open war.'));
+  end;
+  case res.Level of
+    0: res.Verdict := 'Favorable';
+    1: res.Verdict := 'Caution';
+  else res.Verdict := 'Danger';
+  end;
+end;
+
 procedure EnsureWarState(w: PWorld; atk, dfn: TNationId; var wasAtWar: Boolean; var notes: TNoteList);
+var
+  n: PNation;
 begin
   wasAtWar := w^.AtWar(atk, dfn);
   if wasAtWar then Exit;
+  if w^.IsAllied(atk, dfn) then
+  begin
+    n := w^.Nations[atk];
+    n^.Prestige := FxClamp(n^.Prestige - FxI(10), 0, FxI(100));
+  end;
   w^.SetWar(atk, dfn, True);
   w^.SetTrade(atk, dfn, False);
   w^.SetAlliance(atk, dfn, False);
   w^.SetTruce(atk, dfn, 0);
-  w^.AdjRelation(atk, dfn, -45);
+  w^.SetRelation(atk, dfn, MinI(-40, Integer(w^.Core.Relations[atk, dfn]) - 60));
   notes.Add(PS('WAR DECLARED! ') + NationShort(atk) + PS(' marched against ') +
             NationShort(dfn) + '!');
   CallDefensiveAllies(w, atk, dfn, notes);
@@ -178,6 +296,16 @@ begin
   if (dfn = nil) or (not dfn^.IsAlive) or (tgt = p^.Id) then
   begin
     msg := PS('Invalid target realm.');
+    LaunchPlayerCampaign := False; Exit;
+  end;
+  if (not w^.AtWar(p^.Id, tgt)) and (w^.TruceYears(p^.Id, tgt) > 0) then
+  begin
+    msg := TruceMsg(w, tgt);
+    LaunchPlayerCampaign := False; Exit;
+  end;
+  if w^.CampCount >= MAX_CAMPAIGNS then
+  begin
+    msg := PS('Too many active campaigns in the world.');
     LaunchPlayerCampaign := False; Exit;
   end;
   availT := HomeTroops(w, p^.Id);
@@ -216,6 +344,12 @@ begin
       if not forcePass then
       begin
         msg := tMsg;
+        notes.Clear;
+        LaunchPlayerCampaign := False; Exit;
+      end;
+      if (not w^.AtWar(p^.Id, transitId)) and (w^.TruceYears(p^.Id, transitId) > 0) then
+      begin
+        msg := TruceMsg(w, transitId);
         notes.Clear;
         LaunchPlayerCampaign := False; Exit;
       end;
@@ -260,8 +394,7 @@ begin
     p^.RulerCampId := c^.Id;
   end;
   notes.Clear;
-  msg := PS('Launched ') + ObjectiveName(obj) + PS(' campaign against ') + NationShort(tgt) +
-         PS(' with ') + FmtComma(troops) + PS(' troops (') + MarchWords(route) + ').';
+  msg := PS('A host of ') + FmtComma(troops) + PS(' marches against ') + NationShort(tgt) + '.';
   LaunchPlayerCampaign := True;
 end;
 
@@ -346,7 +479,6 @@ begin
     dfn^.Prestige := FxClamp(dfn^.Prestige - FxPct(250), 0, FxI(100));
     dfn^.Stability := FxClamp(dfn^.Stability - FxPct(350), 0, FxI(100));
     lesson := RecordAttackOutcome(w, atk^.Id, dfn^.Id, True, False);
-    notes.Add(res.Summary);
 
     case c^.Objective of
       objRaid: begin
@@ -419,7 +551,6 @@ begin
     atk^.Prestige := FxClamp(atk^.Prestige - FxPct(250), 0, FxI(100));
     atk^.Stability := FxClamp(atk^.Stability - FxPct(250), 0, FxI(100));
     lesson := RecordAttackOutcome(w, atk^.Id, dfn^.Id, False, True);
-    notes.Add(res.Summary);
     if Length(lesson) > 0 then notes.Add(lesson);
     if (c^.Troops < 400) or (brOverwhelming in res.Flags) then SendHome(w, c);
   end;
@@ -442,7 +573,6 @@ begin
   nB^.StandingTroops := MaxL(0, nB^.StandingTroops - lossB);
   RemoveTroopsProp(nA, lossA);
   RemoveTroopsProp(nB, lossB);
-  notes.Add(PS('MEETING ENGAGEMENT: ') + res.Summary);
   if brWinnerAtk in res.Flags then
   begin
     if res.DfnCaptured > 0 then CaptureMilitary(w, nA^.Id, nB^.Id, res.DfnCaptured);
@@ -568,8 +698,8 @@ begin
       Include(ev.Flags, bfPlayerHere);
     if (c^.Troops >= 1500) or (c^.Objective <> objRaid) then Include(ev.Flags, bfComplicated);
     ev.Desc := NationShort(c^.Attacker) + PS(' (') + FmtComma(c^.Troops) + PS(') vs ') +
-               NationShort(c^.Defender) + PS(' (') + ObjectiveName(c^.Objective) + PS(' on ') +
-               TerrainName(c^.Terrain) + ').';
+               NationShort(c^.Defender) + PS(' (') + ObjectiveName(c^.Objective) + PS(', ') +
+               TerrainName(c^.Terrain) + PS(' ground).');
     RefreshBattleEventForces(w, c, nil, ev);
     pairs[cnt].Camp := c; pairs[cnt].Counter := nil; pairs[cnt].Ev := ev;
     Inc(cnt);

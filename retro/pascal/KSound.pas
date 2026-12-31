@@ -20,9 +20,15 @@ const
 var
   gSndMode: Byte;
 
+{ Preset here, not in a unit start-up block: an overlaid unit cannot have one. }
+const
+  { In the graphical game a tune waits here until the next screen is drawn. }
+  gSndDefer: Boolean = False;
+
 function DetectBestSound: Byte;
 function SndModeName(m: Byte): string;
 procedure SndSilence;
+procedure SfxPlayPending;
 
 procedure SfxTitle;
 procedure SfxNewYear;
@@ -38,6 +44,22 @@ implementation
 
 const
   TANDY_PORT = $C0;
+
+  TUNE_NONE = 0; TUNE_CLICK = 1; TUNE_TITLE = 2; TUNE_YEAR = 3; TUNE_BATTLE = 4;
+  TUNE_VICTORY = 5; TUNE_DEFEAT = 6; TUNE_BREAK = 7; TUNE_CALAMITY = 8; TUNE_ENVOY = 9;
+
+const
+  gPending: Byte = 0;
+  gStop: Boolean = False;   { a key was pressed: cut the tune short }
+
+function KeyWaiting: Boolean;
+var
+  r: Registers;
+begin
+  r.AH := $01;
+  Intr($16, r);
+  KeyWaiting := (r.Flags and FZero) = 0;
+end;
 
 function DetectBestSound: Byte;
 var
@@ -68,13 +90,14 @@ var
   t0, cur: LongInt;
   left: Word;
 begin
-  if n = 0 then Exit;
+  if (n = 0) or gStop then Exit;
   { Step tick-by-tick so WaitTicks(1) is always a full tick edge, never 1-2 ms }
   left := n;
   t0 := MemL[$0040:$006C];
   while left > 0 do
   begin
     repeat
+      if KeyWaiting then begin gStop := True; Exit; end;
       cur := MemL[$0040:$006C];
     until cur <> t0;
     t0 := cur;
@@ -158,7 +181,7 @@ procedure PlayChord(f0, f1, f2: Word; noiseMode, noiseAtten: Byte; ticks: Word);
 var
   step, a0, a1, a2, an: Byte;
 begin
-  if (gSndMode = SND_NONE) or (ticks = 0) then Exit;
+  if (gSndMode = SND_NONE) or (ticks = 0) or gStop then Exit;
   if gSndMode = SND_TANDY then
   begin
     { On real 1983 IBM PCjr ($FD), route audio mux bits 5..6 to the SN76489 PSG }
@@ -202,11 +225,25 @@ begin
   WaitTicks(1);
 end;
 
+{ True if this tune should not sound now: there is no sound, or it must wait for the screen }
+function Held(tune: Byte): Boolean;
+begin
+  Held := True;
+  if gSndMode = SND_NONE then Exit;
+  if gSndDefer then
+  begin
+    if (tune <> TUNE_CLICK) or (gPending = TUNE_NONE) then gPending := tune;
+    Exit;
+  end;
+  gStop := False;
+  Held := False;
+end;
+
 { ---- Musical Motifs & Sound Effects (true classical tempo ~110-120 BPM) ---- }
 
 procedure SfxTitle;
 begin
-  if gSndMode = SND_NONE then Exit;
+  if Held(TUNE_TITLE) then Exit;
   { Classical Dorian brass fanfare: D4 - A4 - C5 - D5 }
   PlayChord(294, 147, 220, 0, 15, 4);
   PlayChord(440, 220, 330, 0, 15, 4);
@@ -217,7 +254,7 @@ end;
 
 procedure SfxNewYear;
 begin
-  if gSndMode = SND_NONE then Exit;
+  if Held(TUNE_YEAR) then Exit;
   PlayChord(440, 220, 0, 0, 15, 3);
   PlayChord(587, 294, 440, 0, 15, 5);
   SndSilence;
@@ -225,7 +262,7 @@ end;
 
 procedure SfxBattle;
 begin
-  if gSndMode = SND_NONE then Exit;
+  if Held(TUNE_BATTLE) then Exit;
   { War-horn fifth + SN76489 white-noise snare cadence }
   PlayChord(220, 147, 0, 5, 3, 4);
   RestGap;
@@ -236,7 +273,7 @@ end;
 
 procedure SfxVictory;
 begin
-  if gSndMode = SND_NONE then Exit;
+  if Held(TUNE_VICTORY) then Exit;
   PlayChord(392, 196, 294, 0, 15, 3);
   PlayChord(494, 247, 392, 0, 15, 3);
   PlayChord(587, 294, 440, 0, 15, 3);
@@ -246,7 +283,7 @@ end;
 
 procedure SfxDefeat;
 begin
-  if gSndMode = SND_NONE then Exit;
+  if Held(TUNE_DEFEAT) then Exit;
   PlayChord(330, 220, 165, 0, 15, 5);
   PlayChord(294, 196, 147, 0, 15, 5);
   PlayChord(262, 165, 131, 0, 15, 8);
@@ -255,7 +292,7 @@ end;
 
 procedure SfxBreakthrough;
 begin
-  if gSndMode = SND_NONE then Exit;
+  if Held(TUNE_BREAK) then Exit;
   PlayChord(440, 220, 0, 0, 15, 3);
   PlayChord(554, 277, 440, 0, 15, 3);
   PlayChord(659, 330, 440, 0, 15, 6);
@@ -264,7 +301,7 @@ end;
 
 procedure SfxCalamity;
 begin
-  if gSndMode = SND_NONE then Exit;
+  if Held(TUNE_CALAMITY) then Exit;
   PlayChord(233, 165, 0, 6, 4, 5);
   PlayChord(165, 123, 0, 6, 5, 7);
   SndSilence;
@@ -272,7 +309,7 @@ end;
 
 procedure SfxEnvoy;
 begin
-  if gSndMode = SND_NONE then Exit;
+  if Held(TUNE_ENVOY) then Exit;
   PlayChord(392, 196, 0, 0, 15, 3);
   PlayChord(523, 262, 392, 0, 15, 5);
   SndSilence;
@@ -280,9 +317,31 @@ end;
 
 procedure SfxClick;
 begin
-  if gSndMode = SND_NONE then Exit;
+  if Held(TUNE_CLICK) then Exit;
   PlayChord(660, 0, 0, 0, 15, 1);
   SndSilence;
+end;
+
+procedure SfxPlayPending;
+var
+  t: Byte;
+begin
+  t := gPending;
+  gPending := TUNE_NONE;
+  if t = TUNE_NONE then Exit;
+  gSndDefer := False;
+  case t of
+    TUNE_CLICK:    SfxClick;
+    TUNE_TITLE:    SfxTitle;
+    TUNE_YEAR:     SfxNewYear;
+    TUNE_BATTLE:   SfxBattle;
+    TUNE_VICTORY:  SfxVictory;
+    TUNE_DEFEAT:   SfxDefeat;
+    TUNE_BREAK:    SfxBreakthrough;
+    TUNE_CALAMITY: SfxCalamity;
+    TUNE_ENVOY:    SfxEnvoy;
+  end;
+  gSndDefer := True;
 end;
 
 end.

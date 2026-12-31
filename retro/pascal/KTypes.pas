@@ -596,7 +596,7 @@ type
   TCounsel = record
     Level: Byte;
     Verdict: TShortStr;
-    Text: TLineStr;
+    Text: string[230];
   end;
 
   { Front-end callbacks passed to SimulateYear }
@@ -666,6 +666,8 @@ type
     CivCaptives: array[TNationIdx, TNationIdx] of TFixed;
     CapPriests: array[TNationIdx, TNationIdx] of Word;
     ProvinceOwners: array[TProvIdx] of TNationId;
+    { Added in save version 3. Keep new fields at the end so older saves still load. }
+    GiftsSent: TNationSet;   { realms sent a gift this year }
   end;
 
   PWorld = ^TWorld;

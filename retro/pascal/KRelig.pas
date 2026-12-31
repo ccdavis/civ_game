@@ -535,8 +535,7 @@ begin
   n^.Religion.Satisfaction := FxClamp(n^.Religion.Satisfaction + FxI(10), 0, FxI(100));
   n^.Religion.Influence := FxClamp(n^.Religion.Influence + FxI(2), FxI(5), FxI(100));
   n^.Prestige := FxClamp(n^.Prestige + FX_ONE, 0, FxI(100));
-  msg := PS('Donated 40 ') + NationCurrency(n^.Id) + PS(' to ') +
-         ThePriesthood(n^.Religion.PriesthoodName) + PS(' (+10 Sat, +1 Prestige).');
+  msg := PS('Gave 40 coin to the temples (priests +10).');
   DonateToTemples := True;
 end;
 
@@ -562,7 +561,7 @@ begin
   Include(n^.Religion.Flags, tfRitesHeld);
   n^.Religion.Satisfaction := FxClamp(n^.Religion.Satisfaction + FxI(8), 0, FxI(100));
   n^.Stability := FxClamp(n^.Stability + FxI(2), 0, FxI(100));
-  msg := PS('Held solemn Sacred Rites (-30 coin; +8 Priest Sat, +2 Stability).');
+  msg := PS('Rites held (-30 coin, priests +8, stability +2).');
   HoldSacredRites := True;
 end;
 
@@ -579,8 +578,7 @@ begin
   if rfIntolerant in RelSpecs[n^.Religion.StateRel].Flags then
     n^.Stability := FxClamp(n^.Stability - FxPct(150), 0, FxI(100));
   n^.Religion.Satisfaction := FxClamp(n^.Religion.Satisfaction + FxI(6), 0, FxI(100));
-  msg := PS('Home mission won +') + FmtFx1(FxMulI(shifted, 100)) + PS('% to ') +
-         RelShort(n^.Religion.StateRel) + PS(' (+6 Priest Sat).');
+  msg := PS('Preachers won ') + FmtFx1(FxMulI(shifted, 100)) + PS('% more to our faith.');
   MissionaryEffort := True;
 end;
 
@@ -592,7 +590,7 @@ begin
   begin
     Exclude(n^.Religion.Flags, tfHasPending);
     n^.Religion.Satisfaction := FxClamp(n^.Religion.Satisfaction - FxI(8), 0, FxI(100));
-    msg := PS('Declined the priesthood''s petition (-8 Priest Sat).');
+    msg := PS('Petition refused (priests -8).');
     AnswerRelRequest := True; Exit;
   end;
   if n^.Religion.Pending.CoinCost > 0 then

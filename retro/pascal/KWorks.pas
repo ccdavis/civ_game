@@ -85,7 +85,7 @@ begin
   added := AdjustWork(n^.Greer, kind, q.Gain);
   n^.Prestige := FxClamp(n^.Prestige + q.PrestigeGain, 0, FxI(100));
   if (w <> nil) and (n^.Id = w^.Core.PlayerId) then Include(w^.Core.TurnActions, taWorkComm);
-  msg := PS('Commissioned ') + WorkKindName(kind) + ' (-' + q.CostText + '; +' + FmtFx1(added) + PS(' works).');
+  msg := WorkKindName(kind) + PS(' built (-') + FmtFx0(q.CoinCost) + PS(' coin, works +') + FmtFx1(added) + ').';
   CommissionPublicWork := True;
 end;
 
@@ -114,8 +114,7 @@ begin
     n^.Greer.Forests := FxMax(FxI(12), n^.Greer.Forests - timber);
   Inc(n^.RepairFund, pts);
   if w <> nil then Include(w^.Core.TurnActions, taRepairs);
-  msg := PS('Funded extraordinary repairs (-') + FmtFx0(coin) + ' ' + NationCurrency(n^.Id) +
-         PS('; relieves ') + FmtFx1(pts) + PS(' maintenance this year).');
+  msg := PS('Repairs paid (-') + FmtFx0(coin) + PS(' coin, upkeep -') + FmtFx1(pts) + ').';
   PayForRepairs := True;
 end;
 

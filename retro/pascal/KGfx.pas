@@ -12,9 +12,11 @@ unit KGfx;
 
 interface
 
-uses Dos, KFixed, KCore, KTypes, KData;
+uses Dos, KFixed, KCore, KTypes, KData, KPager, KSound;
 
 const
+  GFX_MEASURE  = 255;  { as a GfxWrapText color: count the lines, draw nothing }
+
   GFX_NONE     = 0;
   GFX_CGA16    = 1;
   GFX_CGA4     = 2;
@@ -42,6 +44,8 @@ var
 
 function DetectBestGfx: Byte;
 function GfxModeName(m: Byte): string;
+function GfxModeHasUi(m: Byte): Boolean;   { the graphical game, not text with pictures }
+function GfxNextMode(m: Byte): Byte;       { the next mode this machine can show }
 function GfxOpen(const exePath: string): Boolean;
 procedure GfxClose;
 function GfxAvailable: Boolean;
@@ -186,6 +190,34 @@ begin
   else
     GfxModeName := 'Text Only';
   end;
+end;
+
+function GfxModeHasUi(m: Byte): Boolean;
+begin
+  GfxModeHasUi := m in [GFX_CGA4, GFX_TANDY320, GFX_EGA320];
+end;
+
+function GfxNextMode(m: Byte): Byte;
+var
+  best, tries: Byte;
+  ok: Boolean;
+begin
+  best := DetectBestGfx;
+  tries := 0;
+  repeat
+    m := (m + 1) mod 6;
+    Inc(tries);
+    case m of
+      GFX_NONE:     ok := True;
+      GFX_CGA16:    ok := best = GFX_CGA16;
+      GFX_CGA4:     ok := best <> GFX_NONE;
+      GFX_TANDY320,
+      GFX_TANDY160: ok := best = GFX_TANDY320;
+      GFX_EGA320:   ok := best = GFX_EGA320;
+    else ok := False;
+    end;
+  until ok or (tries >= 6);
+  GfxNextMode := m;
 end;
 
 function TryOpenGfx(const path: string): Boolean;
@@ -387,6 +419,7 @@ begin
   else
     SetBiosMode($03);
   gInGfx := False;
+  PagerReset;
 end;
 
 procedure GfxFlushKeys;
@@ -670,7 +703,8 @@ begin
     begin
       x := x0;
       while (x <= x1) and (x < (bx0 shl 3)) do begin PutPix(x, y, col); Inc(x); end;
-      if bx1 >= bx0 then x := (bx1 + 1) shl 3 else x := x1 + 1;
+      { A narrow box may hold no whole byte; then every pixel is drawn one by one }
+      if bx1 >= bx0 then x := (bx1 + 1) shl 3;
       while x <= x1 do begin PutPix(x, y, col); Inc(x); end;
     end;
   end
@@ -692,8 +726,8 @@ begin
         if (y and 1) = 0 then p := bE else p := bO;
         FillChar(Mem[$B800:off], Word(bx1 - bx0 + 1), p);
         x := (bx1 + 1) shl 2;
-        while x <= x1 do begin PutPix(x, y, col); Inc(x); end;
       end;
+      while x <= x1 do begin PutPix(x, y, col); Inc(x); end;
     end;
   end
   else
@@ -787,8 +821,8 @@ begin
           if (y and 1) = 0 then p := bE else p := bO;
           FillChar(Mem[$B800:off], Word(bx1 - bx0 + 1), p);
           x := (bx1 + 1) shl 2;
-          while x <= x1 do begin PutPix(x, y, col); Inc(x); end;
         end;
+        while x <= x1 do begin PutPix(x, y, col); Inc(x); end;
         Inc(y, 4);
       end;
       if pass < 3 then GfxWaitTicks(1);
@@ -1075,7 +1109,7 @@ begin
         p := p + maxCols;
       end;
     end;
-    GfxText57(x, y + linesUsed * 8, ln, fg);
+    if fg <> GFX_MEASURE then GfxText57(x, y + linesUsed * 8, ln, fg);
     Inc(linesUsed);
   end;
 end;
@@ -1154,6 +1188,7 @@ begin
     Exit;
   end;
   if gGfxNoWait then begin GfxReadKey := #13; Exit; end;
+  SfxPlayPending;
   r.AH := $00;
   Intr($16, r);
   if r.AL = 0 then
@@ -1366,10 +1401,29 @@ begin
       DrawBox(cx - 5, cy - 5, cx + 5, cy + 5, 14);
     if (w <> nil) and (i = w^.Core.PlayerId) then col := 14 else col := 15;
     GfxDrawCapDot(TNationId(i), yStart, col, 0);
+    if gGfxMode = GFX_CGA4 then
+    begin
+      { Four colors cannot tell seven realms apart, so number the capitals as in the legend }
+      FillRect(cx + 7, cy - 4, cx + 13, cy + 4, 0);
+      GfxText57(cx + 8, cy - 3, FmtInt(i + 1), 15);
+    end;
   end;
 end;
 
 { ---- High-level In-Game Art & Map Screens ---- }
+
+{ 160-pixel modes fit only 18 letters across, so a caption there takes up to two rows }
+procedure CaptionWide(y: Integer; const s: string; col: Byte);
+var
+  cut: Integer;
+begin
+  if Length(s) <= 18 then begin DrawTextCenter(y + 4, s, col); Exit; end;
+  cut := 18;
+  while (cut > 1) and (s[cut + 1] <> ' ') and (s[cut] <> ' ') do Dec(cut);
+  if cut <= 1 then cut := 18;
+  DrawTextCenter(y, TrimStr(Copy(s, 1, cut)), col);
+  DrawTextCenter(y + 8, Copy(TrimStr(Copy(s, cut + 1, 60)), 1, 18), col);
+end;
 
 procedure GfxShowArt(id: Word; const title, sub1, sub2: string);
 var
@@ -1395,13 +1449,20 @@ begin
     if id = GFX_TITLE then yBox := 124;
     DrawBox(2, yBox, 317, 196, 6);
     DrawBox(4, yBox + 2, 315, 194, 14);
-    DrawTextCenter(yBox + 10, Copy(title, 1, 38), 14);
-    if Length(sub1) > 0 then DrawTextCenter(yBox + 24, Copy(sub1, 1, 38), 15);
-    if Length(sub2) > 0 then DrawTextCenter(yBox + 36, Copy(sub2, 1, 38), 7);
     if gGfxMode = GFX_TANDY160 then
-      DrawTextCenter(184, '[ Press any key ]', 11)
+    begin
+      CaptionWide(yBox + 5, title, 14);
+      if Length(sub1) > 0 then CaptionWide(yBox + 23, sub1, 15);
+      if Length(sub2) > 0 then CaptionWide(yBox + 41, sub2, 7);
+      DrawTextCenter(185, '[ Press any key ]', 11);
+    end
     else
+    begin
+      DrawTextCenter(yBox + 10, Copy(title, 1, 38), 14);
+      if Length(sub1) > 0 then DrawTextCenter(yBox + 24, Copy(sub1, 1, 38), 15);
+      if Length(sub2) > 0 then DrawTextCenter(yBox + 36, Copy(sub2, 1, 38), 7);
       DrawTextCenter(184, '[ Press any key to continue ]', 11);
+    end;
   end;
   GfxWaitKey;
   GfxLeave;
@@ -1454,7 +1515,8 @@ begin
       hdr := 'KALYRIA - Yr ' + FmtInt(w^.Core.Year) + ' (' + ClimateName(w^.Core.ClimatePhase) + ')'
     else
       hdr := 'THE CONTINENT OF KALYRIA';
-    DrawTextCenter(163, Copy(hdr, 1, 38), 14);
+    if gGfxMode = GFX_TANDY160 then CaptionWide(164, hdr, 14)
+    else DrawTextCenter(163, Copy(hdr, 1, 38), 14);
     { 7 color legend swatches }
     if gGfxMode <> GFX_TANDY160 then
     begin

@@ -33,6 +33,7 @@ procedure NormalizeWorld(w: PWorld);
 
 { Troop cohorts & manpower }
 function MaxLevyPool(n: PNation): TTroops;
+function RivalFacts(w: PWorld; id: TNationId): string;   { strength, wars and allies in a line }
 procedure EstimateMilitiaCap(n: PNation; obj: TObjective; var cap: TMilitiaCap);
 procedure InitTroopCohorts(n: PNation);
 procedure ReconcileTroopCohorts(n: PNation);
@@ -532,6 +533,26 @@ begin
   { FreePop is in thousands, so cap in troops = FreePop * baseFrac * mercMult * 1000 }
   capK := FxMul(FxMul(n^.FreePop, baseFrac), mercMult);
   MaxLevyPool := MaxL(2000, FxRound(FxMulI(capK, 1000)));
+end;
+
+function RivalFacts(w: PWorld; id: TNationId): string;
+var
+  n: PNation;
+  i: TNationIdx;
+  wars, allies: string;
+begin
+  n := w^.Nations[id];
+  wars := ''; allies := '';
+  for i := 0 to NATION_COUNT - 1 do
+  begin
+    if i = id then Continue;
+    if w^.AtWar(id, i) then wars := wars + ' ' + UpperStr(Copy(NationShort(i), 1, 3));
+    if w^.IsAllied(id, i) then allies := allies + ' ' + UpperStr(Copy(NationShort(i), 1, 3));
+  end;
+  if Length(wars) > 0 then wars := ' War:' + wars;
+  if Length(allies) > 0 then allies := ' Ally:' + allies;
+  RivalFacts := 'Stab ' + FmtFx0(n^.Stability) + ' Forts ' + FmtFx0(n^.Fortifications) +
+                ' Drill ' + FmtFx0(n^.ArmyTraining) + ' Ships ' + FmtInt(n^.Fleet) + wars + allies;
 end;
 
 procedure EstimateMilitiaCap(n: PNation; obj: TObjective; var cap: TMilitiaCap);

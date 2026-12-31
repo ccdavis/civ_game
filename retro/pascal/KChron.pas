@@ -65,6 +65,18 @@ begin
   EstimateGreerBreakdown(p, w, FX_ONE, -FX_ONE, bd);
   EstimateGrainBalance(p, w, FX_ONE, -FX_ONE, gb);
 
+  if p^.StandingTroops = 0 then
+  begin
+    WriteLn(PS('   * Urgent: We have no soldiers at all! Recruit [3] Military'));
+    printed := True;
+  end
+  else if HomeTroops(w, p^.Id) < 1500 then
+  begin
+    WriteLn(PS('   * Only '), FmtComma(HomeTroops(w, p^.Id)),
+            PS(' soldiers guard the homeland [3] Military'));
+    printed := True;
+  end;
+
   if bd.Surplus < 0 then
   begin
     WriteLn(PS('   * Urgent: Public works maintenance exceeds output ('), FmtFx1(bd.Production),
@@ -85,7 +97,9 @@ begin
 
   if (p^.GrainStores < FxI(30)) or (gb.Net < -FxI(8)) then
   begin
-    WriteLn(PS('   * Urgent: Granaries stand at '), FmtFx0(p^.GrainStores), 'k (net ',
+    if p^.GrainStores < FxI(30) then Write(PS('   * Urgent: Granaries are low, at '))
+    else Write(PS('   * Granaries are falling, at '));
+    WriteLn( FmtFx0(p^.GrainStores), 'k (net ',
             FmtSignedFx1(gb.Net), PS('/yr); import grain or sign trade pacts [1] Domestic Policy'));
     if gVerbose then
       PWL('     If stores run dry the cities will hunger; buy grain shipments, invest in farms,'#10 +

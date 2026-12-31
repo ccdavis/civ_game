@@ -156,7 +156,9 @@ procedure RunAIDiplomacyAndCamps(w: PWorld; var rng: TRNG;
                                  transitPrompt: TTransitPromptFn;
                                  envoyPrompt: TEnvoyPromptFn; var notes: TNoteList);
 var
-  i, j, existing: Integer;
+  i, j, k, existing: Integer;
+  drive: TFixed;
+  zealous: Boolean;
   n, foe, bestTgt: PNation;
   bestScore, sc: LongInt;
   obj: TObjective;
@@ -211,9 +213,16 @@ begin
       Continue;
     end;
 
-    { Otherwise consider starting a new war if warlike & hostile }
-    if (w^.Core.Year >= 3) and (n^.Warlikeness >= 6) and
-       (rng.Fx01 < FxMulI(FxPM(35), Integer(n^.Warlikeness) - 4)) then
+    { Otherwise consider a war of choice, as the Go game does: hostility, strength, the
+      victim's allies, and its weakness are weighed together. }
+    if (w^.Core.Year < 3) or (n^.StandingTroops < 4000) or (n^.Stability <= FxI(46)) or
+       (n^.GrainStores <= FxI(35)) then Continue;
+    zealous := (rfUrgesConquest in RelSpecs[n^.Religion.StateRel].Flags) and
+               (n^.Religion.Influence >= FxI(55));
+    drive := FxMulI(FxPM(18), n^.Warlikeness);
+    if (n^.Greer.CollapseStage in [1, 2]) and (n^.Warlikeness >= 6) then Inc(drive, FxPct(6));
+    if zealous then Inc(drive, FxPct(4));
+    if rng.Fx01 < drive then
     begin
       for j := 0 to NATION_COUNT - 1 do
       begin
@@ -221,14 +230,17 @@ begin
         foe := w^.Nations[j];
         if (not IsDirectNeighbor(n^.Id, foe^.Id)) or (w^.TruceYears(n^.Id, foe^.Id) > 0) or
            w^.IsAllied(n^.Id, foe^.Id) then Continue;
-        if w^.Core.Relations[n^.Id, foe^.Id] <= -15 then
-        begin
-          sc := -LongInt(w^.Core.Relations[n^.Id, foe^.Id]) +
-                (n^.StandingTroops - foe^.StandingTroops) div 300;
-          if sc > bestScore then begin bestScore := sc; bestTgt := foe; end;
-        end;
+        sc := -LongInt(w^.Core.Relations[n^.Id, foe^.Id]) +
+              (n^.StandingTroops - foe^.StandingTroops) div 300;
+        for k := 0 to NATION_COUNT - 1 do
+          if (k <> i) and w^.IsAllied(foe^.Id, TNationId(k)) and w^.Nations[k]^.IsAlive then
+            Dec(sc, w^.Nations[k]^.StandingTroops div 450);
+        if foe^.Greer.CollapseStage >= 2 then Inc(sc, 18);
+        if zealous and (not RelShareParent(n^.Religion.StateRel, foe^.Religion.StateRel)) then
+          Inc(sc, 14);
+        if sc > bestScore then begin bestScore := sc; bestTgt := foe; end;
       end;
-      if (bestTgt <> nil) and (bestScore > 18) then
+      if (bestTgt <> nil) and (bestScore > 6) then
       begin
         if rng.Fx01 < FxPct(60) then obj := objConquerBorder else obj := objRaid;
         LaunchAICampaign(w, n, bestTgt, obj, rng, transitPrompt, notes);

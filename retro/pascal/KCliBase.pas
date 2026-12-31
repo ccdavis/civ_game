@@ -4,7 +4,7 @@ unit KCliBase;
 interface
 
 uses Dos, KFixed, KCore, KStrPool, KTypes, KData, KProse, KProvs, KModels,
-     KRelig, KEcon, KWorks, KPol, KSave, KChron, KArtMap;
+     KRelig, KEcon, KWorks, KPol, KSave, KChron, KArtMap, KPager;
 
 var
   gWorld: PWorld;
@@ -19,7 +19,7 @@ procedure PrintRes(ok: Boolean; const msg: string);
 procedure PrintBanner(w: PWorld; p: PNation);
 procedure ShowLedger(w: PWorld; p: PNation);
 procedure ShowChronicle(w: PWorld);
-procedure SaveMenu(w: PWorld);
+function SaveMenu(w: PWorld): Boolean;    { True if the game was saved }
 function LoadMenu: Boolean;
 function SaveOrLoadSubmenu(w: PWorld): Boolean;
 
@@ -56,6 +56,7 @@ begin
     Ask := 'q';
     Exit;
   end;
+  PagerReset;
   Ask := TrimStr(s);
 end;
 
@@ -271,61 +272,82 @@ begin
   if IOResult <> 0 then ;
 end;
 
-procedure SaveMenu(w: PWorld);
+function SaveMenu(w: PWorld): Boolean;
 var
-  nm, path, err: string;
+  nm, path, err, dflt: string;
 begin
+  SaveMenu := False;
   EnsureSaveDir;
-  nm := Ask(PS('Save filename (blank for default, q to cancel): '));
-  if LowerStr(nm) = 'q' then Exit;
-  if Length(nm) = 0 then nm := 'KAL' + FmtInt(w^.Core.Year) + '.SAV';
-  if Pos('.', nm) = 0 then nm := nm + '.SAV';
-  path := gSaveDir + '\' + nm;
-  {$IFDEF UNIX}
-  path := gSaveDir + '/' + nm;
-  {$ENDIF}
-  if SaveWorldBin(w, path, err) then
-    PrintRes(True, PS('Saved chronicle to ') + path)
-  else
+  dflt := 'KAL' + FmtInt(w^.Core.Year);
+  repeat
+    nm := Ask(PS('Save filename (blank for ') + dflt + PS(', q to cancel): '));
+    if LowerStr(nm) = 'q' then Exit;
+    if Length(nm) = 0 then nm := dflt;
+    if not CleanSaveName(nm, nm, err) then
+    begin
+      PrintRes(False, err);
+      Continue;
+    end;
+    path := gSaveDir + '\' + nm;
+    {$IFDEF UNIX}
+    path := gSaveDir + '/' + nm;
+    {$ENDIF}
+    if SaveExists(path) then
+      if LowerStr(Ask(nm + PS(' already exists. Replace it? (y/n): '))) <> 'y' then Continue;
+    if SaveWorldBin(w, path, err) then
+    begin
+      PrintRes(True, PS('Saved chronicle to ') + path);
+      SaveMenu := True;
+      Exit;
+    end;
     PrintRes(False, err);
+  until False;
 end;
 
 function LoadMenu: Boolean;
+const
+  PER_PAGE = 15;
 var
-  sr: SearchRec;
-  files: array[0..15] of string[20];
-  cnt, i, pick: Integer;
-  path, err: string;
+  lst: PSaveList;
+  i, first: Integer;
+  v: LongInt;
+  raw, path, err: string;
   w2: PWorld;
 begin
   LoadMenu := False;
   EnsureSaveDir;
-  cnt := 0;
-  {$IFDEF UNIX}
-  FindFirst(gSaveDir + '/*.SAV', AnyFile, sr);
-  {$ELSE}
-  FindFirst(gSaveDir + '\*.SAV', AnyFile, sr);
-  {$ENDIF}
-  while (DosError = 0) and (cnt < 16) do
-  begin
-    files[cnt] := sr.Name;
-    Inc(cnt);
-    FindNext(sr);
-  end;
-  if cnt = 0 then
+  New(lst);
+  ListSaves(gSaveDir, lst^);
+  if lst^.Count = 0 then
   begin
     WriteLn(PS('  No .SAV files found in '), gSaveDir, '.');
+    Dispose(lst);
     Exit;
   end;
-  WriteLn(PS('  Saved Chronicles:'));
-  for i := 0 to cnt - 1 do WriteLn('    [', i + 1, '] ', files[i]);
-  pick := PickIdx(PS('Select save (0 to cancel): '), cnt);
-  if pick < 0 then Exit;
-  {$IFDEF UNIX}
-  path := gSaveDir + '/' + files[pick];
-  {$ELSE}
-  path := gSaveDir + '\' + files[pick];
-  {$ENDIF}
+  first := 0;
+  path := '';
+  repeat
+    WriteLn(PS('  Saved chronicles, newest first ('), lst^.Count, '):');
+    for i := first to MinI(first + PER_PAGE, lst^.Count) - 1 do
+      WriteLn('    [', i + 1, '] ', lst^.Items[i].Name);
+    if lst^.Count > PER_PAGE then
+      raw := LowerStr(Ask(PS('Select save (number, m for more, 0 to cancel): ')))
+    else
+      raw := LowerStr(Ask(PS('Select save (0 to cancel): ')));
+    if raw = 'm' then
+    begin
+      Inc(first, PER_PAGE);
+      if first >= lst^.Count then first := 0;
+    end
+    else
+    begin
+      if ParseLong(raw, v) and (v >= 1) and (v <= lst^.Count) then
+        path := gSaveDir + '\' + lst^.Items[Integer(v) - 1].Name;
+      Break;
+    end;
+  until False;
+  Dispose(lst);
+  if Length(path) = 0 then Exit;
   w2 := LoadWorldBin(path, err);
   if w2 = nil then
   begin
@@ -465,18 +487,22 @@ begin
     end
     else if ch = '2' then
     begin
+      if (hMil = 0) and (hCiv <= 0) then
+      begin PrintRes(False, PS('We hold no prisoners.')); Continue; end;
       EnslaveHeldPrisoners(w, p^.Id, hMil, hCiv);
       PrintRes(True, PS('Enslaved ') + FmtComma(hMil) + ' soldiers & ' + FmtFx1(hCiv) + 'k civ.');
     end
     else if ch = '3' then
     begin
       FreeEligiblePrisoners(w, p^.Id, eMil, eCiv, freedK);
-      PrintRes(True, PS('Freed ') + FmtFx1(freedK) + PS('k eligible prisoners into the citizenry.'));
+      if freedK <= 0 then PrintRes(False, PS('No prisoners have been held the two years needed.'))
+      else PrintRes(True, PS('Freed ') + FmtFx1(freedK) + PS('k eligible prisoners into the citizenry.'));
     end
     else if ch = '4' then
     begin
       ManumitForeignSlaves(w, p^.Id, FX_HALF, freedK, leftK);
-      PrintRes(True, PS('Manumitted ') + FmtFx1(freedK) + PS('k foreign slaves (') +
+      if freedK <= 0 then PrintRes(False, PS('No foreign slaves have been held the three years needed.'))
+      else PrintRes(True, PS('Manumitted ') + FmtFx1(freedK) + PS('k foreign slaves (') +
                FmtFx1(leftK) + 'k remain).');
     end;
   until False;
@@ -673,8 +699,8 @@ begin
       if not (tfHasPending in p^.Religion.Flags) then PrintRes(False, PS('No pending petition.'))
       else
       begin
-        ch := LowerStr(Ask(PS('Accept priesthood petition? (y/n): ')));
-        PrintRes(AnswerRelRequest(p, w, ch = 'y', msg), msg);
+        ch := LowerStr(Ask(PS('Accept priesthood petition? (y/n, or Enter to decide later): ')));
+        if (ch = 'y') or (ch = 'n') then PrintRes(AnswerRelRequest(p, w, ch = 'y', msg), msg);
       end;
     end
     else if ch = '7' then

@@ -45,6 +45,8 @@ procedure PWL(const s: string);
 
 implementation
 
+uses KPager;
+
 function TStrPool.Open(const path: string): Boolean;
 var
   hdr: array[0..7] of Byte;
@@ -191,6 +193,21 @@ var
   sOff, eOff, rem: LongInt;
   chunk: array[0..255] of Char;
   take, i: Word;
+  lineEnds: Boolean;   { a line has ended; how to break it depends on what comes next }
+  indent: Integer;
+
+  procedure EndTheLine(next: Char);
+  begin
+    lineEnds := False;
+    if PagerJoins(next) then Write(' ')
+    else
+    begin
+      WriteLn;
+      while indent > 0 do begin Write(' '); Dec(indent); end;
+    end;
+    indent := 0;
+  end;
+
 begin
   if not GetRange(id, sOff, eOff) then
   begin
@@ -198,18 +215,33 @@ begin
     Exit;
   end;
   rem := eOff - sOff;
+  lineEnds := False;
+  indent := 0;
+  PagerHold(True);
   while rem > 0 do
   begin
     if rem > 256 then take := 256 else take := Word(rem);
     ReadBytes(sOff, chunk, take);
     for i := 0 to take - 1 do
     begin
-      if chunk[i] = #10 then WriteLn
-      else if chunk[i] <> #13 then Write(chunk[i]);
+      if chunk[i] = #13 then Continue;
+      if chunk[i] = #10 then
+      begin
+        if lineEnds then begin indent := 0; WriteLn; end;
+        lineEnds := True;
+      end
+      else if lineEnds and (chunk[i] = ' ') then Inc(indent)
+      else
+      begin
+        if lineEnds then EndTheLine(chunk[i]);
+        Write(chunk[i]);
+      end;
     end;
     Inc(sOff, take);
     Dec(rem, take);
   end;
+  if lineEnds then WriteLn;
+  PagerHold(False);
   if addNewLine then WriteLn;
 end;
 

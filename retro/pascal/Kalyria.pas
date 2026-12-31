@@ -8,7 +8,7 @@ uses
   {$IFNDEF FPC}
     {$IFDEF OVERLAY}Overlay,{$ENDIF}
   {$ENDIF}
-  Dos, KFixed, KCore, KStrPool, KTypes, KData, KProse, KProvs, KModels, KRelig, KEcon, KWorks,
+  Dos, KFixed, KCore, KPager, KStrPool, KTypes, KData, KProse, KProvs, KModels, KRelig, KEcon, KWorks,
   KMil1, KMil2, KMil3, KPol, KAI, KSim, KSave, KChron, KGfx, KSound, KArtMap, KCliBase, KCliMil,
   KGuiCore, KGuiDoor, KGuiPlay;
 
@@ -63,6 +63,20 @@ begin
   r.BX := 0;
   Intr($21, r);
   StdinIsTTY := ((r.Flags and FCarry) = 0) and ((r.DX and $0080) <> 0);
+  {$ENDIF}
+end;
+
+function StdoutIsTTY: Boolean;
+var
+  r: Registers;
+begin
+  {$IFDEF FPC}
+  StdoutIsTTY := False;
+  {$ELSE}
+  r.AX := $4400;
+  r.BX := 1;
+  Intr($21, r);
+  StdoutIsTTY := ((r.Flags and FCarry) = 0) and ((r.DX and $0080) <> 0);
   {$ENDIF}
 end;
 
@@ -225,6 +239,7 @@ begin
   end;
   Dispose(tmpN);
 
+  WriteLn(PS(' 1 Thalassos  2 Orestia  3 Kratos  4 Ardasha  5 Qart-M.  6 Veldria  7 Solyma'));
   chosenNat := NAT_NONE;
   while chosenNat = NAT_NONE do
   begin
@@ -293,9 +308,18 @@ begin
   SetupNewGame := True;
 end;
 
+{ Offers to save, then says where to go; '' means the player stays in the game }
 function LeavePrompt(w: PWorld; const ch: string): string;
+var
+  ans: string;
 begin
-  if LowerStr(Ask(PS('Save before leaving? (y/n): '))) = 'y' then SaveMenu(w);
+  LeavePrompt := '';
+  ans := LowerStr(Ask(PS('Save before leaving? (y = save, n = leave unsaved, Enter = stay): ')));
+  if ans = 'y' then
+  begin
+    if not SaveMenu(w) then Exit;
+  end
+  else if (ans <> 'n') and (ans <> 'q') then Exit;
   if ch = 't' then LeavePrompt := 'title'
   else LeavePrompt := 'quit';
 end;
@@ -358,7 +382,11 @@ begin
     begin
       if SaveOrLoadSubmenu(w) then begin FieldCampMenu := 'reload'; Exit; end;
     end
-    else if (ch = 'q') or (ch = 't') then begin FieldCampMenu := LeavePrompt(w, ch); Exit; end;
+    else if (ch = 'q') or (ch = 't') then
+    begin
+      msg := LeavePrompt(w, ch);
+      if Length(msg) > 0 then begin FieldCampMenu := msg; Exit; end;
+    end;
   until False;
 end;
 
@@ -407,7 +435,11 @@ begin
       gVerbose := not gVerbose;
       PrintRes(True, PS('Text detail switched to ') + TextModeLabel + '.');
     end
-    else if (ch = 'q') or (ch = 't') then begin CapitalCouncilMenu := LeavePrompt(w, ch); Exit; end;
+    else if (ch = 'q') or (ch = 't') then
+    begin
+      ch := LeavePrompt(w, ch);
+      if Length(ch) > 0 then begin CapitalCouncilMenu := ch; Exit; end;
+    end;
   until False;
 end;
 
@@ -475,6 +507,7 @@ begin
     PrintYearSummary(gWorld, gWorld^.Nations[gWorld^.Core.PlayerId], before, sum^);
     sum^.Done;
     Dispose(sum);
+    PagerBreak(PS('  -- End of the year. Any key for the spring --'));
   until False;
 end;
 
@@ -604,6 +637,8 @@ begin
   end;
   {$ENDIF}
 
+  if StdinIsTTY and StdoutIsTTY then PagerInstall;
+
   GfxOpen(ParamStr(0));
   if not gGfxReady then gGfxMode := GFX_NONE;
 
@@ -721,7 +756,7 @@ begin
         PrintRes(False, PS('KALYRIA.GFX not found; graphics unavailable.'))
       else
       begin
-        gGfxMode := (gGfxMode + 1) mod 6;
+        gGfxMode := GfxNextMode(gGfxMode);
         if GfxUiActive then
         begin
           if GuiAppLoop(gHasSeed, gFixedSeed, '') then Break;

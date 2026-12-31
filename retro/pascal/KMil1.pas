@@ -45,9 +45,6 @@ function ReadyToAttack(w: PWorld; atk, foe: PNation; commit: TTroops): Boolean;
 function DrillCeiling(n: PNation): TFixed;
 function DrillArmy(n: PNation; w: PWorld; var msg: string): Boolean;
 procedure RunAIDrill(n: PNation; w: PWorld);
-procedure CampaignCounsel(w: PWorld; tgt: TNationId; obj: TObjective;
-                          transitId: TNationId; troops: TTroops; fleet: TFleetCount;
-                          rulerLeads: Boolean; var res: TCounsel);
 function MarchWords(const route: TRouteInfo): string;
 
 implementation
@@ -154,8 +151,8 @@ begin
   Dec(n^.Treasury, coin);
   Dec(n^.GrainStores, grain);
   Inc(n^.FastCavalry, amt);
-  msg := PS('Mustered ') + FmtComma(amt) + PS(' fast horsemen (-') + FmtFx1(coin) + ' ' +
-         NationCurrency(n^.Id) + ', -' + FmtFx1(grain) + PS('k grain).');
+  msg := FmtComma(amt) + PS(' horsemen joined (-') + FmtFx1(coin) + PS(' coin, -') +
+         FmtFx1(grain) + PS('k grain).');
   RecruitFastCav := True;
 end;
 
@@ -164,15 +161,21 @@ var
   away, ret: TTroops;
 begin
   away := n^.FastCavalry - HomeCav(w, n^.Id);
-  if (amt <= 0) or (n^.FastCavalry - amt < away) then
+  if amt <= 0 then
   begin
-    msg := PS('Must retain at least ') + FmtComma(away) + PS(' horsemen on campaign.');
+    msg := PS('Enter a positive number of horsemen.');
+    DisbandFastCav := False; Exit;
+  end;
+  if n^.FastCavalry - amt < away then
+  begin
+    if away = 0 then msg := PS('We have only ') + FmtComma(n^.FastCavalry) + PS(' horsemen.')
+    else msg := PS('Must retain at least ') + FmtComma(away) + PS(' horsemen on campaign.');
     DisbandFastCav := False; Exit;
   end;
   Dec(n^.FastCavalry, amt);
   ret := FxRound(FxMul(FxI(amt), FX_ONE - (DocSpecs[n^.Doctrine].MercReliance shr 1)));
   ReturnSoldiersToCivs(n, ret);
-  msg := PS('Dismissed ') + FmtComma(amt) + PS(' fast horsemen to their pastures.');
+  msg := FmtComma(amt) + PS(' horsemen went back to their pastures.');
   DisbandFastCav := True;
 end;
 
@@ -217,8 +220,7 @@ begin
   n^.Greer.Forests := FxMax(FxI(12), n^.Greer.Forests - timb);
   n^.Greer.MineReserves := FxMax(0, n^.Greer.MineReserves - ore);
   Inc(n^.Chariots, Byte(cnt));
-  msg := PS('Built ') + FmtInt(cnt) + PS(' war-chariots (-') + FmtFx0(coin) + ' ' +
-         NationCurrency(n^.Id) + ').';
+  msg := PS('Built ') + FmtInt(cnt) + PS(' war-chariots (-') + FmtFx0(coin) + PS(' coin).');
   BuildChariots := True;
 end;
 
@@ -227,9 +229,15 @@ var
   away: Integer;
 begin
   away := Integer(n^.Chariots) - Integer(HomeChariots(w, n^.Id));
-  if (cnt <= 0) or (Integer(n^.Chariots) - cnt < away) then
+  if cnt <= 0 then
   begin
-    msg := PS('Must retain at least ') + FmtInt(away) + PS(' war-chariots on campaign.');
+    msg := PS('Enter a positive number of war-chariots.');
+    DisbandChariots := False; Exit;
+  end;
+  if Integer(n^.Chariots) - cnt < away then
+  begin
+    if away = 0 then msg := PS('We have only ') + FmtInt(n^.Chariots) + PS(' war-chariots.')
+    else msg := PS('Must retain at least ') + FmtInt(away) + PS(' war-chariots on campaign.');
     DisbandChariots := False; Exit;
   end;
   Dec(n^.Chariots, Byte(cnt));
@@ -438,8 +446,7 @@ begin
     SetCampSupplyMode := False; Exit;
   end;
   c^.SupplyMode := mode;
-  msg := PS('Supply mode for campaign against ') + NationShort(c^.Defender) +
-         PS(' set to ') + SupplyModeName(mode) + '.';
+  msg := PS('Host against ') + NationShort(c^.Defender) + ': ' + SupplyModeName(mode) + '.';
   SetCampSupplyMode := True;
 end;
 
@@ -682,8 +689,8 @@ begin
   gain := FxMin(ceilV - n^.ArmyTraining, FxPct(350) + FxMulI(FxPct(45), n^.General.Off.Competence));
   n^.ArmyTraining := FxRound1(n^.ArmyTraining + gain);
   if w <> nil then Include(w^.Core.TurnActions, taDrill);
-  msg := PS('Drilled the army (-') + FmtFx0(FX_DRILL_COST) + ' ' + NationCurrency(n^.Id) +
-         PS('; Training +') + FmtFx1(gain) + PS(' -> ') + FmtFx1(n^.ArmyTraining) + ').';
+  msg := PS('Drilled (-') + FmtFx0(FX_DRILL_COST) + PS(' coin, training +') + FmtFx1(gain) +
+         PS(' to ') + FmtFx1(n^.ArmyTraining) + ').';
   DrillArmy := True;
 end;
 
@@ -709,49 +716,6 @@ begin
   end
   else if route.Distance >= 2 then MarchWords := PS('two-season overland march')
   else MarchWords := PS('direct border march');
-end;
-
-procedure CampaignCounsel(w: PWorld; tgt: TNationId; obj: TObjective;
-                          transitId: TNationId; troops: TTroops; fleet: TFleetCount;
-                          rulerLeads: Boolean; var res: TCounsel);
-var
-  p: PNation;
-  route: TRouteInfo;
-  isFr: Boolean;
-  dfnGarr: TTroops;
-  ratio: TFixed;
-begin
-  p := w^.Nations[w^.Core.PlayerId];
-  CampaignRoute(w, p^.Id, tgt, obj, transitId, route, isFr);
-  dfnGarr := HomeTroops(w, tgt);
-  if dfnGarr <= 0 then ratio := FxI(3) else ratio := FxFrac(troops, dfnGarr);
-  if GoesBySea(route, obj) and (fleet < ShipsNeeded(troops)) then
-  begin
-    res.Level := 2;
-    res.Verdict := 'Danger';
-    res.Text := PS('Fleet cannot carry this army across the water (need ') +
-                FmtInt(ShipsNeeded(troops)) + PS(' ships).');
-  end
-  else if (obj = objBesiegeCapital) and (ratio < FxPct(135)) then
-  begin
-    res.Level := 2;
-    res.Verdict := 'Perilous';
-    res.Text := PS('Storming ') + NationCapital(tgt) + PS(' with only ') + FmtComma(troops) +
-                PS(' against ~') + FmtComma(dfnGarr) + PS(' defenders risks heavy loss.');
-  end
-  else if ratio < FxPct(85) then
-  begin
-    res.Level := 1;
-    res.Verdict := 'Caution';
-    res.Text := PS('Our force is outnumbered on a ') + MarchWords(route) + '.';
-  end
-  else
-  begin
-    res.Level := 0;
-    res.Verdict := 'Favorable';
-    res.Text := PS('Force looks sound for a ') + MarchWords(route) + PS(' over ') +
-                TerrainName(route.Terrain) + PS(' ground.');
-  end;
 end;
 
 end.

@@ -3,16 +3,110 @@ unit KSave;
 
 interface
 
-uses KCore, KStrPool, KTypes, KModels;
+uses {$IFNDEF FPC}Dos,{$ENDIF} KCore, KStrPool, KTypes, KModels;
 
 function SaveWorldBin(w: PWorld; const path: string; var err: string): Boolean;
 function LoadWorldBin(const path: string; var err: string): PWorld;
+
+const
+  MAX_SAVE_LIST = 100;
+
+type
+  TSaveItem = record
+    Name: string[12];
+    Time: LongInt;
+  end;
+  PSaveList = ^TSaveList;
+  TSaveList = record
+    Count: Integer;
+    Items: array[0..MAX_SAVE_LIST - 1] of TSaveItem;
+  end;
+
+procedure ListSaves(const dir: string; var lst: TSaveList);     { newest first }
+function CleanSaveName(const raw: string; var nm, err: string): Boolean;
+function SaveExists(const path: string): Boolean;
 
 implementation
 
 const
   SAVE_MAGIC: array[0..3] of Char = 'KLP2';
-  SAVE_VER: Word = 2;
+  SAVE_VER: Word = 3;
+
+procedure ListSaves(const dir: string; var lst: TSaveList);
+var
+  sr: SearchRec;
+  i: Integer;
+
+  function Newer(const a, b: TSaveItem): Boolean;
+  begin
+    if a.Time <> b.Time then Newer := a.Time > b.Time
+    else if Length(a.Name) <> Length(b.Name) then Newer := Length(a.Name) > Length(b.Name)
+    else Newer := a.Name > b.Name;
+  end;
+
+var
+  it: TSaveItem;
+  fits: Boolean;
+begin
+  lst.Count := 0;
+  FindFirst(dir + '\*.SAV', Archive + ReadOnly, sr);
+  while DosError = 0 do
+  begin
+    it.Name := sr.Name;
+    it.Time := sr.Time;
+    if lst.Count < MAX_SAVE_LIST then
+    begin
+      i := lst.Count;
+      Inc(lst.Count);
+      fits := True;
+    end
+    else
+    begin
+      i := MAX_SAVE_LIST - 1;               { full: only a newer file may replace the oldest }
+      fits := Newer(it, lst.Items[i]);
+    end;
+    if fits then
+    begin
+      while (i > 0) and Newer(it, lst.Items[i - 1]) do
+      begin
+        lst.Items[i] := lst.Items[i - 1];
+        Dec(i);
+      end;
+      lst.Items[i] := it;
+    end;
+    FindNext(sr);
+  end;
+end;
+
+function SaveExists(const path: string): Boolean;
+var
+  sr: SearchRec;
+begin
+  FindFirst(path, AnyFile, sr);
+  SaveExists := DosError = 0;
+end;
+
+{ Makes a typed name into a DOS file name ending in .SAV, or says what is wrong with it }
+function CleanSaveName(const raw: string; var nm, err: string): Boolean;
+var
+  s: string;
+  i: Integer;
+  ok: Boolean;
+begin
+  s := UpperStr(TrimStr(raw));
+  if (Length(s) >= 4) and (Copy(s, Length(s) - 3, 4) = '.SAV') then s := Copy(s, 1, Length(s) - 4);
+  ok := (Length(s) >= 1) and (Length(s) <= 8);
+  if ok then
+    for i := 1 to Length(s) do
+      if not (s[i] in ['A'..'Z', '0'..'9', '_', '-']) then ok := False;
+  { DOS keeps these names for devices, whatever ending follows }
+  if (s = 'CON') or (s = 'PRN') or (s = 'AUX') or (s = 'NUL') or
+     ((Length(s) = 4) and (s[4] in ['0'..'9']) and
+      ((Copy(s, 1, 3) = 'COM') or (Copy(s, 1, 3) = 'LPT'))) then ok := False;
+  CleanSaveName := ok;
+  if ok then begin nm := s + '.SAV'; err := ''; end
+  else err := PS('Use 1 to 8 letters or digits for the name, such as KAL1.');
+end;
 
 type
   TAdler = record S1, S2: LongInt; end;
@@ -115,6 +209,7 @@ var
   c: PCampaign;
 begin
   LoadWorldBin := nil;
+  err := '';
   Assign(f, path);
   {$I-} Reset(f, 1); {$I+}
   if IOResult <> 0 then begin err := PS('Cannot open save: ') + path; Exit; end;
@@ -125,8 +220,13 @@ begin
   AdlerInit(ad);
   ok := ReadChk(f, ad, magic, 4) and
         (magic[0] = 'K') and (magic[1] = 'L') and (magic[2] = 'P') and (magic[3] = '2') and
-        ReadChk(f, ad, ver, SizeOf(ver)) and (ver = SAVE_VER) and
-        ReadChk(f, ad, w^.Core, SizeOf(TWorldCore));
+        ReadChk(f, ad, ver, SizeOf(ver)) and ((ver = SAVE_VER) or (ver = 2));
+  if ok then
+  begin
+    { Version 2 ends before GiftsSent, which InitEmpty has left empty }
+    if ver = 2 then ok := ReadChk(f, ad, w^.Core, SizeOf(TWorldCore) - SizeOf(TNationSet))
+    else ok := ReadChk(f, ad, w^.Core, SizeOf(TWorldCore));
+  end;
   for i := 0 to NATION_COUNT - 1 do
     if ok then ok := ReadChk(f, ad, w^.Nations[i]^, SizeOf(TNation));
   if ok then ok := ReadChk(f, ad, w^.CampCount, SizeOf(w^.CampCount)) and (w^.CampCount <= MAX_CAMPAIGNS);

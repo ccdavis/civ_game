@@ -230,6 +230,7 @@ begin
 
   { 7. Reset turn actions & advance year }
   w^.Core.TurnActions := [];
+  w^.Core.GiftsSent := [];
   Inc(w^.Core.Year);
   NormalizeWorld(w);
 

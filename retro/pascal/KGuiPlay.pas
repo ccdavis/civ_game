@@ -360,7 +360,7 @@ begin
   GuiDrawScene(GFX_SC_CAMP, gWorld, p);
   GfxText57(4, 119, 'URGENT FIELD DISPATCH!', 14);
   GfxWrapText(4, 130, GUI_COLS, 3, ev.Desc, 15, used);
-  GuiCbVisitPrompt := GuiConfirm('Ride out to take command from Round 2?');
+  GuiCbVisitPrompt := GuiAsk('Ride out to take command from Round 2?', False, False) = 'y';
 end;
 
 function GuiCbPostStay(camp: PCampaign): Boolean;
@@ -371,7 +371,7 @@ begin
   GuiDrawScene(GFX_SC_CAMP, gWorld, p);
   GfxText57(4, 119, 'THE BATTLE IS OVER -- FIELD CAMP', 14);
   GfxText57(4, 130, 'If you stay, your deputy governs the capital.', 7);
-  GuiCbPostStay := GuiConfirm('Stay in the field with the army next season?');
+  GuiCbPostStay := GuiAsk('Stay in the field with the army next season?', False, False) = 'y';
 end;
 
 function GuiCbTransit(atk, tgt: TNationId; troops: TTroops; canGoAround: Boolean): Boolean;
@@ -386,7 +386,7 @@ begin
             ' troops) asks passage vs ' + NationShort(tgt), 15);
   GfxText57(4, 140, 'Grant: +8 ' + NationShort(atk) + ', -12 ' + NationShort(tgt) +
             ' | Deny: -10 ' + NationShort(atk), 7);
-  GuiCbTransit := GuiConfirm('Grant military passage across our lands?');
+  GuiCbTransit := GuiAsk('Grant military passage across our lands?', False, False) = 'y';
 end;
 
 function GuiCbMilitia(const ev: TBattleEvent; camp: PCampaign; const cap: TMilitiaCap): TTroops;
@@ -398,24 +398,27 @@ var
 begin
   p := gWorld^.Nations[gWorld^.Core.PlayerId];
   SfxBattle;
-  GuiDrawScene(GFX_SC_MUSTER, gWorld, p);
-  GfxText57(4, 118, 'EMERGENCY HOME MILITIA CALL-UP', 12);
-  GfxText57(4, 128, Copy(cap.Summary, 1, GUI_COLS), 15);
-  GfxText57(4, 138, 'Active 1 yr; casualties reduce free citizens.', 7);
-  GuiMenuInit(m, 1, 0);
-  GuiMenuAdd(m, 4, 150, 312, 'y', '[Y] Raise Maximum Militia (' + FmtComma(cap.MaxTroops) + ')', 14);
-  GuiMenuAdd(m, 4, 160, 312, 'c', '[C] Raise Custom Number of Citizens', 15);
-  GuiMenuAdd(m, 4, 170, 312, 'n', '[N] Keep Citizens at Home (None)', 11);
-  GuiFootBar('[Arrows/Y/C/N] Select  [Enter] Confirm');
-  ch := GuiMenuRun(m, 'q');
-  if ch = 'y' then GuiCbMilitia := cap.MaxTroops
-  else if ch = 'c' then
-  begin
-    if GuiPromptNum('Raise how many militia (200-' + FmtComma(cap.MaxTroops) + ')?', v) and
-       (v >= 200) then GuiCbMilitia := MinL(v, cap.MaxTroops)
-    else GuiCbMilitia := 0;
-  end
-  else GuiCbMilitia := 0;
+  GuiCbMilitia := 0;
+  repeat
+    GuiDrawScene(GFX_SC_MUSTER, gWorld, p);
+    GfxText57(4, 118, 'EMERGENCY HOME MILITIA CALL-UP', 12);
+    GfxText57(4, 128, Copy(cap.Summary, 1, GUI_COLS), 15);
+    GfxText57(4, 138, 'Active 1 yr; casualties reduce free citizens.', 7);
+    GuiMenuInit(m, 1, 0);
+    GuiMenuAdd(m, 4, 150, 312, 'y', '[Y] Raise Maximum Militia (' + FmtComma(cap.MaxTroops) + ')', 14);
+    GuiMenuAdd(m, 4, 160, 312, 'c', '[C] Raise Custom Number of Citizens', 15);
+    GuiMenuAdd(m, 4, 170, 312, 'n', '[N] Keep Citizens at Home (None)', 11);
+    GuiFootBar('[Arrows/Y/C/N] Select  [Enter] Confirm');
+    ch := GuiMenuRun(m, '');
+    if ch = 'y' then begin GuiCbMilitia := cap.MaxTroops; Exit; end
+    else if ch = 'n' then Exit
+    else if ch = 'c' then
+      if GuiPromptNum('Raise how many (200-' + FmtComma(cap.MaxTroops) + ')?', v) then
+      begin
+        if v >= 200 then begin GuiCbMilitia := MinL(v, cap.MaxTroops); Exit; end;
+        GuiNotice(False, 'The least that can be raised is 200.');
+      end;
+  until False;
 end;
 
 function GuiCbEnvoy(const pr: TEnvoyProposal): Boolean;
@@ -428,7 +431,8 @@ begin
   GuiDrawScene(GFX_SC_ENVOYS, gWorld, p);
   GfxText57(4, 119, UpperStr(Copy(pr.Title, 1, 50)), 14);
   GfxWrapText(4, 129, GUI_COLS, 3, pr.Text, 15, used);
-  GuiCbEnvoy := GuiConfirm('[Y] ' + Copy(pr.AcceptText, 1, 18) + '  /  [N] ' + Copy(pr.RefuseText, 1, 18));
+  GuiCbEnvoy := GuiAsk('[Y] ' + Copy(pr.AcceptText, 1, 18) + '  /  [N] ' + Copy(pr.RefuseText, 1, 18),
+                       False, False) = 'y';
 end;
 
 function GuiCbTacticChooser(const me, enemy: TBattleSide; roundNum: Integer;
@@ -453,8 +457,8 @@ begin
   if me.FastCav > 0 then infoLine := infoLine + ' | Cav ' + FmtComma(me.FastCav);
   if me.Chariots > 0 then infoLine := infoLine + ' | Chr ' + FmtInt(me.Chariots);
   if (not hasPrev) and (Length(gCurModSum) > 0) then infoLine := gCurModSum;
-  GfxText57(4, 127, Copy(infoLine, 1, GUI_COLS), 7);
-  GfxText57(4, 136, 'Rec: ' + ShortTactic(rec) + ' -- ' + Copy(reason, 1, 28), 10);
+  GfxText57(4, 127, FitStr(infoLine, GUI_COLS), 7);
+  GfxText57(4, 136, FitStr('Rec: ' + ShortTactic(rec) + ' -- ' + reason, GUI_COLS), 10);
 
   cnt := 0;
   if IsMilitiaForce(me) then
@@ -566,7 +570,9 @@ begin
     nd := sum.WorldNews.Head;
     while nd <> nil do begin GuiPageWrap('. ' + nd^.Text, 7); nd := nd^.Next; end;
   end;
-  GuiPageEnd('[Any key] Enter Spring of Year ' + FmtInt(w^.Core.Year));
+  if not p^.IsAlive then GuiPageEnd('[Any key] The realm has fallen')
+  else if w^.Core.GameOver then GuiPageEnd('[Any key] The chronicle concludes')
+  else GuiPageEnd('[Any key] Enter Spring of Year ' + FmtInt(w^.Core.Year));
 end;
 
 function GuiEndgame(w: PWorld): Boolean;
@@ -649,7 +655,7 @@ begin
     else if ch = '0' then begin GuiRealmMenuScreen := 'advance'; Exit; end
     else if (ch = 't') or (ch = 'q') then
     begin
-      if GuiConfirm('Save chronicle before leaving?') then GuiSaveMenu(w);
+      if not GuiLeaveGame(w) then Continue;
       if ch = 't' then GuiRealmMenuScreen := 'title' else GuiRealmMenuScreen := 'quit';
       Exit;
     end;
@@ -670,7 +676,17 @@ begin
     msg := '! Maint crisis (' + FmtFx1(bd.Production) + ' vs ' + FmtFx1(bd.Maintenance) + ') [Steward]';
     col := 12;
   end
-  else if (p^.GrainStores < FxI(30)) or (gb.Net < -FxI(8)) then
+  else if p^.StandingTroops = 0 then
+  begin
+    msg := '! We have no soldiers! Recruit at Marshal [3]';
+    col := 12;
+  end
+  else if (gb.Net < -FxI(8)) and (p^.GrainStores >= FxI(30)) and (not w^.AnyWar(p^.Id)) then
+  begin
+    msg := '* Granaries falling: ' + FmtFx0(p^.GrainStores) + 'k (net ' + FmtSignedFx1(gb.Net) + 'k/yr)';
+    col := 14;
+  end
+  else if p^.GrainStores < FxI(30) then
   begin
     msg := '! Granaries low: ' + FmtFx0(p^.GrainStores) + 'k (net ' + FmtSignedFx1(gb.Net) + 'k/yr)';
     col := 12;
@@ -721,7 +737,7 @@ begin
     if wantMap then
     begin
       wantMap := False;
-      mapAct := GuiShowMap(w, envoyNat);
+      mapAct := GuiShowMap(w, False, envoyNat);
       if mapAct = '0' then begin GuiCouncilHall := 'advance'; Exit; end
       else if (mapAct = 'e') and (envoyNat <> NAT_NONE) then
       begin
@@ -754,15 +770,15 @@ begin
     if w^.WarCount(p^.Id) > 0 then
       enNote := 'At WAR (' + FmtInt(w^.WarCount(p^.Id)) + ') | ' + FmtInt(w^.TradeCount(p^.Id)) + ' trade'
     else if w^.TradeCount(p^.Id) > 0 then
-      enNote := 'At peace (' + FmtInt(w^.TradeCount(p^.Id)) + ' trade pacts)'
+      enNote := 'At peace (' + Pluralize(w^.TradeCount(p^.Id), 'trade pact', 'trade pacts') + ')'
     else
       enNote := 'At peace with all realms';
 
     if tfHasPending in p^.Religion.Flags then tmNote := 'PETITION AWAITING REPLY!'
     else tmNote := RelShort(p^.Religion.StateRel) + ' (Sat ' + FmtFx0(p^.Religion.Satisfaction) + ')';
 
-    GfxText57(4, 119, 'SPRING YR ' + FmtInt(w^.Core.Year) + ' -- ' +
-              Copy(p^.DeputyTitled, 1, 24), 14);
+    GfxText57(4, 119, 'Year ' + FmtInt(w^.Core.Year) + ' -- ' +
+              Copy(p^.DeputyTitled, 1, 30), 14);
     GfxText57(4, 129, Copy(hl, 1, GUI_COLS), hlCol);
     GfxHLine(4, 315, 138, 8);
 
@@ -803,7 +819,7 @@ begin
     else if ch = 'v' then begin gVerbose := not gVerbose; SfxClick; end
     else if (ch = 't') or (ch = 'q') then
     begin
-      if GuiConfirm('Save chronicle before leaving?') then GuiSaveMenu(w);
+      if not GuiLeaveGame(w) then Continue;
       if ch = 't' then GuiCouncilHall := 'title' else GuiCouncilHall := 'quit';
       Exit;
     end;
@@ -843,9 +859,9 @@ begin
     GuiMenuAdd(m, 4, 160, 154, '3', '[3] Recall Host Home', 11);
     GuiMenuAdd(m, 164, 140, 150, '4', '[4] Live Map', 11);
     GuiMenuAdd(m, 164, 150, 150, '5', '[5] Realm Ledger', 11);
-    GuiMenuAdd(m, 164, 160, 150, 's', '[S] Cycle Supply Mode', 11);
+    GuiMenuAdd(m, 164, 160, 153, 's', '[S] Supply: ' + SupplyModeName(c^.SupplyMode), 11);
     if Length(lastMsg) > 0 then GuiToast(lastOk, lastMsg);
-    GuiFootBar('[Arrows] Order  [6] Chron  [7] Save/Load  [T] Title  [Q]');
+    GuiFootBar('[6] Chronicle  [7] Save/Load  [T] Title  [Q] Quit');
 
     ch := GuiMenuRun(m, '0678tq');
     sel := m.Sel;
@@ -854,13 +870,12 @@ begin
     else if ch = '3' then begin RecallCampaign(w, c); GuiFieldCamp := 'advance'; Exit; end
     else if ch = 's' then
     begin
-      if SetCampSupplyMode(w, c^.Id, TSupplyMode((Ord(c^.SupplyMode) + 1) mod 3), msg) then
-      begin lastOk := True; lastMsg := msg; SfxClick; end
-      else begin lastOk := False; lastMsg := msg; end;
+      lastOk := SetCampSupplyMode(w, c^.Id, TSupplyMode((Ord(c^.SupplyMode) + 1) mod 3), msg);
+      GuiReport(lastOk, lastMsg, lastOk, msg);
     end
     else if ch = '4' then
     begin
-      if GuiShowMap(w, envoyNat) = '0' then begin GuiFieldCamp := 'advance'; Exit; end;
+      if GuiShowMap(w, True, envoyNat) = '0' then begin GuiFieldCamp := 'advance'; Exit; end;
     end
     else if ch = '5' then GuiShowLedger(w, p)
     else if ch = '6' then GuiShowChronicle(w, p)
@@ -870,7 +885,7 @@ begin
     end
     else if (ch = 't') or (ch = 'q') then
     begin
-      if GuiConfirm('Save chronicle before leaving?') then GuiSaveMenu(w);
+      if not GuiLeaveGame(w) then Continue;
       if ch = 't' then GuiFieldCamp := 'title' else GuiFieldCamp := 'quit';
       Exit;
     end;
@@ -948,10 +963,12 @@ var
   err: string;
   dummyNat: TNationId;
   titleSel: Integer;
+  nextMode: Byte;
 begin
   { Returns True if user quit cleanly; False if user switched to non-GUI video mode }
   GuiAppLoop := True;
   titleSel := 0;
+  gSndDefer := True;
   GfxEnter;
   GuiResetArtCache;
 
@@ -961,14 +978,15 @@ begin
     if w2 <> nil then
     begin
       gWorld := w2;
-      if GuiMainLoop(True) = 'quit' then begin GfxLeave; Exit; end;
+      if GuiMainLoop(True) = 'quit' then begin GfxLeave; gSndDefer := False; Exit; end;
       if gWorld <> nil then begin gWorld^.FreeAll; Dispose(gWorld); gWorld := nil; end;
     end
     else
     begin
       GuiTitleBar('LOAD ERROR');
       GuiFullClear;
-      GfxText57Center(90, 'Failed to load ' + Copy(loadPath, 1, 24) + ': ' + Copy(err, 1, 22), 12);
+      GfxText57Center(80, 'Failed to load ' + Copy(loadPath, 1, 36), 12);
+      GfxText57Center(92, Copy(err, 1, 52), 12);
       GuiFootBar('[Any key] Continue to Title');
       if GuiReadChoice = #0 then ;
     end;
@@ -995,27 +1013,41 @@ begin
     end
     else if ch = '3' then
     begin
-      if GuiShowMap(nil, dummyNat) = #0 then ;
+      if GuiShowMap(nil, False, dummyNat) = #0 then ;
     end
     else if ch = 'v' then begin gVerbose := not gVerbose; SfxClick; end
     else if ch = 's' then begin gSndMode := (gSndMode + 1) mod 3; SfxClick; end
     else if ch = 'g' then
     begin
-      GfxLeave;
-      gGfxMode := (gGfxMode + 1) mod 6;
-      if not GfxUiActive then
+      { Offer only what this machine can show, and say so before leaving the graphical game }
+      nextMode := GfxNextMode(gGfxMode);
+      if not GfxModeHasUi(nextMode) then
       begin
-        GuiAppLoop := False;
-        Exit;
+        ch := GuiAsk(GfxModeName(nextMode) + ': text game only. OK?', True, True);
+        if ch = #27 then nextMode := gGfxMode
+        else if ch = 'n' then
+          repeat nextMode := GfxNextMode(nextMode); until GfxModeHasUi(nextMode);
       end;
-      GfxEnter;
-      GuiResetArtCache;
+      if nextMode <> gGfxMode then
+      begin
+        GfxLeave;
+        gGfxMode := nextMode;
+        if not GfxUiActive then
+        begin
+          gSndDefer := False;
+          GuiAppLoop := False;
+          Exit;
+        end;
+        GfxEnter;
+        GuiResetArtCache;
+      end;
     end
     else if (ch = 'q') or (ch = #27) then Break;
   until False;
 
   if gWorld <> nil then begin gWorld^.FreeAll; Dispose(gWorld); gWorld := nil; end;
   GfxLeave;
+  gSndDefer := False;
 end;
 
 end.

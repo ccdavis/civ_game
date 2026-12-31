@@ -85,6 +85,8 @@ The game's own options:
   floating point, overlays when `OVERLAY` is defined).
 - `pascal/KFixed.pas`: fixed-point arithmetic. `KCore.pas`: dice and basic helpers.
   `KStrPool.pas`: reads text from `KALYPAS.STR`.
+- `pascal/KPager.pas`: wraps the text game's lines at words and pauses before a full screen
+  scrolls away. It works only when a person is playing, not a script.
 - `pascal/KTypes.pas`, `KData.pas`: the world's types and the game's tables.
 - `pascal/KProvs.pas`, `KModels.pas`, `KRelig.pas`, `KEcon.pas`, `KWorks.pas`, `KMil1.pas`,
   `KMil2.pas`, `KMil3.pas`, `KPol.pas`, `KAI.pas`, `KSim.pas`: the simulation: provinces,

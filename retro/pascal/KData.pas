@@ -212,6 +212,7 @@ function NationRegionDesc(id: TNationId): string;
 function NationSocietyDesc(id: TNationId): string;
 
 function DocName(id: TDoctrineId): string;
+function DocShort(id: TDoctrineId): string;
 function DocStrengths(id: TDoctrineId): string;
 function DocWeaknesses(id: TDoctrineId): string;
 
@@ -226,6 +227,7 @@ function ObjectiveName(o: TObjective): string;
 function TacticName(t: TTactic): string;
 function TacticHint(t: TTactic): string;
 function CovertName(op: TCovertOp): string;
+function CovertShort(op: TCovertOp): string;
 function WeatherName(w: TWeatherKind): string;
 function ClimateName(c: TClimatePhase): string;
 function TaxName(t: TTaxLevel): string;
@@ -354,6 +356,20 @@ begin
     5: DocName := PS('Pike Phalanx & Companion Cavalry (Macedonian)');
     6: DocName := PS('Frontier Militia & Forest Skirmishers');
   else DocName := 'Unknown';
+  end;
+end;
+
+function DocShort(id: TDoctrineId): string;
+begin
+  case id of
+    0: DocShort := 'Athenian';
+    1: DocShort := 'Spartan';
+    2: DocShort := 'Roman';
+    3: DocShort := 'Carthaginian';
+    4: DocShort := 'Persian';
+    5: DocShort := 'Macedonian';
+    6: DocShort := 'Frontier';
+  else DocShort := 'Unknown';
   end;
 end;
 
@@ -489,9 +505,9 @@ function ObjectiveName(o: TObjective): string;
 begin
   case o of
     objRaid:           ObjectiveName := 'raid';
-    objConquerBorder:  ObjectiveName := 'conquer border';
-    objBesiegeCapital: ObjectiveName := 'besiege capital';
-    objSubjugate:      ObjectiveName := 'subjugate';
+    objConquerBorder:  ObjectiveName := 'border conquest';
+    objBesiegeCapital: ObjectiveName := 'siege';
+    objSubjugate:      ObjectiveName := 'subjugation';
   end;
 end;
 
@@ -537,6 +553,20 @@ begin
   end;
 end;
 
+function CovertShort(op: TCovertOp): string;
+begin
+  case op of
+    copSabForts:      CovertShort := 'Forts';
+    copSabFleet:      CovertShort := 'Dockyards';
+    copSabBarracks:   CovertShort := 'Barracks';
+    copSabInfra:      CovertShort := 'Civic works';
+    copFomentUnrest:  CovertShort := 'Stir unrest';
+    copUndermineAlly: CovertShort := 'Split allies';
+    copSpreadFaith:   CovertShort := 'Preachers';
+    copStrikeTemples: CovertShort := 'Temples';
+  end;
+end;
+
 function WeatherName(w: TWeatherKind): string;
 begin
   case w of
@@ -574,11 +604,11 @@ end;
 function LandPolName(l: TLandPolicy): string;
 begin
   case l of
-    landFavorSmall:   LandPolName := 'favor_smallholders';
+    landFavorSmall:   LandPolName := 'smallholders';
     landBalanced:     LandPolName := 'balanced';
-    landFavorEstates: LandPolName := 'favor_estates';
-    landFallow:       LandPolName := 'fallow_restoration';
-    landUrbanCrafts:  LandPolName := 'urban_crafts';
+    landFavorEstates: LandPolName := 'great estates';
+    landFallow:       LandPolName := 'resting fallow';
+    landUrbanCrafts:  LandPolName := 'towns & crafts';
   end;
 end;
 
@@ -624,18 +654,18 @@ end;
 function SlaveryName(s: TSlaveryPol): string;
 begin
   case s of
-    slvStatusQuo: SlaveryName := 'status_quo';
-    slvCurb:      SlaveryName := 'curb_slavery';
-    slvExpand:    SlaveryName := 'expand_slavery';
+    slvStatusQuo: SlaveryName := 'status quo';
+    slvCurb:      SlaveryName := 'curb it';
+    slvExpand:    SlaveryName := 'expand it';
   end;
 end;
 
 function CoinPolName(c: TCoinPolicy): string;
 begin
   case c of
-    coinSound:       CoinPolName := 'sound_coin';
-    coinMildDebase:  CoinPolName := 'mild_debasement';
-    coinHeavyDebase: CoinPolName := 'heavy_debasement';
+    coinSound:       CoinPolName := 'sound';
+    coinMildDebase:  CoinPolName := 'mildly debased';
+    coinHeavyDebase: CoinPolName := 'heavily debased';
   end;
 end;
 
@@ -652,7 +682,7 @@ end;
 function ServiceTermName(t: TServiceTerm): string;
 begin
   case t of
-    stShortTerm: ServiceTermName := 'short_term (4 yr)';
+    stShortTerm: ServiceTermName := 'short term (4 yr)';
     stCareer:    ServiceTermName := 'career (25 yr)';
   end;
 end;
@@ -680,9 +710,9 @@ end;
 function SupplyModeName(m: TSupplyMode): string;
 begin
   case m of
-    supNormal: SupplyModeName := 'normal';
-    supForage: SupplyModeName := 'forage';
-    supTight:  SupplyModeName := 'tight';
+    supNormal: SupplyModeName := 'depot wagons';
+    supForage: SupplyModeName := 'foraging';
+    supTight:  SupplyModeName := 'tight rations';
   end;
 end;
 

@@ -86,13 +86,13 @@ begin
   if isGeneral then
   begin
     n^.General.Off.Loyalty := FxClamp(n^.General.Off.Loyalty + FxI(16), FxI(5), FxI(100));
-    msg := PS('Honored Gen. ') + n^.General.Off.Name + PS(' (-40 coin; Loyalty ') +
+    msg := n^.General.Off.Name + PS(' honored (-40 coin, loyalty ') +
            FmtFx0(n^.General.Off.Loyalty) + ').';
   end
   else
   begin
     n^.Deputy.Off.Loyalty := FxClamp(n^.Deputy.Off.Loyalty + FxI(16), FxI(5), FxI(100));
-    msg := PS('Honored ') + n^.DeputyTitled + PS(' (-40 coin; Loyalty ') +
+    msg := n^.Deputy.Off.Name + PS(' honored (-40 coin, loyalty ') +
            FmtFx0(n^.Deputy.Off.Loyalty) + ').';
   end;
   RewardOfficer := True;
@@ -436,7 +436,7 @@ end;
 
 procedure RollRandomEvents(n: PNation; w: PWorld; var rng: TRNG; var notes: TNoteList);
 var
-  r, cov, pChance, toll, lostPop: TFixed;
+  r, cov, pChance, toll, lostPop, lossK: TFixed;
   deadRanks: TTroops;
   isP: Boolean;
 begin
@@ -462,6 +462,53 @@ begin
                 PS(' perished (and ') + FmtComma(deadRanks) + PS(' in the ranks).'));
     Exit;
   end;
+
+  { Natural disasters, at the Go game's odds }
+  r := rng.Fx01;
+  if r < FxPM(45) then
+  begin
+    lossK := FxMin(FxMax(0, n^.Greer.Capital - FxI(12)), rng.UniformFx(FxI(3), FxPct(750)));
+    Dec(n^.Greer.Capital, lossK);
+    Inc(n^.Greer.Waste, lossK);
+    SyncWorks(n^.Id, n^.Greer);
+    n^.Fortifications := FxMax(FxI(10), n^.Fortifications - rng.UniformFx(FxI(6), FxI(14)));
+    n^.Stability := FxClamp(n^.Stability - FxI(5), 0, FxI(100));
+    if isP then
+      notes.Add(PS('EARTHQUAKE! City walls cracked and ') + FmtFx1(lossK) +
+                PS(' of public works fell to rubble (-5 Stability).'));
+    Exit;
+  end
+  else if r < FxPM(90) then
+  begin
+    lossK := FxMin(FxMulFrac(FxMax(0, n^.GrainStores), 35, 100), rng.UniformFx(FxI(18), FxI(42)));
+    Dec(n^.GrainStores, lossK);
+    n^.Greer.SoilFertility := FxMax(FxI(15), n^.Greer.SoilFertility - FxI(3));
+    if isP then
+      notes.Add(PS('BLIGHT AND LOCUSTS devoured ') + FmtFx0(lossK) + PS('k of stored grain.'));
+    Exit;
+  end
+  else if (r < FxPM(130)) and (not n^.IsIsland) then
+  begin
+    n^.Greer.SoilFertility := FxClamp(n^.Greer.SoilFertility + FxPct(850), FxI(15), FxI(120));
+    if n^.Greer.Works[wkCanals] >= FxI(14) then
+    begin
+      n^.GrainStores := FxMax(0, n^.GrainStores - FxI(3));
+      if isP then
+        notes.Add(PS('GREAT FLOOD! Stout dikes held, and the river left rich silt on the fields.'));
+    end
+    else
+    begin
+      n^.GrainStores := FxMax(0, n^.GrainStores - FxI(15));
+      lossK := FxMin(FxI(2), FxMax(0, n^.Greer.Capital - FxI(12)));
+      Dec(n^.Greer.Capital, lossK);
+      Inc(n^.Greer.Waste, lossK);
+      SyncWorks(n^.Id, n^.Greer);
+      if isP then
+        notes.Add(PS('GREAT FLOOD! Dikes broke and grain was spoiled, but rich silt covers the fields.'));
+    end;
+    Exit;
+  end;
+
   r := rng.Fx01;
   if r < FxPct(4) then
   begin
@@ -502,6 +549,11 @@ begin
   ev.Score := FxRound1(sc + FxDivI(idem, 4));
   if ev.WhiteScore < FxI(10) then
     ev.RequiredIndem := FxI(FxRound(FxMax(FxI(30), FxMulI(FxI(10) - ev.WhiteScore, 4))));
+  { They pay only if we have beaten them: they attacked and failed, or we hold their soldiers }
+  if (ev.WhiteScore >= FxI(22)) and
+     ((t^.FailedAttacks[player] > 0) or (w^.Core.MilPrisoners[player, target] > 0)) then
+    ev.DemandIndem := FxI(FxRound(FxMin(FxMax(0, t^.Treasury) shr 1,
+                      FxMax(FxI(45), FxMulFrac(ev.WhiteScore - FxI(10), 22, 10)))));
   if ev.WhiteScore >= FxI(10) then ev.Reasons := PS('They are ready for an honorable peace.')
   else ev.Reasons := PS('They demand concessions or stronger proof of arms.');
 end;
@@ -607,7 +659,8 @@ begin
                    PS(' (5-year truce; prisoners returned).');
 end;
 
-{ actKind: 1=Gift, 2=TradePact, 3=Alliance, 4=Peace, 5=DeclareWar, 6=BreakTrade, 7=BreakAlly }
+{ actKind: 1=Gift, 2=TradePact, 3=Alliance, 4=Peace, 5=DeclareWar, 6=BreakTrade, 7=BreakAlly,
+  8=DemandPeaceTerms }
 function DiplomacyAction(w: PWorld; target: TNationId; actKind: Integer;
                          idem: TFixed; var rng: TRNG; var msg: string): Boolean;
 var
@@ -622,19 +675,27 @@ begin
   begin msg := PS('Realm not available.'); DiplomacyAction := False; Exit; end;
   case actKind of
     1: begin
+      if target in w^.Core.GiftsSent then
+      begin
+        msg := PS('Our envoys have already taken gifts to ') + NationShort(target) + PS(' this year.');
+        DiplomacyAction := False; Exit;
+      end;
       if p^.Treasury < FX_GIFT_COST then
       begin
         msg := PS('Need ') + FmtFx0(FX_GIFT_COST) + ' ' + NationCurrency(p^.Id) + '.';
         DiplomacyAction := False; Exit;
       end;
       SendGift(w, p, t, gain, newRel);
-      msg := PS('Sent diplomatic gifts to ') + NationShort(target) + PS(' (Relations ') +
+      Include(w^.Core.GiftsSent, target);
+      msg := PS('Gifts sent to ') + NationShort(target) + PS(' (relations now ') +
              FmtSigned(newRel) + ').';
       DiplomacyAction := True;
     end;
     2: begin
-      if w^.AtWar(p^.Id, target) or w^.HasTrade(p^.Id, target) then
-      begin msg := PS('Cannot open a trade pact right now.'); DiplomacyAction := False; Exit; end;
+      if w^.AtWar(p^.Id, target) then
+      begin msg := PS('They will not trade while we are at war.'); DiplomacyAction := False; Exit; end;
+      if w^.HasTrade(p^.Id, target) then
+      begin msg := PS('We already have a trade pact.'); DiplomacyAction := False; Exit; end;
       if (w^.Core.Relations[p^.Id, target] >= -5) or (t^.Friendliness >= 7) then
       begin
         w^.SetTrade(p^.Id, target, True);
@@ -649,8 +710,10 @@ begin
       end;
     end;
     3: begin
-      if w^.AtWar(p^.Id, target) or w^.IsAllied(p^.Id, target) then
-      begin msg := PS('Cannot form an alliance right now.'); DiplomacyAction := False; Exit; end;
+      if w^.AtWar(p^.Id, target) then
+      begin msg := PS('We cannot ally while at war.'); DiplomacyAction := False; Exit; end;
+      if w^.IsAllied(p^.Id, target) then
+      begin msg := PS('We are already allied.'); DiplomacyAction := False; Exit; end;
       if w^.Core.Relations[p^.Id, target] >= 35 then
       begin
         w^.SetAlliance(p^.Id, target, True);
@@ -667,6 +730,8 @@ begin
     4: begin
       if not w^.AtWar(p^.Id, target) then
       begin msg := PS('Not at war with ') + NationShort(target) + '.'; DiplomacyAction := False; Exit; end;
+      if idem < 0 then
+      begin msg := PS('Offer 0 coin or more.'); DiplomacyAction := False; Exit; end;
       if idem > p^.Treasury then
       begin msg := PS('Treasury lacks offered indemnity.'); DiplomacyAction := False; Exit; end;
       EvaluatePeace(w, p^.Id, target, idem, pev);
@@ -682,29 +747,50 @@ begin
       end
       else
       begin
-        msg := NationShort(target) + PS(' rejected peace (') + pev.Reasons + ').';
+        msg := NationShort(target) + PS(' rejected peace. ') + pev.Reasons;
         DiplomacyAction := False;
       end;
     end;
     5: begin
       if w^.AtWar(p^.Id, target) then
       begin msg := PS('Already at war.'); DiplomacyAction := False; Exit; end;
+      if w^.TruceYears(p^.Id, target) > 0 then
+      begin msg := TruceMsg(w, target); DiplomacyAction := False; Exit; end;
       notes.Init;
       EnsureWarState(w, p^.Id, target, wasWar, notes);
       notes.Clear;
-      msg := PS('Declared war upon ') + NationName(target) + '!';
+      msg := PS('We have declared war on ') + NationShort(target) + '!';
       DiplomacyAction := True;
     end;
     6: begin
+      if not w^.HasTrade(p^.Id, target) then
+      begin msg := PS('We have no trade pact with them to end.'); DiplomacyAction := False; Exit; end;
       w^.SetTrade(p^.Id, target, False);
       w^.AdjRelation(p^.Id, target, -12);
       msg := PS('Ended Trade Pact with ') + NationShort(target) + '.';
       DiplomacyAction := True;
     end;
     7: begin
+      if not w^.IsAllied(p^.Id, target) then
+      begin msg := PS('We have no alliance with them to end.'); DiplomacyAction := False; Exit; end;
       w^.SetAlliance(p^.Id, target, False);
       w^.AdjRelation(p^.Id, target, -20);
       msg := PS('Dissolved Alliance with ') + NationShort(target) + '.';
+      DiplomacyAction := True;
+    end;
+    8: begin
+      if not w^.AtWar(p^.Id, target) then
+      begin msg := PS('Not at war with ') + NationShort(target) + '.'; DiplomacyAction := False; Exit; end;
+      EvaluatePeace(w, p^.Id, target, 0, pev);
+      if pev.DemandIndem <= 0 then
+      begin
+        msg := NationShort(target) + PS(' is not beaten enough to pay for peace.');
+        DiplomacyAction := False; Exit;
+      end;
+      Dec(t^.Treasury, pev.DemandIndem);
+      Inc(p^.Treasury, pev.DemandIndem);
+      p^.Prestige := FxClamp(p^.Prestige + FxI(6), 0, FxI(100));
+      msg := ConcludePeace(w, p, t) + PS(' They paid ') + FmtFx0(pev.DemandIndem) + PS(' coin.');
       DiplomacyAction := True;
     end;
   else
@@ -783,8 +869,8 @@ begin
   if n^.ServiceTerm = stShortTerm then Inc(n^.ShortTermRaised, amt);
   n^.ArmyTraining := FxClamp(n^.ArmyTraining - FxMulI(FxFrac(amt, MaxL(1, n^.StandingTroops)), 8),
                              FxI(25), FxI(100));
-  msg := PS('Levied ') + FmtComma(amt) + PS(' soldiers (-') + FmtFx0(coin) + ' ' +
-         NationCurrency(n^.Id) + ', -' + FmtFx1(grain) + PS('k grain).');
+  msg := PS('Levied ') + FmtComma(amt) + PS(' soldiers (-') + FmtFx0(coin) + PS(' coin, -') +
+         FmtFx1(grain) + PS('k grain).');
   RecruitTroops := True;
 end;
 
@@ -793,16 +879,20 @@ var
   deployed: TTroops;
 begin
   deployed := n^.StandingTroops - HomeTroops(w, n^.Id);
-  if (amt <= 0) or (n^.StandingTroops - amt < deployed) then
+  if amt <= 0 then
+  begin msg := PS('Enter a positive number of soldiers.'); DisbandTroops := False; Exit; end;
+  if n^.StandingTroops - amt < deployed then
   begin
-    msg := PS('Must keep at least ') + FmtComma(deployed) + PS(' deployed soldiers.');
+    if deployed = 0 then msg := PS('We have only ') + FmtComma(n^.StandingTroops) + PS(' soldiers.')
+    else msg := PS('Only ') + FmtComma(n^.StandingTroops - deployed) +
+                PS(' soldiers are at home; the rest are on campaign.');
     DisbandTroops := False; Exit;
   end;
   ReconcileTroopCohorts(n);
   RemoveTroopsDisband(n, amt);
   Dec(n^.StandingTroops, amt);
   ReturnSoldiersToCivs(n, amt);
-  msg := PS('Disbanded ') + FmtComma(amt) + PS(' soldiers back to farms and towns.');
+  msg := FmtComma(amt) + PS(' soldiers went home.');
   DisbandTroops := True;
 end;
 
@@ -863,7 +953,7 @@ begin
   begin BuildGranaries := False; Exit; end;
   n^.Greer.Forests := FxMax(FxI(12), n^.Greer.Forests - FX_GRANARY_TIMBER);
   Inc(n^.Granaries);
-  msg := PS('Built a public granary complex (capacity now ') + FmtFx0(n^.GranaryCapacity) + 'k).';
+  msg := PS('Granary built (-55 coin; room for ') + FmtFx0(n^.GranaryCapacity) + 'k).';
   BuildGranaries := True;
 end;
 
@@ -873,7 +963,7 @@ begin
                          PS('Already funded land reclamation this year.'), msg) then
   begin InvestInAgri := False; Exit; end;
   n^.Greer.SoilFertility := FxClamp(n^.Greer.SoilFertility + FxPct(450), FxI(15), FxI(120));
-  msg := PS('Invested in irrigation and terracing (-50 coin; Soil Fertility +4.5).');
+  msg := PS('Fields improved (-50 coin, soil +4.5).');
   InvestInAgri := True;
 end;
 
@@ -884,7 +974,7 @@ begin
   begin HoldFestival := False; Exit; end;
   n^.Stability := FxClamp(n^.Stability + FxPct(550), 0, FxI(100));
   n^.Prestige := FxClamp(n^.Prestige + FxPct(120), 0, FxI(100));
-  msg := PS('Held public civic festival (-35 coin; +5.5 Stability, +1.2 Prestige).');
+  msg := PS('Festival held (-35 coin, stability +5.5).');
   HoldFestival := True;
 end;
 
@@ -905,8 +995,7 @@ begin
   Dec(n^.Treasury, coin);
   n^.Greer.Forests := FxMax(FxI(12), n^.Greer.Forests - timb);
   Inc(n^.Fleet, TFleetCount(cnt));
-  msg := PS('Launched ') + FmtInt(cnt) + PS(' war-galleys (-') + FmtFx0(coin) + ' ' +
-         NationCurrency(n^.Id) + ').';
+  msg := PS('Launched ') + FmtInt(cnt) + PS(' warships (-') + FmtFx0(coin) + PS(' coin).');
   BuildWarships := True;
 end;
 
@@ -918,7 +1007,7 @@ begin
                          PS('Already strengthened fortifications this year.'), msg) then
   begin StrengthenForts := False; Exit; end;
   n^.Fortifications := FxClamp(n^.Fortifications + FxPct(750), FxI(10), FxI(98));
-  msg := PS('Strengthened walls and citadels (-55 coin; Forts now ') +
+  msg := PS('Walls strengthened (-55 coin, forts now ') +
          FmtFx0(n^.Fortifications) + ').';
   StrengthenForts := True;
 end;
@@ -940,8 +1029,7 @@ begin
   Dec(n^.Treasury, upfront);
   n^.ReformTarget := targetDoc;
   n^.ReformYearsLeft := DocSpecs[targetDoc].ReformYears;
-  msg := PS('Initiated ') + FmtInt(n^.ReformYearsLeft) + PS('-year reform toward ') +
-         DocName(targetDoc) + '.';
+  msg := DocShort(targetDoc) + PS(' reform begun: ') + FmtInt(n^.ReformYearsLeft) + PS(' years.');
   StartMilReform := True;
 end;
 
@@ -958,7 +1046,7 @@ begin
   n^.General.Off.Name := nm; n^.General.Trait := tr; n^.General.Off.Competence := cp;
   n^.General.Off.Loyalty := FxI(78); n^.General.Off.YearsInPost := 0;
   n^.General.BattlesWon := 0; n^.General.BattlesLost := 0;
-  msg := PS('Appointed Gen. ') + nm + ' (' + tr + ', Skill ' + FmtInt(cp) + ').';
+  msg := nm + PS(' takes command.');
   AppointGeneral := True;
 end;
 
@@ -974,7 +1062,7 @@ begin
   Dec(n^.Treasury, FxI(45));
   n^.Deputy.Off.Name := nm; n^.Deputy.Personality := pr; n^.Deputy.Off.Competence := cp;
   n^.Deputy.Off.Loyalty := FxI(78); n^.Deputy.Off.YearsInPost := 0;
-  msg := PS('Appointed ') + n^.DeputyTitled + ' (' + pr + ', Skill ' + FmtInt(cp) + ').';
+  msg := nm + PS(' is now deputy.');
   AppointDeputy := True;
 end;
 

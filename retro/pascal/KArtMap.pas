@@ -3,7 +3,7 @@ unit KArtMap;
 
 interface
 
-uses KFixed, KCore, KStrPool, KTypes, KData, KProvs, KGfx, KSound;
+uses KFixed, KCore, KStrPool, KTypes, KData, KProvs, KGfx, KSound, KPager;
 
 procedure PrintASCIIMap(w: PWorld);
 procedure PrintCityView(w: PWorld; p: PNation);
@@ -26,6 +26,7 @@ end;
 
 procedure PrintBaseMap;
 begin
+  PagerPicture(True);
   PWL(
     #10 +
     '                     THE CONTINENT OF KALYRIA & GULF OF SARON'#10 +
@@ -55,6 +56,7 @@ begin
     '  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~'#10 +
     '  Legend: * Capital  [REALM]  :..: Borders  /\/\ Mts  && Woods  === Roads'
   );
+  PagerPicture(False);
 end;
 
 procedure PrintASCIIMap(w: PWorld);

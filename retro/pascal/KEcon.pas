@@ -850,7 +850,7 @@ begin
   Dec(n^.Treasury, cost);
   Inc(n^.GrainStores, amtK);
   msg := PS('Bought ') + FmtFx1(amtK) + PS('k grain at ') + FmtFx2(price) + PS('/k (-') +
-         FmtFx0(cost) + ' ' + NationCurrency(n^.Id) + ').';
+         FmtFx0(cost) + PS(' coin).');
   BuyGrain := True;
 end;
 
@@ -864,8 +864,8 @@ begin
   n^.GrainStores := FxMax(0, n^.GrainStores - sellAmt);
   Inc(n^.GrainSoldThisYear, sellAmt);
   Inc(n^.Treasury, proceeds);
-  msg := PS('Sold ') + FmtFx1(sellAmt) + PS('k grain at avg ') + FmtFx2(avgP) +
-         PS('/k (+') + FmtFx0(proceeds) + ' ' + NationCurrency(n^.Id) + ').';
+  msg := PS('Sold ') + FmtFx1(sellAmt) + PS('k grain at ') + FmtFx2(avgP) +
+         PS('/k (+') + FmtFx0(proceeds) + PS(' coin).');
   SellGrain := True;
 end;
 
@@ -1011,6 +1011,12 @@ begin
     ReturnSoldiersToCivs(n, shortOut + carOut);
     ReconcileTroopCohorts(n);
     ReconcileCampaignForces(w);
+    if isPlayer and (shortOut > 0) then
+      notes.Add(PS('MUSTERED OUT: ') + FmtComma(shortOut) +
+                PS(' soldiers finished their 4 years of service and went home.'));
+    if isPlayer and (carOut > 0) then
+      notes.Add(PS('MUSTERED OUT: ') + FmtComma(carOut) +
+                PS(' veterans retired after 25 years of service.'));
   end;
   n^.LastShortTermOut := shortOut; n^.LastCareerOut := carOut; n^.ShortTermRaised := 0;
   n^.ArmyTraining := FxClamp(

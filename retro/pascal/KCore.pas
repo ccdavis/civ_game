@@ -47,6 +47,8 @@ function PadL(const s: string; w: Integer): string;
 function RepCh(ch: Char; n: Integer): string;
 function Pluralize(n: LongInt; const sing, plur: string): string;
 function ParseLong(const s: string; var outVal: LongInt): Boolean;
+function ToInt(v: LongInt): Integer;                 { nearest Integer; never wraps round }
+function FitStr(const s: string; n: Integer): string; { cuts at a word, marking the cut }
 
 implementation
 
@@ -263,6 +265,22 @@ begin
   Val(t, v, code);
   if code <> 0 then ParseLong := False
   else begin outVal := v; ParseLong := True; end;
+end;
+
+function ToInt(v: LongInt): Integer;
+begin
+  ToInt := Integer(ClampL(v, -32767, 32767));
+end;
+
+function FitStr(const s: string; n: Integer): string;
+var
+  i: Integer;
+begin
+  if Length(s) <= n then begin FitStr := s; Exit; end;
+  i := n - 2;
+  while (i > n div 2) and (s[i] <> ' ') do Dec(i);
+  while (i > 1) and (s[i] in [' ', ',', '|', '(', '-']) do Dec(i);
+  FitStr := Copy(s, 1, i) + '...';
 end;
 
 begin
