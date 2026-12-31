@@ -96,7 +96,7 @@ implementation
 
 const
   MAX_GFX = 32;
-  IO_BUF_SZ = 512;
+  IO_BUF_SZ = 2048;
 
   { CGA Mode 04h Palette 0 (high intensity): 0=Black, 1=LtGreen, 2=LtRed, 3=Yellow }
   Cga4Even: array[0..15] of Byte = (
@@ -105,6 +105,15 @@ const
   Cga4Odd: array[0..15] of Byte = (
     0, 1, 1, 3, 2, 0, 3, 3,  2, 0, 1, 3, 2, 3, 3, 3
   );
+
+  { Expands 4-bit pixel mask -> 8-bit CGA 2bpp mask }
+  CgaMask4: array[0..15] of Byte = (
+    $00, $03, $0C, $0F, $30, $33, $3C, $3F,
+    $C0, $C3, $CC, $CF, $F0, $F3, $FC, $FF
+  );
+
+  { Expands 2-bit plane pattern -> 8-bit repeating plane byte }
+  EgaRep4: array[0..3] of Byte = ($00, $55, $AA, $FF);
 
   { Live dynamic map colors per nation (RGBI 0..15):
     Thal=LCyan, Ore=LRed, Kra=LGray, Ard=Yellow, Qart=LMag, Vel=LGrn, Sol=Brown }
@@ -138,7 +147,16 @@ var
   gIoPos, gIoLen: Word;
   gLineBuf: array[0..319] of Byte;
   gPairBuf: array[0..159] of Byte;
-  gProvCol: array[0..36] of Byte;
+  gProvCol: array[0..255] of Byte;
+  gRowOff: array[0..199] of Word;
+  gFont57Row: array[0..6, 0..95] of Byte;
+  gTandyMaskE: array[0..31, 0..3] of Byte;
+  gTandyMaskO: array[0..31, 0..3] of Byte;
+  gTandyKeep4: array[0..15] of Word;
+  gCgaKeepW: array[0..255] of Word;
+  gCgaPairE: array[0..511] of Byte;
+  gCgaPairO: array[0..511] of Byte;
+  gTablesReady: Boolean;
   gPlayFile: Text;
   gPlayActive: Boolean;
   gEgaVisPage: Byte;
@@ -333,6 +351,18 @@ begin
   Inc(gIoPos);
 end;
 
+procedure IoEnsure(need: Word);
+var
+  rem, got: Word;
+begin
+  if gIoLen - gIoPos >= need then Exit;
+  rem := gIoLen - gIoPos;
+  if rem > 0 then Move(gIoBuf[gIoPos], gIoBuf[0], rem);
+  BlockRead(gGfxFile, gIoBuf[rem], IO_BUF_SZ - rem, got);
+  gIoPos := 0;
+  gIoLen := rem + got;
+end;
+
 { ---- Low-level video mode setup & pixel/scanline primitives ---- }
 
 procedure SetBiosMode(m: Byte);
@@ -343,12 +373,87 @@ begin
   Intr($10, r);
 end;
 
+procedure InitGfxTables;
+var
+  c, r, hi, lo: Word;
+  m0, m1, m2: Byte;
+begin
+  if gTablesReady then Exit;
+  for c := 0 to 95 do
+    for r := 0 to 6 do
+      gFont57Row[r, c] := Font57[c, r] shl 3;
+  for c := 0 to 31 do
+  begin
+    { Even X keep-masks: byte0=(p0,p1), byte1=(p2,p3), byte2=(p4,-) }
+    m0 := $FF; m1 := $FF; m2 := $FF;
+    if (c and $10) <> 0 then m0 := m0 and $0F;
+    if (c and $08) <> 0 then m0 := m0 and $F0;
+    if (c and $04) <> 0 then m1 := m1 and $0F;
+    if (c and $02) <> 0 then m1 := m1 and $F0;
+    if (c and $01) <> 0 then m2 := $0F;
+    gTandyMaskE[c, 0] := m0; gTandyMaskE[c, 1] := m1;
+    gTandyMaskE[c, 2] := m2; gTandyMaskE[c, 3] := $FF;
+    { Odd X keep-masks: byte0=(-,p0), byte1=(p1,p2), byte2=(p3,p4) }
+    m0 := $FF; m1 := $FF; m2 := $FF;
+    if (c and $10) <> 0 then m0 := $F0;
+    if (c and $08) <> 0 then m1 := m1 and $0F;
+    if (c and $04) <> 0 then m1 := m1 and $F0;
+    if (c and $02) <> 0 then m2 := m2 and $0F;
+    if (c and $01) <> 0 then m2 := m2 and $F0;
+    gTandyMaskO[c, 0] := m0; gTandyMaskO[c, 1] := m1;
+    gTandyMaskO[c, 2] := m2; gTandyMaskO[c, 3] := $FF;
+  end;
+  for c := 0 to 15 do
+  begin
+    m0 := $FF; m1 := $FF;
+    if (c and $08) <> 0 then m0 := m0 and $0F;
+    if (c and $04) <> 0 then m0 := m0 and $F0;
+    if (c and $02) <> 0 then m1 := m1 and $0F;
+    if (c and $01) <> 0 then m1 := m1 and $F0;
+    gTandyKeep4[c] := Word(m0) or (Word(m1) shl 8);
+  end;
+  for c := 0 to 255 do
+  begin
+    hi := c shr 4;
+    lo := c and $0F;
+    gCgaKeepW[c] := Word(Byte(not CgaMask4[hi])) or (Word(Byte(not CgaMask4[lo])) shl 8);
+    gCgaPairE[c] := (Cga4Even[hi] shl 6) or (Cga4Odd[lo] shl 4);
+    gCgaPairE[c + 256] := (Cga4Even[hi] shl 2) or Cga4Odd[lo];
+    gCgaPairO[c] := (Cga4Odd[hi] shl 6) or (Cga4Even[lo] shl 4);
+    gCgaPairO[c + 256] := (Cga4Odd[hi] shl 2) or Cga4Even[lo];
+  end;
+  FillChar(gProvCol, SizeOf(gProvCol), 0);
+  gTablesReady := True;
+end;
+
+procedure InitRowOffsets;
+var
+  y: Word;
+begin
+  case gGfxMode of
+    GFX_TANDY320:
+      for y := 0 to 199 do
+        gRowOff[y] := ((y and 3) shl 13) + ((y shr 2) * 160);
+    GFX_TANDY160, GFX_CGA4:
+      for y := 0 to 199 do
+        gRowOff[y] := ((y and 1) shl 13) + ((y shr 1) * 80);
+    GFX_EGA320:
+      for y := 0 to 199 do
+        gRowOff[y] := y * 40;
+    GFX_CGA16:
+      for y := 0 to 199 do
+        gRowOff[y] := (y shr 1) * 160 + 1;
+  end;
+end;
+
 procedure GfxEnter;
 var
   r: Registers;
   i: Word;
 begin
   if gInGfx or (gGfxMode = GFX_NONE) then Exit;
+  InitGfxTables;
+  InitRowOffsets;
   gSavedMode := Mem[$0040:$0049];
   case gGfxMode of
     GFX_TANDY320:
@@ -371,6 +476,8 @@ begin
         gInFrame := False;
         PortW[$3C4] := $0F02;
         FillChar(Mem[$A000:0], 16384, 0);
+        if (gImgBuf = nil) and (MaxAvail >= SizeOf(TImgBuf)) then
+          GetMem(gImgBuf, SizeOf(TImgBuf));
       end;
     GFX_CGA16:
       begin
@@ -489,7 +596,7 @@ begin
   case gGfxMode of
     GFX_TANDY320:
       begin
-        off := ((Word(y) and 3) shl 13) + (Word(y shr 2) * 160) + Word(x shr 1);
+        off := gRowOff[y] + Word(x shr 1);
         b := Mem[$B800:off];
         if (x and 1) = 0 then
           Mem[$B800:off] := (b and $0F) or (col shl 4)
@@ -499,7 +606,7 @@ begin
     GFX_TANDY160:
       begin
         x := x shr 1;
-        off := ((Word(y) and 1) shl 13) + (Word(y shr 1) * 80) + Word(x shr 1);
+        off := gRowOff[y] + Word(x shr 1);
         b := Mem[$B800:off];
         if (x and 1) = 0 then
           Mem[$B800:off] := (b and $0F) or (col shl 4)
@@ -508,7 +615,7 @@ begin
       end;
     GFX_EGA320:
       begin
-        off := gEgaDrawOff + Word(y) * 40 + Word(x shr 3);
+        off := gEgaDrawOff + gRowOff[y] + Word(x shr 3);
         mask := $80 shr (x and 7);
         PortW[$3CE] := (Word(mask) shl 8) or $08; { Bit Mask }
         PortW[$3CE] := $0205;                     { Write Mode 2 }
@@ -519,7 +626,7 @@ begin
       end;
     GFX_CGA16:
       begin
-        off := Word(y shr 1) * 160 + Word(x shr 2) * 2 + 1;
+        off := gRowOff[y] + Word(x shr 2) shl 1;
         b := Mem[$B800:off];
         if ((x shr 1) and 1) = 0 then
           Mem[$B800:off] := (b and $0F) or (col shl 4)
@@ -529,7 +636,7 @@ begin
     GFX_CGA4:
       begin
         if ((x + y) and 1) = 0 then c2 := Cga4Even[col] else c2 := Cga4Odd[col];
-        off := ((Word(y) and 1) shl 13) + (Word(y shr 1) * 80) + Word(x shr 2);
+        off := gRowOff[y] + Word(x shr 2);
         b := Mem[$B800:off];
         case x and 3 of
           0: Mem[$B800:off] := (b and $3F) or (c2 shl 6);
@@ -543,121 +650,264 @@ end;
 
 procedure BlitPairScanline(y: Integer);
 var
-  off, i: Word;
-  p0, p1, p2, p3: array[0..39] of Byte;
-  b0, b1, b2, b3, c, bit, c0, c1, c2, c3: Byte;
-  bx, px: Word;
+  off, tblOff, i: Word;
 begin
   if (y < 0) or (y >= 200) then Exit;
   case gGfxMode of
     GFX_TANDY320:
-      begin
-        off := ((Word(y) and 3) shl 13) + (Word(y shr 2) * 160);
-        Move(gPairBuf[0], Mem[$B800:off], 160);
-      end;
+      Move(gPairBuf[0], Mem[$B800 : gRowOff[y]], 160);
     GFX_TANDY160:
       begin
-        off := ((Word(y) and 1) shl 13) + (Word(y shr 1) * 80);
+        off := gRowOff[y];
         for i := 0 to 79 do
-          Mem[$B800 : off + i] := (gPairBuf[i shl 1] and $F0) or (gPairBuf[(i shl 1) + 1] shr 4);
+          Mem[$B800 : off + i] :=
+            (gPairBuf[i shl 1] and $F0) or (gPairBuf[(i shl 1) + 1] shr 4);
       end;
     GFX_CGA16:
       begin
         if (y and 1) <> 0 then Exit;
-        off := Word(y shr 1) * 160 + 1;
+        off := gRowOff[y];
         for i := 0 to 79 do
-        begin
-          { Take left pixel of pair 2i and left pixel of pair 2i+1 }
           Mem[$B800 : off + (i shl 1)] :=
             (gPairBuf[i shl 1] and $F0) or (gPairBuf[(i shl 1) + 1] shr 4);
-        end;
       end;
     GFX_EGA320:
       begin
-        for bx := 0 to 39 do
-        begin
-          b0 := 0; b1 := 0; b2 := 0; b3 := 0;
-          px := bx shl 2; { 4 packed pairs = 8 pixels }
-          for i := 0 to 3 do
-          begin
-            c := gPairBuf[px + i] shr 4;
-            bit := $80 shr (i shl 1);
-            if (c and 1) <> 0 then b0 := b0 or bit;
-            if (c and 2) <> 0 then b1 := b1 or bit;
-            if (c and 4) <> 0 then b2 := b2 or bit;
-            if (c and 8) <> 0 then b3 := b3 or bit;
-            c := gPairBuf[px + i] and $0F;
-            bit := bit shr 1;
-            if (c and 1) <> 0 then b0 := b0 or bit;
-            if (c and 2) <> 0 then b1 := b1 or bit;
-            if (c and 4) <> 0 then b2 := b2 or bit;
-            if (c and 8) <> 0 then b3 := b3 or bit;
-          end;
-          p0[bx] := b0; p1[bx] := b1; p2[bx] := b2; p3[bx] := b3;
+        { Fast 8088 chunky-to-4-plane converter: gPairBuf[0..159] -> gLineBuf[0..159]
+          (40 bytes per plane: p0 at +0, p1 at +40, p2 at +80, p3 at +120) }
+        asm
+          cld
+          mov  si, Offset gPairBuf
+          mov  di, Offset gLineBuf
+          mov  cx, 40
+        @ega_grp:
+          mov  ax, [si]
+          cmp  al, ah
+          jne  @ega_full
+          cmp  ax, [si+2]
+          jne  @ega_full
+          { All 4 bytes (8 pixels) repeat the same 2-pixel byte AL }
+          add  si, 4
+          or   al, al
+          jnz  @ega_rep
+          xor  ax, ax
+          mov  [di], al
+          mov  [di+40], al
+          mov  [di+80], al
+          mov  [di+120], al
+          jmp  @ega_next
+        @ega_rep:
+          xor  bx, bx
+          xor  dx, dx
+          add  al, al; rcl dh, 1
+          add  al, al; rcl dl, 1
+          add  al, al; rcl bh, 1
+          add  al, al; rcl bl, 1
+          add  al, al; rcl dh, 1
+          add  al, al; rcl dl, 1
+          add  al, al; rcl bh, 1
+          add  al, al; rcl bl, 1
+          mov  ax, bx
+          mov  bx, Offset EgaRep4
+          xlat
+          mov  [di], al
+          mov  al, ah
+          xlat
+          mov  [di+40], al
+          mov  al, dl
+          xlat
+          mov  [di+80], al
+          mov  al, dh
+          xlat
+          mov  [di+120], al
+          jmp  @ega_next
+        @ega_full:
+          { Unpack 4 consecutive pair bytes (8 pixels) into BL(p0),BH(p1),DL(p2),DH(p3) }
+          push cx
+          mov  cx, 4
+        @ega_b:
+          lodsb
+          add  al, al; rcl dh, 1
+          add  al, al; rcl dl, 1
+          add  al, al; rcl bh, 1
+          add  al, al; rcl bl, 1
+          add  al, al; rcl dh, 1
+          add  al, al; rcl dl, 1
+          add  al, al; rcl bh, 1
+          add  al, al; rcl bl, 1
+          loop @ega_b
+          pop  cx
+          mov  [di], bl
+          mov  [di+40], bh
+          mov  [di+80], dl
+          mov  [di+120], dh
+        @ega_next:
+          inc  di
+          dec  cx
+          jz   @ega_done
+          jmp  @ega_grp
+        @ega_done:
         end;
-        off := gEgaDrawOff + Word(y) * 40;
-        PortW[$3C4] := $0102; Move(p0[0], Mem[$A000:off], 40);
-        PortW[$3C4] := $0202; Move(p1[0], Mem[$A000:off], 40);
-        PortW[$3C4] := $0402; Move(p2[0], Mem[$A000:off], 40);
-        PortW[$3C4] := $0802; Move(p3[0], Mem[$A000:off], 40);
+        off := gEgaDrawOff + gRowOff[y];
+        PortW[$3C4] := $0102; Move(gLineBuf[0],   Mem[$A000:off], 40);
+        PortW[$3C4] := $0202; Move(gLineBuf[40],  Mem[$A000:off], 40);
+        PortW[$3C4] := $0402; Move(gLineBuf[80],  Mem[$A000:off], 40);
+        PortW[$3C4] := $0802; Move(gLineBuf[120], Mem[$A000:off], 40);
         PortW[$3C4] := $0F02;
       end;
     GFX_CGA4:
       begin
-        off := ((Word(y) and 1) shl 13) + (Word(y shr 1) * 80);
-        if (y and 1) = 0 then
-        begin
-          for i := 0 to 79 do
-          begin
-            c0 := Cga4Even[gPairBuf[i shl 1] shr 4];
-            c1 := Cga4Odd[gPairBuf[i shl 1] and $0F];
-            c2 := Cga4Even[gPairBuf[(i shl 1) + 1] shr 4];
-            c3 := Cga4Odd[gPairBuf[(i shl 1) + 1] and $0F];
-            Mem[$B800 : off + i] := (c0 shl 6) or (c1 shl 4) or (c2 shl 2) or c3;
-          end;
-        end
-        else
-        begin
-          for i := 0 to 79 do
-          begin
-            c0 := Cga4Odd[gPairBuf[i shl 1] shr 4];
-            c1 := Cga4Even[gPairBuf[i shl 1] and $0F];
-            c2 := Cga4Odd[gPairBuf[(i shl 1) + 1] shr 4];
-            c3 := Cga4Even[gPairBuf[(i shl 1) + 1] and $0F];
-            Mem[$B800 : off + i] := (c0 shl 6) or (c1 shl 4) or (c2 shl 2) or c3;
-          end;
+        off := gRowOff[y];
+        if (y and 1) = 0 then tblOff := Ofs(gCgaPairE) else tblOff := Ofs(gCgaPairO);
+        asm
+          cld
+          mov  ax, 0B800h
+          mov  es, ax
+          mov  di, off
+          mov  si, Offset gPairBuf
+          mov  bx, tblOff
+          mov  cx, 80
+        @cga_row:
+          lodsw
+          xlat
+          mov  dl, al
+          mov  al, ah
+          inc  bh
+          xlat
+          dec  bh
+          or   al, dl
+          stosb
+          loop @cga_row
         end;
       end;
   end;
 end;
 
-{ ---- Drawing helpers (8x8 IBM ROM BIOS font at $F000:$FA6E + Bresenham lines) ---- }
+{ ---- Drawing helpers (fast lines/boxes/rects + 5x7 & 8x8 fonts) ---- }
+
+procedure FillRect(x0, y0, x1, y1: Integer; col: Byte); forward;
 
 procedure DrawHLine(x0, x1, y: Integer; col: Byte);
-var
-  x: Integer;
 begin
-  for x := x0 to x1 do PutPix(x, y, col);
+  if x0 <= x1 then FillRect(x0, y, x1, y, col);
+end;
+
+procedure DrawVLine(x, y0, y1: Integer; col: Byte);
+var
+  y: Integer;
+  off, xByte, cnt: Word;
+  m, keepM, vE, vO, sh: Byte;
+begin
+  if (x < 0) or (x >= 320) then Exit;
+  if y0 < 0 then y0 := 0;
+  if y1 > 199 then y1 := 199;
+  if y0 > y1 then Exit;
+  col := col and $0F;
+  cnt := Word(y1 - y0 + 1);
+  case gGfxMode of
+    GFX_TANDY320:
+      begin
+        xByte := Word(x shr 1);
+        off := gRowOff[y0] + xByte;
+        if (x and 1) = 0 then begin keepM := $0F; vE := col shl 4; end
+        else begin keepM := $F0; vE := col; end;
+        asm
+          mov  ax, 0B800h
+          mov  es, ax
+          mov  di, off
+          mov  cx, cnt
+          mov  dl, keepM
+          mov  dh, vE
+        @tv_lp:
+          mov  al, es:[di]
+          and  al, dl
+          or   al, dh
+          mov  es:[di], al
+          add  di, 2000h
+          jns  @tv_ok
+          sub  di, 7F60h
+        @tv_ok:
+          loop @tv_lp
+        end;
+      end;
+    GFX_EGA320:
+      begin
+        off := gEgaDrawOff + gRowOff[y0] + Word(x shr 3);
+        m := $80 shr (x and 7);
+        PortW[$3C4] := $0F02;
+        PortW[$3CE] := (Word(m) shl 8) or $08;
+        PortW[$3CE] := $0205;
+        asm
+          mov  ax, 0A000h
+          mov  es, ax
+          mov  di, off
+          mov  cx, cnt
+          mov  bl, col
+        @ev_loop:
+          mov  al, es:[di]
+          mov  es:[di], bl
+          add  di, 40
+          loop @ev_loop
+        end;
+        PortW[$3CE] := $0005;
+        PortW[$3CE] := $FF08;
+      end;
+    GFX_CGA4:
+      begin
+        xByte := Word(x shr 2);
+        off := gRowOff[y0] + xByte;
+        sh := (3 - (x and 3)) shl 1;
+        keepM := not ($03 shl sh);
+        if ((x + y0) and 1) = 0 then
+        begin
+          vE := Cga4Even[col] shl sh;
+          vO := Cga4Odd[col] shl sh;
+        end
+        else
+        begin
+          vE := Cga4Odd[col] shl sh;
+          vO := Cga4Even[col] shl sh;
+        end;
+        asm
+          mov  ax, 0B800h
+          mov  es, ax
+          mov  di, off
+          mov  cx, cnt
+          mov  bl, keepM
+          mov  dl, vE
+          mov  dh, vO
+        @cv_lp:
+          mov  al, es:[di]
+          and  al, bl
+          or   al, dl
+          mov  es:[di], al
+          xchg dl, dh
+          add  di, 2000h
+          cmp  di, 4000h
+          jb   @cv_ok
+          sub  di, 3FB0h
+        @cv_ok:
+          loop @cv_lp
+        end;
+      end;
+  else
+    for y := y0 to y1 do PutPix(x, y, col);
+  end;
 end;
 
 procedure DrawBox(x0, y0, x1, y1: Integer; col: Byte);
-var
-  y: Integer;
 begin
   DrawHLine(x0, x1, y0, col);
   DrawHLine(x0, x1, y1, col);
-  for y := y0 to y1 do
-  begin
-    PutPix(x0, y, col);
-    PutPix(x1, y, col);
-  end;
+  DrawVLine(x0, y0, y1, col);
+  DrawVLine(x1, y0, y1, col);
 end;
 
 procedure FillRect(x0, y0, x1, y1: Integer; col: Byte);
 var
   y, x, bx0, bx1, cnt: Integer;
   off: Word;
-  p, cE, cO, bE, bO: Byte;
+  p, cE, cO, bE, bO, lMask, rMask, keepM: Byte;
 begin
   if x0 < 0 then x0 := 0;
   if y0 < 0 then y0 := 0;
@@ -670,42 +920,92 @@ begin
     p := (col shl 4) or col;
     bx0 := (x0 + 1) shr 1;
     bx1 := (x1 - 1) shr 1;
-    for y := y0 to y1 do
+    if (x0 and 1) <> 0 then DrawVLine(x0, y0, y1, col);
+    if (x1 and 1) = 0 then DrawVLine(x1, y0, y1, col);
+    if bx1 >= bx0 then
     begin
-      if (x0 and 1) <> 0 then PutPix(x0, y, col);
-      if (x1 and 1) = 0 then PutPix(x1, y, col);
-      if bx1 >= bx0 then
-      begin
-        off := ((Word(y) and 3) shl 13) + (Word(y shr 2) * 160) + Word(bx0);
-        FillChar(Mem[$B800:off], Word(bx1 - bx0 + 1), p);
-      end;
+      cnt := bx1 - bx0 + 1;
+      for y := y0 to y1 do
+        FillChar(Mem[$B800 : gRowOff[y] + Word(bx0)], Word(cnt), p);
     end;
   end
   else if gGfxMode = GFX_EGA320 then
   begin
-    bx0 := (x0 + 7) shr 3;
-    bx1 := ((x1 + 1) shr 3) - 1;
+    bx0 := x0 shr 3;
+    bx1 := x1 shr 3;
+    lMask := $FF shr (x0 and 7);
+    rMask := Byte($FF shl (7 - (x1 and 7)));
+    PortW[$3C4] := $0F02;
+    cnt := y1 - y0 + 1;
+    if bx0 = bx1 then
+    begin
+      off := gEgaDrawOff + gRowOff[y0] + Word(bx0);
+      PortW[$3CE] := (Word(lMask and rMask) shl 8) or $08;
+      PortW[$3CE] := $0205;
+      asm
+        mov  ax, 0A000h
+        mov  es, ax
+        mov  di, off
+        mov  cx, cnt
+        mov  bl, col
+      @ef_one:
+        mov  al, es:[di]
+        mov  es:[di], bl
+        add  di, 40
+        loop @ef_one
+      end;
+      PortW[$3CE] := $0005;
+      PortW[$3CE] := $FF08;
+      Exit;
+    end;
+    if lMask <> $FF then
+    begin
+      off := gEgaDrawOff + gRowOff[y0] + Word(bx0);
+      PortW[$3CE] := (Word(lMask) shl 8) or $08;
+      PortW[$3CE] := $0205;
+      asm
+        mov  ax, 0A000h
+        mov  es, ax
+        mov  di, off
+        mov  cx, cnt
+        mov  bl, col
+      @ef_l:
+        mov  al, es:[di]
+        mov  es:[di], bl
+        add  di, 40
+        loop @ef_l
+      end;
+      Inc(bx0);
+    end;
+    if rMask <> $FF then
+    begin
+      off := gEgaDrawOff + gRowOff[y0] + Word(bx1);
+      PortW[$3CE] := (Word(rMask) shl 8) or $08;
+      PortW[$3CE] := $0205;
+      asm
+        mov  ax, 0A000h
+        mov  es, ax
+        mov  di, off
+        mov  cx, cnt
+        mov  bl, col
+      @ef_r:
+        mov  al, es:[di]
+        mov  es:[di], bl
+        add  di, 40
+        loop @ef_r
+      end;
+      Dec(bx1);
+    end;
+    PortW[$3CE] := $0005;
+    PortW[$3CE] := $FF08;
     if bx1 >= bx0 then
     begin
       cnt := bx1 - bx0 + 1;
-      PortW[$3C4] := $0F02;
       PortW[$3CE] := (Word(col) shl 8) or $00;
       PortW[$3CE] := $0F01;
-      PortW[$3CE] := $FF08;
       for y := y0 to y1 do
-      begin
-        off := gEgaDrawOff + Word(y) * 40 + Word(bx0);
-        FillChar(Mem[$A000:off], Word(cnt), $FF);
-      end;
+        FillChar(Mem[$A000 : gEgaDrawOff + gRowOff[y] + Word(bx0)], Word(cnt), $FF);
       PortW[$3CE] := $0001;
-    end;
-    for y := y0 to y1 do
-    begin
-      x := x0;
-      while (x <= x1) and (x < (bx0 shl 3)) do begin PutPix(x, y, col); Inc(x); end;
-      { A narrow box may hold no whole byte; then every pixel is drawn one by one }
-      if bx1 >= bx0 then x := (bx1 + 1) shl 3;
-      while x <= x1 do begin PutPix(x, y, col); Inc(x); end;
     end;
   end
   else if gGfxMode = GFX_CGA4 then
@@ -714,24 +1014,57 @@ begin
     cO := Cga4Odd[col];
     bE := (cE shl 6) or (cO shl 4) or (cE shl 2) or cO;
     bO := (cO shl 6) or (cE shl 4) or (cO shl 2) or cE;
-    bx0 := (x0 + 3) shr 2;
-    bx1 := ((x1 + 1) shr 2) - 1;
-    for y := y0 to y1 do
+    bx0 := x0 shr 2;
+    bx1 := x1 shr 2;
+    lMask := $FF shr ((x0 and 3) shl 1);
+    rMask := Byte($FF shl ((3 - (x1 and 3)) shl 1));
+    if bx0 = bx1 then
     begin
-      x := x0;
-      while (x <= x1) and (x < (bx0 shl 2)) do begin PutPix(x, y, col); Inc(x); end;
-      if bx1 >= bx0 then
+      lMask := lMask and rMask;
+      keepM := not lMask;
+      for y := y0 to y1 do
       begin
-        off := ((Word(y) and 1) shl 13) + (Word(y shr 1) * 80) + Word(bx0);
+        off := gRowOff[y] + Word(bx0);
         if (y and 1) = 0 then p := bE else p := bO;
-        FillChar(Mem[$B800:off], Word(bx1 - bx0 + 1), p);
-        x := (bx1 + 1) shl 2;
+        Mem[$B800:off] := (Mem[$B800:off] and keepM) or (p and lMask);
       end;
-      while x <= x1 do begin PutPix(x, y, col); Inc(x); end;
+      Exit;
+    end;
+    if lMask <> $FF then
+    begin
+      keepM := not lMask;
+      for y := y0 to y1 do
+      begin
+        off := gRowOff[y] + Word(bx0);
+        if (y and 1) = 0 then p := bE else p := bO;
+        Mem[$B800:off] := (Mem[$B800:off] and keepM) or (p and lMask);
+      end;
+      Inc(bx0);
+    end;
+    if rMask <> $FF then
+    begin
+      keepM := not rMask;
+      for y := y0 to y1 do
+      begin
+        off := gRowOff[y] + Word(bx1);
+        if (y and 1) = 0 then p := bE else p := bO;
+        Mem[$B800:off] := (Mem[$B800:off] and keepM) or (p and rMask);
+      end;
+      Dec(bx1);
+    end;
+    if bx1 >= bx0 then
+    begin
+      cnt := bx1 - bx0 + 1;
+      for y := y0 to y1 do
+      begin
+        if (y and 1) = 0 then p := bE else p := bO;
+        FillChar(Mem[$B800 : gRowOff[y] + Word(bx0)], Word(cnt), p);
+      end;
     end;
   end
   else
-    for y := y0 to y1 do DrawHLine(x0, x1, y, col);
+    for y := y0 to y1 do
+      for x := x0 to x1 do PutPix(x, y, col);
 end;
 
 procedure GfxClear(col: Byte);
@@ -791,10 +1124,7 @@ begin
         if (x0 and 1) <> 0 then PutPix(x0, y, col);
         if (x1 and 1) = 0 then PutPix(x1, y, col);
         if bx1 >= bx0 then
-        begin
-          off := ((Word(y) and 3) shl 13) + (Word(y shr 2) * 160) + Word(bx0);
-          FillChar(Mem[$B800:off], Word(bx1 - bx0 + 1), p);
-        end;
+          FillChar(Mem[$B800 : gRowOff[y] + Word(bx0)], Word(bx1 - bx0 + 1), p);
         Inc(y, 4);
       end;
       if pass < 3 then GfxWaitTicks(1);
@@ -817,9 +1147,8 @@ begin
         while (x <= x1) and (x < (bx0 shl 2)) do begin PutPix(x, y, col); Inc(x); end;
         if bx1 >= bx0 then
         begin
-          off := ((Word(y) and 1) shl 13) + (Word(y shr 1) * 80) + Word(bx0);
           if (y and 1) = 0 then p := bE else p := bO;
-          FillChar(Mem[$B800:off], Word(bx1 - bx0 + 1), p);
+          FillChar(Mem[$B800 : gRowOff[y] + Word(bx0)], Word(bx1 - bx0 + 1), p);
           x := (bx1 + 1) shl 2;
         end;
         while x <= x1 do begin PutPix(x, y, col); Inc(x); end;
@@ -930,14 +1259,21 @@ end;
 procedure VenetianBlit(yStart: Integer; h: Word);
 var
   pass, y: Word;
+  sy: Integer;
 begin
   for pass := 0 to 3 do
   begin
     y := pass;
     while y < h do
     begin
-      Move(gImgBuf^[y * 160], gPairBuf[0], 160);
-      BlitPairScanline(yStart + Integer(y));
+      sy := yStart + Integer(y);
+      if (gGfxMode = GFX_TANDY320) and (sy >= 0) and (sy < 200) then
+        Move(gImgBuf^[y * 160], Mem[$B800 : gRowOff[sy]], 160)
+      else
+      begin
+        Move(gImgBuf^[y * 160], gPairBuf[0], 160);
+        BlitPairScanline(sy);
+      end;
       Inc(y, 4);
     end;
     if (pass < 3) and (not gGfxNoWait) and (not gPlayActive) then
@@ -990,18 +1326,242 @@ begin
   end;
 end;
 
+{ ---- Fast 1-bit scanline blitters (gPairBuf[0..nBytes-1] -> VRAM) ---- }
+
+{ Expects EGA already in Write Mode 2 with GC index 08h selected ($3CF = Bit Mask) }
+procedure Blit1BitRowEga(vOff, nBytes: Word; fg: Byte); assembler;
+asm
+  cld
+  mov  cx, nBytes
+  jcxz @done
+  mov  ax, 0A000h
+  mov  es, ax
+  mov  di, vOff
+  mov  si, Offset gPairBuf
+  mov  dx, 03CFh
+  mov  bl, fg
+@lp:
+  lodsb
+  or   al, al
+  jz   @sk
+  out  dx, al
+  mov  al, es:[di]
+  mov  es:[di], bl
+@sk:
+  inc  di
+  loop @lp
+@done:
+end;
+
+procedure Blit1BitRowCga4(vOff, nBytes: Word; colByte: Byte); assembler;
+asm
+  cld
+  mov  cx, nBytes
+  jcxz @done
+  mov  ax, 0B800h
+  mov  es, ax
+  mov  di, vOff
+  mov  si, Offset gPairBuf
+  mov  dl, colByte
+  mov  dh, dl
+  push bp
+@lp:
+  lodsb
+  or   al, al
+  jz   @sk
+  xor  ah, ah
+  add  ax, ax
+  add  ax, Offset gCgaKeepW
+  mov  bp, ax
+  mov  ax, es:[di]
+  xor  ax, dx
+  and  ax, ds:[bp]
+  xor  ax, dx
+  mov  es:[di], ax
+@sk:
+  add  di, 2
+  loop @lp
+  pop  bp
+@done:
+end;
+
+procedure Blit1BitRowTandy(vOff, nBytes: Word; fg: Byte); assembler;
+asm
+  cld
+  mov  cx, nBytes
+  jcxz @done
+  mov  ax, 0B800h
+  mov  es, ax
+  mov  di, vOff
+  mov  si, Offset gPairBuf
+  mov  dl, fg
+  and  dl, 0Fh
+  mov  dh, dl
+  shl  dh, 1
+  shl  dh, 1
+  shl  dh, 1
+  shl  dh, 1
+  or   dl, dh
+  mov  dh, dl
+  push bp
+@lp:
+  lodsb
+  or   al, al
+  jz   @sk4
+  mov  bl, al
+  { High nibble -> pixels 0..3 -> es:[di] (word) }
+  shr  al, 1
+  shr  al, 1
+  shr  al, 1
+  and  al, 1Eh
+  jz   @lo
+  xor  ah, ah
+  add  ax, Offset gTandyKeep4
+  mov  bp, ax
+  mov  ax, es:[di]
+  xor  ax, dx
+  and  ax, ds:[bp]
+  xor  ax, dx
+  mov  es:[di], ax
+@lo:
+  { Low nibble -> pixels 4..7 -> es:[di+2] (word) }
+  mov  al, bl
+  and  al, 0Fh
+  jz   @sk4
+  shl  al, 1
+  xor  ah, ah
+  add  ax, Offset gTandyKeep4
+  mov  bp, ax
+  mov  ax, es:[di+2]
+  xor  ax, dx
+  and  ax, ds:[bp]
+  xor  ax, dx
+  mov  es:[di+2], ax
+@sk4:
+  add  di, 4
+  loop @lp
+  pop  bp
+@done:
+end;
+
 procedure DrawText(x, y: Integer; const s: string; fg: Byte);
 var
-  i, step: Integer;
+  i, step, len, maxLen, r0, r1, row, curY: Integer;
+  bx0, nBytes, vOff: Word;
+  c, xShift, cE, cO, bE, bO, colB: Byte;
 begin
   { CGA 160x100 has 2x2 pixels so skip tiny 8x8 body text; 320px modes have crisp 40-col text }
   if gGfxMode = GFX_CGA16 then Exit;
-  if gGfxMode = GFX_TANDY160 then step := 16 else step := 8;
-  for i := 1 to Length(s) do
+  len := Length(s);
+  if len = 0 then Exit;
+  if (gGfxMode = GFX_TANDY160) or (x < 0) then
   begin
-    if x + step > 320 then Break;
-    DrawChar8x8(x, y, s[i], fg);
-    Inc(x, step);
+    if gGfxMode = GFX_TANDY160 then step := 16 else step := 8;
+    for i := 1 to len do
+    begin
+      if x + step > 320 then Break;
+      DrawChar8x8(x, y, s[i], fg);
+      Inc(x, step);
+    end;
+    Exit;
+  end;
+  if (x > 312) or (y > 199) or (y + 7 < 0) then Exit;
+  maxLen := (320 - x) shr 3;
+  if len > maxLen then len := maxLen;
+  if len <= 0 then Exit;
+  r0 := 0; r1 := 7;
+  if y < 0 then r0 := -y;
+  if y + 7 > 199 then r1 := 199 - y;
+  fg := fg and $0F;
+
+  for i := 1 to len do
+  begin
+    c := Ord(s[i]);
+    if (c >= 32) and (c <= 127) then gLineBuf[i - 1] := c else gLineBuf[i - 1] := 32;
+  end;
+  bx0 := Word(x shr 3);
+  xShift := Byte(x and 7);
+
+  if gGfxMode = GFX_EGA320 then
+  begin
+    PortW[$3C4] := $0F02;
+    PortW[$3CE] := $0205;
+    Port[$3CE] := $08;
+  end
+  else if gGfxMode = GFX_CGA4 then
+  begin
+    cE := Cga4Even[fg];
+    cO := Cga4Odd[fg];
+    bE := (cE shl 6) or (cO shl 4) or (cE shl 2) or cO;
+    bO := (cO shl 6) or (cE shl 4) or (cO shl 2) or cE;
+  end;
+
+  for row := r0 to r1 do
+  begin
+    { Build 1-bit scanline for this 8x8 row from IBM ROM BIOS font at $F000:$FA6E }
+    if xShift = 0 then
+    begin
+      for i := 0 to len - 1 do
+        gPairBuf[i] := Mem[$F000 : $FA6E + (Word(gLineBuf[i]) shl 3) + Word(row)];
+      nBytes := Word(len);
+    end
+    else
+    begin
+      asm
+        cld
+        mov  ax, 0F000h
+        mov  es, ax
+        mov  si, Offset gLineBuf
+        mov  di, Offset gPairBuf
+        mov  cl, xShift
+        mov  ch, Byte ptr len
+        xor  dx, dx
+      @r8_lp:
+        lodsb
+        xor  ah, ah
+        shl  ax, 1
+        shl  ax, 1
+        shl  ax, 1
+        add  ax, 0FA6Eh
+        add  ax, row
+        mov  bx, ax
+        mov  ah, es:[bx]
+        xor  al, al
+        shr  ax, cl
+        or   dx, ax
+        mov  [di], dh
+        inc  di
+        mov  dh, dl
+        xor  dl, dl
+        dec  ch
+        jnz  @r8_lp
+        or   dh, dh
+        jz   @r8_dn
+        mov  [di], dh
+        inc  di
+      @r8_dn:
+        sub  di, Offset gPairBuf
+        mov  nBytes, di
+      end;
+    end;
+    curY := y + row;
+    case gGfxMode of
+      GFX_EGA320:
+        Blit1BitRowEga(gEgaDrawOff + gRowOff[curY] + bx0, nBytes, fg);
+      GFX_CGA4:
+        begin
+          if (curY and 1) = 0 then colB := bE else colB := bO;
+          Blit1BitRowCga4(gRowOff[curY] + (bx0 shl 1), nBytes, colB);
+        end;
+      GFX_TANDY320:
+        Blit1BitRowTandy(gRowOff[curY] + (bx0 shl 2), nBytes, fg);
+    end;
+  end;
+
+  if gGfxMode = GFX_EGA320 then
+  begin
+    PortW[$3CE] := $0005;
+    PortW[$3CE] := $FF08;
   end;
 end;
 
@@ -1045,13 +1605,231 @@ end;
 
 procedure GfxText57(x, y: Integer; const s: string; fg: Byte);
 var
-  i: Integer;
+  i, len, maxLen, r0, r1, row, curY: Integer;
+  bx0, nBytes, vOff, fontOff: Word;
+  xShift, cE, cO, bE, bO, colB, fgBoth, lenB: Byte;
 begin
-  for i := 1 to Length(s) do
+  len := Length(s);
+  if len = 0 then Exit;
+  if (x < 0) or ((gGfxMode <> GFX_TANDY320) and
+     (gGfxMode <> GFX_CGA4) and (gGfxMode <> GFX_EGA320)) then
   begin
-    if x + 5 > 320 then Break;
-    DrawChar57(x, y, s[i], fg);
-    Inc(x, 6);
+    for i := 1 to len do
+    begin
+      if x + 5 > 320 then Break;
+      DrawChar57(x, y, s[i], fg);
+      Inc(x, 6);
+    end;
+    Exit;
+  end;
+  if (x > 315) or (y > 199) or (y + 6 < 0) then Exit;
+  maxLen := ((315 - x) div 6) + 1;
+  if len > maxLen then len := maxLen;
+  if len <= 0 then Exit;
+  r0 := 0; r1 := 6;
+  if y < 0 then r0 := -y;
+  if y + 6 > 199 then r1 := 199 - y;
+  fg := fg and $0F;
+  lenB := Byte(len);
+
+  { Convert s[1..len] once to 0..95 glyph indices in DS:gLineBuf }
+  asm
+    cld
+    push ds
+    mov  ax, ds
+    mov  es, ax
+    mov  di, Offset gLineBuf
+    lds  si, s
+    inc  si
+    xor  ch, ch
+    mov  cl, lenB
+  @cv_lp:
+    lodsb
+    sub  al, 32
+    cmp  al, 96
+    jb   @cv_ok
+    xor  al, al
+  @cv_ok:
+    stosb
+    loop @cv_lp
+    pop  ds
+  end;
+
+  if gGfxMode = GFX_TANDY320 then
+  begin
+    fgBoth := (fg shl 4) or fg;
+    bx0 := Word(x shr 1);
+    if (x and 1) = 0 then
+    begin
+      { Fast row-major XLAT + 16-bit XOR/AND/XOR renderer for even X (3 bytes/char) }
+      for row := r0 to r1 do
+      begin
+        vOff := gRowOff[y + row] + bx0;
+        fontOff := Ofs(gFont57Row) + Word(row) * 96;
+        asm
+          cld
+          mov  ax, 0B800h
+          mov  es, ax
+          mov  di, vOff
+          mov  si, Offset gLineBuf
+          mov  bx, fontOff
+          xor  ch, ch
+          mov  cl, lenB
+          mov  dl, fgBoth
+          mov  dh, dl
+          push bp
+        @te_ch:
+          lodsb
+          xlat
+          or   al, al
+          jz   @te_nx
+          shr  al, 1
+          xor  ah, ah
+          add  ax, Offset gTandyMaskE
+          mov  bp, ax
+          mov  ax, es:[di]
+          xor  ax, dx
+          and  ax, ds:[bp]
+          xor  ax, dx
+          mov  es:[di], ax
+          cmp  Byte ptr ds:[bp+2], 0FFh
+          je   @te_nx
+          mov  al, es:[di+2]
+          xor  al, dl
+          and  al, 0Fh
+          xor  al, dl
+          mov  es:[di+2], al
+        @te_nx:
+          add  di, 3
+          loop @te_ch
+          pop  bp
+        end;
+      end;
+    end
+    else
+    begin
+      { Fast row-major XLAT + 16-bit XOR/AND/XOR renderer for odd X (3 bytes/char) }
+      for row := r0 to r1 do
+      begin
+        vOff := gRowOff[y + row] + bx0;
+        fontOff := Ofs(gFont57Row) + Word(row) * 96;
+        asm
+          cld
+          mov  ax, 0B800h
+          mov  es, ax
+          mov  di, vOff
+          mov  si, Offset gLineBuf
+          mov  bx, fontOff
+          xor  ch, ch
+          mov  cl, lenB
+          mov  dl, fgBoth
+          mov  dh, dl
+          push bp
+        @to_ch:
+          lodsb
+          xlat
+          or   al, al
+          jz   @to_nx
+          shr  al, 1
+          xor  ah, ah
+          add  ax, Offset gTandyMaskO
+          mov  bp, ax
+          cmp  Byte ptr ds:[bp], 0FFh
+          je   @to_w
+          mov  al, es:[di]
+          xor  al, dl
+          and  al, 0F0h
+          xor  al, dl
+          mov  es:[di], al
+        @to_w:
+          mov  ax, es:[di+1]
+          xor  ax, dx
+          and  ax, ds:[bp+1]
+          xor  ax, dx
+          mov  es:[di+1], ax
+        @to_nx:
+          add  di, 3
+          loop @to_ch
+          pop  bp
+        end;
+      end;
+    end;
+    Exit;
+  end;
+
+  { Shared 1-bit scanline packer + hardware blitter for EGA320 and CGA4 }
+  bx0 := Word(x shr 3);
+  xShift := Byte(x and 7);
+  if gGfxMode = GFX_EGA320 then
+  begin
+    PortW[$3C4] := $0F02;
+    PortW[$3CE] := $0205;
+    Port[$3CE] := $08;
+  end
+  else
+  begin
+    cE := Cga4Even[fg];
+    cO := Cga4Odd[fg];
+    bE := (cE shl 6) or (cO shl 4) or (cE shl 2) or cO;
+    bO := (cO shl 6) or (cE shl 4) or (cO shl 2) or cE;
+  end;
+
+  for row := r0 to r1 do
+  begin
+    fontOff := Ofs(gFont57Row) + Word(row) * 96;
+    asm
+      cld
+      mov  ax, ds
+      mov  es, ax
+      mov  si, Offset gLineBuf
+      mov  di, Offset gPairBuf
+      mov  bx, fontOff
+      mov  cl, xShift
+      mov  ch, lenB
+      xor  dx, dx
+    @pk_lp:
+      lodsb
+      xlat
+      or   al, al
+      jz   @pk_adv
+      mov  ah, al
+      xor  al, al
+      shr  ax, cl
+      or   dx, ax
+    @pk_adv:
+      add  cl, 6
+      cmp  cl, 8
+      jb   @pk_nx
+      mov  al, dh
+      stosb
+      mov  dh, dl
+      xor  dl, dl
+      sub  cl, 8
+    @pk_nx:
+      dec  ch
+      jnz  @pk_lp
+      or   dh, dh
+      jz   @pk_dn
+      mov  al, dh
+      stosb
+    @pk_dn:
+      sub  di, Offset gPairBuf
+      mov  nBytes, di
+    end;
+    curY := y + row;
+    if gGfxMode = GFX_EGA320 then
+      Blit1BitRowEga(gEgaDrawOff + gRowOff[curY] + bx0, nBytes, fg)
+    else
+    begin
+      if (curY and 1) = 0 then colB := bE else colB := bO;
+      Blit1BitRowCga4(gRowOff[curY] + (bx0 shl 1), nBytes, colB);
+    end;
+  end;
+
+  if gGfxMode = GFX_EGA320 then
+  begin
+    PortW[$3CE] := $0005;
+    PortW[$3CE] := $FF08;
   end;
 end;
 
@@ -1214,8 +1992,7 @@ end;
 procedure DrawArtAt(id: Word; yStart: Integer);
 var
   idx: Integer;
-  w, h, y, pairs, pos, cnt, k: Word;
-  cmd, v: Byte;
+  w, h, y, srcOff: Word;
   useBuf: Boolean;
 begin
   idx := FindEntry(id);
@@ -1223,32 +2000,54 @@ begin
   w := gGfxDir[idx].W;
   h := gGfxDir[idx].H;
   if (w <> 320) or (gGfxDir[idx].Flags <> 0) then Exit;
-  pairs := w shr 1; { 160 packed pixel pairs per scanline }
-  useBuf := (gImgBuf <> nil) and (h <= 160);
+  useBuf := (gImgBuf <> nil) and (h <= 160) and (gGfxMode <> GFX_EGA320);
   if useBuf and (yStart >= 10) then GfxShowBusy(True);
   IoSeek(gGfxDir[idx].Off);
   for y := 0 to h - 1 do
   begin
-    pos := 0;
-    while pos < pairs do
-    begin
-      cmd := IoByte;
-      if (cmd and $80) <> 0 then
-      begin
-        cnt := (cmd and $7F) + 2;
-        v := IoByte;
-        if pos + cnt > pairs then cnt := pairs - pos;
-        FillChar(gPairBuf[pos], cnt, v);
-        Inc(pos, cnt);
-      end
-      else
-      begin
-        cnt := (cmd and $7F) + 1;
-        if pos + cnt > pairs then cnt := pairs - pos;
-        for k := 0 to cnt - 1 do
-          gPairBuf[pos + k] := IoByte;
-        Inc(pos, cnt);
-      end;
+    if gIoLen - gIoPos < 164 then IoEnsure(164);
+    srcOff := Ofs(gIoBuf) + gIoPos;
+    asm
+      cld
+      mov  ax, ds
+      mov  es, ax
+      mov  si, srcOff
+      mov  di, Offset gPairBuf
+      mov  dx, Offset gPairBuf + 160
+    @ar_lp:
+      cmp  di, dx
+      jae  @ar_dn
+      lodsb
+      test al, 80h
+      jz   @ar_lit
+      and  al, 7Fh
+      xor  ah, ah
+      add  ax, 2
+      mov  cx, dx
+      sub  cx, di
+      cmp  ax, cx
+      jbe  @ar_rk
+      mov  ax, cx
+    @ar_rk:
+      mov  cx, ax
+      lodsb
+      rep  stosb
+      jmp  @ar_lp
+    @ar_lit:
+      xor  ah, ah
+      inc  ax
+      mov  cx, dx
+      sub  cx, di
+      cmp  ax, cx
+      jbe  @ar_lk
+      mov  ax, cx
+    @ar_lk:
+      mov  cx, ax
+      rep  movsb
+      jmp  @ar_lp
+    @ar_dn:
+      sub  si, Offset gIoBuf
+      mov  gIoPos, si
     end;
     if useBuf then Move(gPairBuf[0], gImgBuf^[y * 160], 160)
     else BlitPairScanline(yStart + Integer(y));
@@ -1262,9 +2061,8 @@ end;
 
 procedure DrawDynamicMapImage(yStart: Integer; fast: Boolean);
 var
-  idx: Integer;
-  h, y, pos, cnt, k: Word;
-  cmd, v, c1, c2: Byte;
+  idx, sy: Integer;
+  h, y, srcOff: Word;
   useBuf: Boolean;
 begin
   idx := FindEntry(GFX_MAP);
@@ -1275,49 +2073,88 @@ begin
     { Instant single-pass blit from cached RAM map buffer when changing highlighted realm }
     for y := 0 to h - 1 do
     begin
-      Move(gImgBuf^[y * 160], gPairBuf[0], 160);
-      BlitPairScanline(yStart + Integer(y));
+      sy := yStart + Integer(y);
+      if (gGfxMode = GFX_TANDY320) and (sy >= 0) and (sy < 200) then
+        Move(gImgBuf^[y * 160], Mem[$B800 : gRowOff[sy]], 160)
+      else
+      begin
+        Move(gImgBuf^[y * 160], gPairBuf[0], 160);
+        BlitPairScanline(sy);
+      end;
     end;
     Exit;
   end;
-  useBuf := (gImgBuf <> nil) and (h <= 160);
+  useBuf := (gImgBuf <> nil) and (h <= 160) and (gGfxMode <> GFX_EGA320);
   if useBuf and (yStart >= 10) then GfxShowBusy(True);
   IoSeek(gGfxDir[idx].Off);
   for y := 0 to h - 1 do
   begin
-    pos := 0;
-    while pos < 320 do
-    begin
-      cmd := IoByte;
-      if (cmd and $80) <> 0 then
-      begin
-        cnt := (cmd and $7F) + 2;
-        v := IoByte;
-        if v <= 36 then v := gProvCol[v] else v := 0;
-        if pos + cnt > 320 then cnt := 320 - pos;
-        FillChar(gLineBuf[pos], cnt, v);
-        Inc(pos, cnt);
-      end
-      else
-      begin
-        cnt := (cmd and $7F) + 1;
-        if pos + cnt > 320 then cnt := 320 - pos;
-        for k := 0 to cnt - 1 do
-        begin
-          v := IoByte;
-          if v <= 36 then gLineBuf[pos + k] := gProvCol[v] else gLineBuf[pos + k] := 0;
-        end;
-        Inc(pos, cnt);
-      end;
+    if gIoLen - gIoPos < 328 then IoEnsure(328);
+    srcOff := Ofs(gIoBuf) + gIoPos;
+    asm
+      cld
+      mov  ax, ds
+      mov  es, ax
+      mov  si, srcOff
+      mov  di, Offset gLineBuf
+      mov  dx, Offset gLineBuf + 320
+      mov  bx, Offset gProvCol
+    @mr_lp:
+      cmp  di, dx
+      jae  @mr_dn
+      lodsb
+      test al, 80h
+      jz   @mr_lit
+      and  al, 7Fh
+      xor  ah, ah
+      add  ax, 2
+      mov  cx, dx
+      sub  cx, di
+      cmp  ax, cx
+      jbe  @mr_rk
+      mov  ax, cx
+    @mr_rk:
+      mov  cx, ax
+      lodsb
+      xlat
+      rep  stosb
+      jmp  @mr_lp
+    @mr_lit:
+      xor  ah, ah
+      inc  ax
+      mov  cx, dx
+      sub  cx, di
+      cmp  ax, cx
+      jbe  @mr_lk
+      mov  ax, cx
+    @mr_lk:
+      mov  cx, ax
+    @mr_ll:
+      lodsb
+      xlat
+      stosb
+      loop @mr_ll
+      jmp  @mr_lp
+    @mr_dn:
+      sub  si, Offset gIoBuf
+      mov  gIoPos, si
+      { Pack 320 palette bytes in gLineBuf -> 160 nibble pairs in gPairBuf }
+      mov  si, Offset gLineBuf
+      mov  di, Offset gPairBuf
+      mov  cx, 160
+    @mp_lp:
+      lodsw
+      shl  al, 1
+      shl  al, 1
+      shl  al, 1
+      shl  al, 1
+      or   al, ah
+      stosb
+      loop @mp_lp
     end;
-    for k := 0 to 159 do
-    begin
-      c1 := gLineBuf[k shl 1];
-      c2 := gLineBuf[(k shl 1) + 1];
-      gPairBuf[k] := (c1 shl 4) or c2;
-    end;
-    if useBuf then Move(gPairBuf[0], gImgBuf^[y * 160], 160)
-    else BlitPairScanline(yStart + Integer(y));
+    if (gImgBuf <> nil) and (h <= 160) then
+      Move(gPairBuf[0], gImgBuf^[y * 160], 160);
+    if not useBuf then BlitPairScanline(yStart + Integer(y));
   end;
   if useBuf then
   begin
