@@ -44,10 +44,10 @@
   }
 
   // A group of options where exactly one is in force.
-  function options(title, key, current, opts, act, field) {
+  function options(title, key, current, opts, act, field, disabled = false) {
     const id = K.uid();
     return `<h2 class="group-title" id="${id}">${esc(title)}</h2><div role="group" aria-labelledby="${id}"><div role="list" class="choices">${opts.map(([val, label, note]) => choice({
-      key: key(), label, note, act, a: field, b: val, selected: val === current, toggle: true, cls: "opt",
+      key: key(), label, note, act, a: field, b: val, selected: val === current, toggle: true, disabled, cls: "opt",
     })).join("")}</div></div>`;
   }
 
@@ -211,7 +211,7 @@
       return doorPage(ui, {
         title: "Granary and festival", who, status: granStatus,
         body: `${blockadeBanner}${fullGranaryBanner}${marketBanner}<h2 class="group-title">Storehouses and relief</h2><div role="list" class="choices">
-          ${choice({ key: key(), label: "Build public granaries", note: builtGran ? "New granaries were already built this year." : maxGran ? "Public granaries have reached their fullest extent." : `${int(p.granary_build_coin || 40)} ${p.currency_name} and 1.5 timber. Adds +${kilo(p.granary_build_gain || 60)} grain storage apart from other public works, with modest upkeep.`, act: "domestic", a: "build_granaries", disabled: builtGran || maxGran, cls: "opt" })}
+          ${choice({ key: key(), label: "Build public granaries", note: builtGran ? "New granaries were already built this year." : maxGran ? "Public granaries have reached their fullest extent." : `${int(p.granary_build_coin || 40)} ${p.currency_name}${p.forests < 16 ? " plus imported timber surcharge" : " and 1.5 timber"}. Adds +${kilo(p.granary_build_gain || 60)} grain storage apart from other public works, with modest upkeep.`, act: "domestic", a: "build_granaries", disabled: builtGran || maxGran, cls: "opt" })}
           ${choice({ key: key(), label: "Hold a festival", note: used(p, "festival") ? "Held this year." : "55 coin and 12k grain. Restores civic spirit and eases servile unrest.", act: "domestic", a: "festival", disabled: used(p, "festival"), cls: "opt" })}
         </div><h2 class="group-title">Sell excess grain</h2><div role="list" class="choices">
           ${choice({ key: key(), label: "Sell 20k grain", note: sellNote(20, p.grain_sell_20_coin), act: "sellGrain", a: 20, disabled: tightBlockade || p.grain_stores < 1, cls: "opt" })}
@@ -339,10 +339,13 @@
   const canSend = (p, bySea) => bySea ? Math.min(p.home_troops, p.home_fleet * p.soldiers_per_ship) : p.home_troops;
 
   function troopSteps(home, limit = home) {
+    const cap = Math.min(home, limit);
     const r = (v) => Math.max(1000, Math.floor(v / 500) * 500);
-    const steps = [["A quarter", r(home / 4)], ["Half", r(home / 2)], ["Most", r(home * 0.75)], limit < home ? ["All we can carry", limit] : ["All", home]];
+    const steps = cap < home
+      ? [["Minimum", 1000], ["Half we can carry", r(cap / 2)], ["Most we can carry", r(cap * 0.75)], ["All we can carry", cap]]
+      : [["A quarter", r(home / 4)], ["Half", r(home / 2)], ["Most", r(home * 0.75)], ["All", home]];
     const seen = new Set();
-    return steps.filter(([, v]) => v >= 1000 && v <= limit && !seen.has(v) && seen.add(v));
+    return steps.filter(([, v]) => v >= 1000 && v <= cap && !seen.has(v) && seen.add(v));
   }
 
   // need is how many ships it takes to carry the army.
@@ -457,9 +460,9 @@
             ${choice({ key: key(), label: "Strengthen the fortifications", note: used(p, "fortify") ? "Strengthened this year." : fortMaxed ? "The walls and border forts are already formidable." : `45 coin. The walls are ${words.forts(p.fortifications)} now.`, act: "military", a: "fortify", disabled: used(p, "fortify") || fortMaxed, cls: "opt" })}
           </div>
           ${options("How long soldiers serve", key, p.service_term, [
-            ["short_term", "Four years", "Cheap levies who go home after four years and never become veterans."],
-            ["career", "Twenty-five years", "Professionals. Dearer to raise and keep, but they grow into veterans."],
-          ], "military", "service_term")}
+            ["short_term", "Four years", used(p, "service_term") ? "Already changed this year." : "Cheap levies who go home after four years and never become veterans."],
+            ["career", "Twenty-five years", used(p, "service_term") ? "Already changed this year." : "Professionals. Dearer to raise and keep, but they grow into veterans."],
+          ], "military", "service_term", used(p, "service_term"))}
           <p class="sentence soft">${int(p.short_term_troops)} now serve short terms and ${int(p.career_troops)} are career soldiers.</p>`,
       });
     }
@@ -905,6 +908,8 @@
       });
     }
 
+    const stateShare = (p.faith_shares || []).find((f) => f.is_state)?.share_pct ?? 100;
+    const alreadyUnified = stateShare >= 98;
     const stanceWords = { patronize: "Supporting the temples", balanced: "Keeping a respectful distance", restrain: "Restraining the priests" };
     return doorPage(ui, {
       title: "The temple", who: `${p.priesthood_name}. ${p.state_religion_name}.`, status,
@@ -916,9 +921,9 @@
         ${req && req.accepted ? `<div class="said"><strong>Sworn mandate: ${esc(req.title)}.</strong> ${esc(plainDesc(req.description))} ${req.years_left} ${req.years_left === 1 ? "year" : "years"} left to fulfil it.</div>` : ""}
         <div role="list" class="choices">
           ${choice({ key: key(), label: "Give to the temples", note: done("temple_donate") ? "Given this year." : "35 coin. Pleases the priests and steadies the people.", act: "religion", a: "donate", disabled: done("temple_donate"), cls: "opt" })}
-          ${choice({ key: key(), label: "Build a great temple", note: done("temple_project") ? "Begun this year." : "85 coin and timber. A lasting work that greatly pleases the priests.", act: "religion", a: "project", disabled: done("temple_project"), cls: "opt" })}
+          ${choice({ key: key(), label: "Build a great temple", note: done("temple_project") ? "Begun this year." : `85 coin${p.forests < 17 ? " plus imported timber surcharge" : " and timber"}. A lasting work that greatly pleases the priests.`, act: "religion", a: "project", disabled: done("temple_project"), cls: "opt" })}
           ${choice({ key: key(), label: "Hold sacred rites", note: rites ? "Held this year." : "25 coin and 6k grain. Heartens the army and calms fear of bad seasons.", act: "religion", a: "rites", disabled: rites, cls: "opt" })}
-          ${choice({ key: key(), label: "Send out missionaries", note: done("missionary") ? "Sent this year." : `45 coin. Slowly wins other faiths over to ${p.state_religion_short}.`, act: "religion", a: "missionary", disabled: done("missionary"), cls: "opt" })}
+          ${choice({ key: key(), label: "Send out missionaries", note: done("missionary") ? "Sent this year." : alreadyUnified ? "The realm is already united in our state faith." : `45 coin. Slowly wins other faiths over to ${p.state_religion_short}.`, act: "religion", a: "missionary", disabled: done("missionary") || alreadyUnified, cls: "opt" })}
           ${choice({ key: key(), label: "The throne and the temple", note: `${stanceWords[p.religious_policy] || ""}.`, act: "sub", a: "stance", cls: "opt" })}
           ${adoptable.map((f) => sureChoice({ key: key(), label: `Adopt ${f.short_name} as the state faith`, note: `${Math.round(f.share_pct)} in every hundred already follow it. A great upheaval.`, act: "religion", a: "adopt", b: f.religion_id, cls: "opt" }, `adopt:${f.religion_id}`)).join("")}
         </div>`,

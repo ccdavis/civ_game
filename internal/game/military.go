@@ -3465,6 +3465,9 @@ func LaunchPlayerCampaign(
 	transitID string,
 	forcePassage bool,
 ) (bool, string) {
+	if !slices.Contains([]string{"raid", "conquer_border", "besiege_capital", "naval_raid"}, objective) {
+		return false, "Invalid campaign objective (must be raid, conquer_border, besiege_capital, or naval_raid)."
+	}
 	player := world.Nations[world.PlayerID]
 	target := world.Nations[targetID]
 	if target == nil || !target.Alive {

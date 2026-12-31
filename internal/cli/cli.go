@@ -421,7 +421,14 @@ func (c *CLI) printBanner(w *game.WorldState, p *game.Nation) {
 	case "returning":
 		locTxt = c.Style.Gold("On Return Road to Capital (Deputy Governing)")
 	default:
-		locTxt = c.Style.Red(fmt.Sprintf("On Campaign [%s] (Deputy Governing %s)", p.RulerLocation, p.Capital))
+		campTarget := p.RulerLocation
+		for _, cp := range w.Campaigns {
+			if cp.ID == p.RulerLocation && w.Nations[cp.DefenderID] != nil {
+				campTarget = "vs " + w.Nations[cp.DefenderID].ShortName
+				break
+			}
+		}
+		locTxt = c.Style.Red(fmt.Sprintf("On Campaign %s (Deputy Governing %s)", campTarget, p.Capital))
 	}
 
 	c.printf("  %s | %s | Climate: %s | Weather: %s\n",
@@ -548,7 +555,10 @@ func (c *CLI) fieldCampMenu(w *game.WorldState, p *game.Nation) string {
 				}
 				printReturnMenu()
 			case "q", "t":
-				return c.leave(w, choice)
+				if out := c.leave(w, choice); out != "" {
+					return out
+				}
+				printReturnMenu()
 			}
 		}
 	}
@@ -572,6 +582,14 @@ func (c *CLI) fieldCampMenu(w *game.WorldState, p *game.Nation) string {
 		}
 		c.printf("  Active Campaign %s: %s troops%s vs %s (%s, progress %.0f%%, Supply %.0f%% [%s]).\n",
 			camp.ID, game.FormatComma(camp.TroopsCommitted), mountedCamp, dfn.ShortName, game.FormatObjective(camp.Objective), camp.Progress, supLevel, supMode)
+		if camp.DeadOfSickness > 0 {
+			c.println(c.Style.Gold(fmt.Sprintf("  Sickness in camp has killed %s soldiers since the host set out.", game.FormatComma(camp.DeadOfSickness))))
+		}
+		if supLevel < 38.0 {
+			c.println(c.Style.Red("  *** CRITICAL SHORTAGE: Provisions are nearly exhausted; soldiers risk starvation and desertion unless supply lines are secured or the host forages [s]! ***"))
+		} else if supLevel < 65.0 {
+			c.println(c.Style.Gold("  Warning: Provisions are running thin; consider switching to Forage [s] or relieving sea lanes."))
+		}
 		c.println("  [1] Stay with the Army & Press the Campaign (you command Round 1 of battles)")
 		c.printf("  [2] Ride Home to %s (leave army to %s; govern directly next year)\n", p.Capital, camp.GeneralName)
 		c.println("  [3] Recall Entire Campaign & March Home")
@@ -607,8 +625,6 @@ func (c *CLI) fieldCampMenu(w *game.WorldState, p *game.Nation) string {
 			}
 			c.println(c.Style.Gold("Bugles sound the recall! The host turns homeward."))
 			return "advance"
-		case "b":
-			c.printResult(game.BreakNavalBlockade(p, w))
 		case "s":
 			curMode := camp.SupplyMode
 			if curMode != "depot" && curMode != "forage" {
@@ -635,19 +651,28 @@ func (c *CLI) fieldCampMenu(w *game.WorldState, p *game.Nation) string {
 			}
 			printCampMenu()
 		case "q", "t":
-			return c.leave(w, choice)
+			if out := c.leave(w, choice); out != "" {
+				return out
+			}
+			printCampMenu()
 		}
 	}
 }
 
-// leave offers to save and says where the player goes: "title" for t, "quit" for anything else.
+// leave offers to save and says where the player goes: "title" for t, "quit" for q, or "" to stay.
 func (c *CLI) leave(w *game.WorldState, choice string) string {
-	question := "Save before quitting? (y/n): "
+	question := "Save before quitting? (y = save / n = quit without saving / c = stay): "
 	if choice == "t" {
-		question = "Save before leaving for the title screen? (y/n): "
+		question = "Save before leaving for the title screen? (y = save / n = leave without saving / c = stay): "
 	}
-	if strings.ToLower(c.Ask(question)) == "y" {
-		c.saveMenu(w)
+	ans := strings.ToLower(c.Ask(question))
+	if ans == "c" {
+		return ""
+	}
+	if ans == "y" {
+		if !c.saveMenu(w) {
+			return ""
+		}
 	}
 	if choice == "t" {
 		return "title"
@@ -715,7 +740,9 @@ func (c *CLI) capitalCouncilMenu(w *game.WorldState, p *game.Nation) string {
 		case "c":
 			c.describe(art.OfCity(w, p))
 		case "q", "t":
-			return c.leave(w, choice)
+			if out := c.leave(w, choice); out != "" {
+				return out
+			}
 		}
 	}
 }
@@ -844,6 +871,9 @@ func (c *CLI) menuDomestic(w *game.WorldState, p *game.Nation) {
 		case "9":
 			c.menuCaptives(w, p)
 		case "10":
+			if sev, bID := game.NavalBlockadeSeverity(p, w); p.IsIsland && sev >= 0.55 && w.Nations[bID] != nil {
+				c.println(c.Style.Red(fmt.Sprintf("  Tight naval blockade by %s (%.0f%%): merchant grain ships cannot put to sea to sell surplus cargoes.", w.Nations[bID].ShortName, sev*100)))
+			}
 			if note := game.GrainMarketNote(p, w); note != "" {
 				c.println(c.Style.Gold("  " + note))
 			}
@@ -940,6 +970,13 @@ func (c *CLI) printWorks(r game.WorksReport) {
 	c.println("\n  " + c.Style.Gold("ROADS & PUBLIC WORKS"))
 	c.println(c.toned(r.Tone, "  "+r.State))
 	c.println("  " + r.Weighs)
+	if r.Highlight != "" {
+		hlTone := ""
+		if strings.Contains(strings.ToLower(r.Highlight), "pestilence") {
+			hlTone = "warn"
+		}
+		c.println(c.toned(hlTone, "  "+r.Highlight))
+	}
 	if len(r.Networks) > 0 {
 		c.println("  Public works networks:")
 		for _, net := range r.Networks {
@@ -1265,11 +1302,23 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 		if p.Deputy.YearsInPost > 0 {
 			depTenure = fmt.Sprintf(", %d %s in post", p.Deputy.YearsInPost, game.Pluralize(p.Deputy.YearsInPost, "yr", "yrs"))
 		}
-		c.printf("  General: %s (%s, Skill %d/10, Loyalty %.0f%s, W:%d/L:%d)\n",
-			p.General.Name, p.General.Trait, p.General.Competence, p.General.Loyalty, genTenure,
+		genLoy := fmt.Sprintf("Loyalty %.0f", p.General.Loyalty)
+		if p.General.Loyalty < 30 {
+			genLoy = c.Style.Red(genLoy + " [DISAFFECTED]")
+		} else if p.General.Loyalty < 45 {
+			genLoy = c.Style.Gold(genLoy + " [WAVERING]")
+		}
+		depLoy := fmt.Sprintf("Loyalty %.0f", p.Deputy.Loyalty)
+		if p.Deputy.Loyalty < 30 {
+			depLoy = c.Style.Red(depLoy + " [SCHEMING]")
+		} else if p.Deputy.Loyalty < 45 {
+			depLoy = c.Style.Gold(depLoy + " [WAVERING]")
+		}
+		c.printf("  General: %s (%s, Skill %d/10, %s%s, W:%d/L:%d)\n",
+			p.General.Name, p.General.Trait, p.General.Competence, genLoy, genTenure,
 			p.General.BattlesWon, p.General.BattlesLost)
-		c.printf("  Deputy:  %s (%s, Skill %d/10, Loyalty %.0f%s)\n",
-			p.Deputy.Titled(), p.Deputy.Personality, p.Deputy.Competence, p.Deputy.Loyalty, depTenure)
+		c.printf("  Deputy:  %s (%s, Skill %d/10, %s%s)\n",
+			p.Deputy.Titled(), p.Deputy.Personality, p.Deputy.Competence, depLoy, depTenure)
 		if p.ReformTargetID != nil {
 			c.println(c.Style.Cyan(fmt.Sprintf("  Active Reform -> %s (%d yrs left)", game.Doctrines[*p.ReformTargetID].Name, p.ReformYearsLeft)))
 		}
@@ -1309,9 +1358,15 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 				if cp.ChariotsCommitted > 0 {
 					mountedCamp += fmt.Sprintf(", %d %s", cp.ChariotsCommitted, game.Pluralize(cp.ChariotsCommitted, "chariot", "chariots"))
 				}
-				c.printf("    - %s: vs %s (%s, %s troops%s%s, progress %.0f%%, Supply %.0f%% [%s], %s%s)\n",
+				supTxt := fmt.Sprintf("Supply %.0f%% [%s]", supLevel, supMode)
+				if supLevel < 38.0 {
+					supTxt = c.Style.Red(supTxt + " STARVING")
+				} else if supLevel < 65.0 {
+					supTxt = c.Style.Gold(supTxt + " LOW")
+				}
+				c.printf("    - %s: vs %s (%s, %s troops%s%s, progress %.0f%%, %s, %s%s)\n",
 					cp.ID, w.Nations[cp.DefenderID].ShortName, game.FormatObjective(cp.Objective),
-					game.FormatComma(cp.TroopsCommitted), mountedCamp, withShips(cp.FleetCommitted), cp.Progress, supLevel, supMode, leaderTxt, where)
+					game.FormatComma(cp.TroopsCommitted), mountedCamp, withShips(cp.FleetCommitted), cp.Progress, supTxt, leaderTxt, where)
 			}
 		}
 		for _, r := range w.ReturningArmies {
@@ -1348,8 +1403,14 @@ func (c *CLI) menuMilitary(w *game.WorldState, p *game.Nation) {
 			if slices.Contains(w.TurnActionsUsed, "break_blockade") {
 				bTag = " [done]"
 			}
+			oddsLabel := map[string]string{
+				"favorable": "favorable", "even": "evenly matched", "hard": "uphill", "desperate": "desperate", "too_few": "too few ships (need 4+)",
+			}[blockInfo.SortieOdds]
+			if oddsLabel == "" {
+				oddsLabel = blockInfo.SortieOdds
+			}
 			extraOpts += fmt.Sprintf("\n  [b] Challenge the Naval Blockade (%d home ships vs %s's %d; odds: %s)%s",
-				blockInfo.HomeFleet, blockInfo.BlockaderName, blockInfo.BlockaderFleet, blockInfo.SortieOdds, bTag)
+				blockInfo.HomeFleet, blockInfo.BlockaderName, blockInfo.BlockaderFleet, oddsLabel, bTag)
 		}
 		c.println(
 			"  [1] Recruit Troops          [5] Launch Military Campaign (with or without Ruler)\n" +
@@ -1552,6 +1613,10 @@ func (c *CLI) launchCampaignFlow(w *game.WorldState, p, target *game.Nation) {
 		if target, ok = c.PickIndexed("Target number (or 0 to cancel): ", targets); !ok {
 			return
 		}
+	}
+	if ty := w.TruceYears(p.ID, target.ID); ty > 0 {
+		c.println(c.Style.Red(fmt.Sprintf("  Cannot march on %s: a Peace Truce holds for %d more %s.", target.ShortName, ty, game.Pluralize(ty, "year", "years"))))
+		return
 	}
 
 	askObjective := func() string {
@@ -2358,7 +2423,13 @@ func (c *CLI) PromptVisitBattlefield(ev game.BattleEvent, camp *game.Campaign) b
 }
 
 func (c *CLI) PromptPostVisitStay(camp *game.Campaign) bool {
-	_ = camp
+	if c.World != nil && camp != nil {
+		p := c.World.Nations[c.World.PlayerID]
+		if dfn := c.World.Nations[camp.DefenderID]; dfn != nil && p != nil {
+			c.printf("  The season's fighting against %s is over. You may winter in camp with the army (leaving %s to govern %s), or ride home.\n",
+				dfn.ShortName, p.Deputy.Titled(), p.Capital)
+		}
+	}
 	return strings.ToLower(c.Ask("Stay in the field with the army into next season? (y = stay / n = begin journey home): ")) == "y"
 }
 
@@ -2553,7 +2624,7 @@ func (c *CLI) printYearSummary(s game.YearSummary, story *chronicle.Story) {
 	}
 	if len(postBattleNotes) > 0 {
 		c.println("\n  " + c.Style.Bold("REALM DEVELOPMENTS:"))
-		redKeys := []string{"CRISIS", "SEVERE DECLINE", "CATABOLIC", "FAMINE", "PLAGUE", "SICKNESS", "UPRISING", "EMPTY", "RELIGIOUS DISCORD", "CAPTIVE PRIESTS"}
+		redKeys := []string{"CRISIS", "SEVERE DECLINE", "CATABOLIC", "FAMINE", "PLAGUE", "SICKNESS", "UPRISING", "EMPTY", "RELIGIOUS DISCORD", "CAPTIVE PRIESTS", "MUTINY", "PALACE COUP", "VETERAN LAND CRISIS", "GENERAL FALLEN", "SHORTAGE IN CAMP", "NAVAL BLOCKADE", "FIFTH COLUMN"}
 		goldKeys := []string{"PRIESTHOOD APPEAL", "SACRED MANDATE", "Priest-scholar friction"}
 		for _, line := range postBattleNotes {
 			styled := line
@@ -2760,7 +2831,7 @@ func (c *CLI) saveOrLoadSubmenu(w *game.WorldState) bool {
 	return false
 }
 
-func (c *CLI) saveMenu(w *game.WorldState) {
+func (c *CLI) saveMenu(w *game.WorldState) bool {
 	defaultName := fmt.Sprintf("%s_yr%d.json", w.PlayerID, w.Year)
 	fname := c.Ask(fmt.Sprintf("Save filename (Enter for %s; an existing save of that name is replaced): ", defaultName))
 	if fname == "" {
@@ -2773,9 +2844,10 @@ func (c *CLI) saveMenu(w *game.WorldState) {
 	path, err := game.SaveWorld(w, filepath.Join(c.SaveDir, fname))
 	if err != nil {
 		c.println(c.Style.Red(fmt.Sprintf("Failed to save chronicle: %v", err)))
-		return
+		return false
 	}
 	c.println(c.Style.Green(fmt.Sprintf("Saved chronicle to %s", path)))
+	return true
 }
 
 func (c *CLI) loadMenu() bool {

@@ -407,3 +407,55 @@ func TestCLIPolishFixesMenusChronicleAndRansom(t *testing.T) {
 		t.Fatalf("showLedger should not print -0%%:\n%s", ledgerOut)
 	}
 }
+
+func TestCLILeaveCancelWorksHighlightAndTruceGuard(t *testing.T) {
+	w, err := game.CreateNewWorld("orestia", "roman", 42, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Pressing 'c' at leave prompt stays in the game
+	var buf bytes.Buffer
+	app := New(Config{
+		UseColor: false,
+		Out:      &buf,
+		PromptFn: scriptedPrompt([]string{"c"}, "n"),
+	})
+	app.World = w
+	if got := app.leave(w, "q"); got != "" {
+		t.Fatalf("expected leave cancel 'c' to return empty string, got %q", got)
+	}
+
+	// 2. printWorks renders r.Highlight (e.g., aqueduct pestilence warning)
+	buf.Reset()
+	app.printWorks(game.WorksReport{
+		State:     "Public works are strained.",
+		Weighs:    "Upkeep is heavy.",
+		Highlight: "Crowded quarters risk pestilence unless aqueducts expand.",
+		Tone:      "warn",
+	})
+	if !strings.Contains(buf.String(), "pestilence") {
+		t.Fatalf("expected printWorks to render Highlight, got:\n%s", buf.String())
+	}
+
+	// 3. launchCampaignFlow refuses truce target immediately without extra prompts
+	buf.Reset()
+	w.SetTruce("orestia", "kratos", 3)
+	promptCalls := 0
+	app2 := New(Config{
+		UseColor: false,
+		Out:      &buf,
+		PromptFn: func(prompt string) (string, bool) {
+			promptCalls++
+			return "", true
+		},
+	})
+	app2.World = w
+	app2.launchCampaignFlow(w, w.Nations["orestia"], w.Nations["kratos"])
+	if promptCalls != 0 {
+		t.Fatalf("expected immediate truce refusal with 0 prompts, got %d prompts", promptCalls)
+	}
+	if !strings.Contains(buf.String(), "Peace Truce") {
+		t.Fatalf("expected truce refusal message, got:\n%s", buf.String())
+	}
+}

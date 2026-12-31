@@ -434,6 +434,9 @@ func (m *macUI) rebuildScreen() {
 	m.statusLbl.Send(sel("setStringValue:"), nsString(m.screen.StatusBar))
 
 	fb := m.screen.FeedbackMsg
+	if fb != "" && !m.screen.FeedbackOK && !strings.HasPrefix(fb, "Error:") {
+		fb = "Error: " + fb
+	}
 	if fb == "" {
 		fb = m.screen.MapCaption
 	}
@@ -452,6 +455,11 @@ func (m *macUI) rebuildScreen() {
 
 	if m.screen.PrimaryAction != "" {
 		m.btnPrim.Send(sel("setTitle:"), nsString(stripMnemonic(m.screen.PrimaryLabel)))
+		if m.screen.PrimaryDefault {
+			m.btnPrim.Send(sel("setKeyEquivalent:"), nsString("\r"))
+		} else {
+			m.btnPrim.Send(sel("setKeyEquivalent:"), nsString(""))
+		}
 		m.btnPrim.Send(sel("setHidden:"), false)
 	} else {
 		m.btnPrim.Send(sel("setHidden:"), true)
@@ -646,7 +654,7 @@ func (m *macUI) handleMenu(sender objc.ID) {
 	case macMenuNewGame:
 		m.app.Dispatch("return_title", "", "")
 	case macMenuSaveCopy:
-		if m.screen.InGame {
+		if m.screen.CanSave {
 			m.app.Dispatch("overlay", "save", "")
 		}
 	case macMenuOverview:

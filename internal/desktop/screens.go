@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 
@@ -16,13 +17,14 @@ func (a *App) Screen() Screen {
 		WindowTitle: "Kalyria — Classical Civilization Chronicle",
 		World:       a.World(),
 		InGame:      a.state.Player != nil,
+		CanSave:     a.state.Player != nil && a.state.Phase != "prompt",
 	}
 	if a.state.Feedback != nil {
 		sc.FeedbackOK = a.state.Feedback.OK
 		sc.FeedbackMsg = a.state.Feedback.Message
 	}
 	if a.lastInfoBanner != "" {
-		sc.FeedbackOK = true
+		sc.FeedbackOK = !strings.HasPrefix(a.lastInfoBanner, "Error:")
 		sc.FeedbackMsg = a.lastInfoBanner
 	}
 	if a.state.Player != nil && a.state.WorldMeta != nil {
@@ -77,6 +79,7 @@ func (a *App) buildTitleScreen(sc Screen) Screen {
 	sc.PictureAlt = "Kalyria bronze laurel crest over classical Aegean waters."
 	sc.PrimaryLabel = "&Begin Reign"
 	sc.PrimaryAction = "start_game"
+	sc.PrimaryDefault = false
 
 	if a.catalogs != nil && a.catalogs.WorldOverview != "" {
 		sc.Widgets = append(sc.Widgets, Widget{
@@ -126,16 +129,21 @@ func (a *App) buildTitleScreen(sc Screen) Screen {
 
 		// Doctrine selector radio group
 		docOpts := make([]RadioOption, 0, len(a.catalogs.Doctrines))
-		for _, d := range a.catalogs.Doctrines {
+		var selectedDoc *game.MilitaryDoctrine
+		for i := range a.catalogs.Doctrines {
+			d := &a.catalogs.Doctrines[i]
 			tag := ""
 			if selected != nil && d.ID == selected.NativeDoctrine {
 				tag = " [Native]"
 			}
+			sel := d.ID == a.setupDoctrine
+			if sel {
+				selectedDoc = d
+			}
 			docOpts = append(docOpts, RadioOption{
 				Value:    d.ID,
 				Label:    d.Name + tag,
-				Note:     d.Description,
-				Selected: d.ID == a.setupDoctrine,
+				Selected: sel,
 			})
 		}
 		sc.Widgets = append(sc.Widgets, Widget{
@@ -145,6 +153,20 @@ func (a *App) buildTitleScreen(sc Screen) Screen {
 			Action:  "setup_doctrine",
 			Options: docOpts,
 		})
+		if selectedDoc != nil {
+			docText := selectedDoc.Description
+			if selectedDoc.Strengths != "" {
+				docText += "\nStrengths: " + selectedDoc.Strengths
+			}
+			if selectedDoc.Weaknesses != "" {
+				docText += "\nWeaknesses: " + selectedDoc.Weaknesses
+			}
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind:  WidgetAlert,
+				Label: selectedDoc.Name,
+				Text:  docText,
+			})
+		}
 	}
 
 	sc.Widgets = append(sc.Widgets, Widget{
@@ -195,7 +217,7 @@ func (a *App) buildCouncilScreen(sc Screen) Screen {
 
 	// Main Council Hall
 	sc.Title = fmt.Sprintf("The Council Hall of %s", p.Capital)
-	sc.Subtitle = fmt.Sprintf("Year %d — %s | Weather: %s | %s", a.state.WorldMeta.Year, a.state.WorldMeta.ClimatePhase, p.LastWeather, p.RulerLocationLabel)
+	sc.Subtitle = fmt.Sprintf("Year %d — %s | Weather: %s | %s", a.state.WorldMeta.Year, a.state.WorldMeta.ClimatePhase, p.LastWeather, fmtRulerLocation(p))
 	sc.ShowMap = true
 	sc.MapCaption = fmt.Sprintf("Kalyria in Year %d — click any realm to meet its envoys, or click %s for realm overview.", a.state.WorldMeta.Year, p.ShortName)
 	sc.PictureSVG, sc.PictureAlt = a.currentPicture("city")
@@ -214,28 +236,38 @@ func (a *App) buildCouncilScreen(sc Screen) Screen {
 				continue
 			}
 			shown++
+			prefix := tonePrefix(b.Tone)
 			if b.Door != "" {
+				tag := strings.ToUpper(b.Door)
+				if prefix != "" {
+					tag = prefix + " — " + tag
+				}
 				sc.Widgets = append(sc.Widgets, Widget{
-					Kind:   WidgetButton,
-					Label:  fmt.Sprintf("[%s] %s", strings.ToUpper(b.Door), b.Text),
-					Tone:   b.Tone,
-					Action: "door",
-					Arg:    b.Door,
+					Kind:      WidgetButton,
+					Label:     fmt.Sprintf("[%s] %s", tag, b.Text),
+					Tone:      b.Tone,
+					Action:    "door",
+					Arg:       b.Door,
 					Secondary: b.Page,
 				})
 			} else {
 				sc.Widgets = append(sc.Widgets, Widget{
-					Kind: WidgetAlert,
-					Text: b.Text,
-					Tone: b.Tone,
+					Kind:  WidgetAlert,
+					Label: prefix,
+					Text:  b.Text,
+					Tone:  b.Tone,
 				})
 			}
 		}
 		if hiddenCount > 0 || a.briefAll {
+			lbl := fmt.Sprintf("Show lesser matters (%d more)", hiddenCount)
+			if a.briefAll {
+				lbl = "Showing all briefing matters (uncheck to hide lesser matters)"
+			}
 			sc.Widgets = append(sc.Widgets, Widget{
 				Kind:    WidgetCheckBox,
 				ID:      "brief_all",
-				Label:   fmt.Sprintf("Show lesser matters (%d more)", hiddenCount),
+				Label:   lbl,
 				Checked: a.briefAll,
 				Action:  "toggle_brief_all",
 			})
@@ -244,6 +276,10 @@ func (a *App) buildCouncilScreen(sc Screen) Screen {
 
 	// 5 Council Doors
 	sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Council Doors"})
+	marshalAway := ""
+	if p.ReturningTroops > 0 {
+		marshalAway = fmt.Sprintf(", %s returning", game.FormatComma(p.ReturningTroops))
+	}
 	sc.Widgets = append(sc.Widgets,
 		Widget{
 			Kind:   WidgetButton,
@@ -255,14 +291,14 @@ func (a *App) buildCouncilScreen(sc Screen) Screen {
 		Widget{
 			Kind:   WidgetButton,
 			Label:  "&2. The Scholars — Research & Patronage",
-			Text:   fmt.Sprintf("Focus: %s | Patronage: %s | Agr %d, Mech %d, Civic %d, Phil %d", p.Tech.Focus, p.Policy.TechPatronage, p.Tech.Agronomy, p.Tech.Mechanics, p.Tech.Civic, p.Tech.Philosophy),
+			Text:   fmt.Sprintf("Focus: %s | Patronage: %s | Agr %d, Mech %d, Civic %d, Phil %d", fmtTechFocus(p.Tech.Focus), fmtPatronage(p.Policy.TechPatronage), p.Tech.Agronomy, p.Tech.Mechanics, p.Tech.Civic, p.Tech.Philosophy),
 			Action: "door",
 			Arg:    "scholars",
 		},
 		Widget{
 			Kind:   WidgetButton,
 			Label:  "&3. The Marshal — Army, Fleet, Campaigns & Commanders",
-			Text:   fmt.Sprintf("Army %s (%s at home) | Fleet %d ships | Training %.0f%% | Campaigns: %d out, %d incoming", game.FormatComma(p.StandingTroops), game.FormatComma(p.HomeTroops), p.Fleet, p.ArmyTraining, len(p.MyCampaigns), len(p.IncomingCampaigns)),
+			Text:   fmt.Sprintf("Army %s (%s at home%s) | Fleet %d ships | Training %.0f%% | Campaigns: %d out, %d incoming", game.FormatComma(p.StandingTroops), game.FormatComma(p.HomeTroops), marshalAway, p.Fleet, p.ArmyTraining, len(p.MyCampaigns), len(p.IncomingCampaigns)),
 			Action: "door",
 			Arg:    "marshal",
 		},
@@ -276,17 +312,17 @@ func (a *App) buildCouncilScreen(sc Screen) Screen {
 		Widget{
 			Kind:   WidgetButton,
 			Label:  "&5. The Temple — Priesthood, Faith & Sacred Rites",
-			Text:   fmt.Sprintf("%s | Influence %.0f%%, Satisfaction %.0f%% | Stance: %s", p.StateReligionName, p.PriesthoodInfluence, p.PriesthoodSatisfaction, p.ReligiousPolicy),
+			Text:   fmt.Sprintf("%s | Influence %.0f%%, Satisfaction %.0f%% | Stance: %s", p.StateReligionName, p.PriesthoodInfluence, p.PriesthoodSatisfaction, fmtRelPolicy(p.ReligiousPolicy)),
 			Action: "door",
 			Arg:    "temple",
 		},
 	)
 
-	// Quick Overview / Chronicle / Save buttons
+	// Quick Overview / Chronicle / Save buttons (avoid &C which collides with &Council menu)
 	sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Records & Realm"})
 	sc.Widgets = append(sc.Widgets,
 		Widget{Kind: WidgetButton, Label: "&Overview of the Realm", Action: "overlay", Arg: "overview"},
-		Widget{Kind: WidgetButton, Label: "&Chronicle", Action: "overlay", Arg: "chronicle"},
+		Widget{Kind: WidgetButton, Label: "&Annals & Chronicle", Action: "overlay", Arg: "chronicle"},
 		Widget{Kind: WidgetButton, Label: "&Save Copy to Disk...", Action: "overlay", Arg: "save"},
 	)
 
@@ -294,7 +330,7 @@ func (a *App) buildCouncilScreen(sc Screen) Screen {
 }
 
 func (a *App) envoysSummaryLine() string {
-	wars, allies, trades := 0, 0, 0
+	wars, allies, trades, priestHolders := 0, 0, 0, 0
 	for _, n := range a.state.Nations {
 		if n.IsPlayer || !n.Alive {
 			continue
@@ -308,8 +344,15 @@ func (a *App) envoysSummaryLine() string {
 		if n.HasTrade {
 			trades++
 		}
+		if n.TargetHoldsPriests > 0 {
+			priestHolders++
+		}
 	}
-	return fmt.Sprintf("At war: %d | Alliances: %d | Trade pacts: %d", wars, allies, trades)
+	line := fmt.Sprintf("At war: %d | Alliances: %d | Trade pacts: %d", wars, allies, trades)
+	if priestHolders > 0 {
+		line += fmt.Sprintf(" | %d realm(s) hold our priests!", priestHolders)
+	}
+	return line
 }
 
 // ---------------------------------------------------------------------------
@@ -360,6 +403,17 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 	case "land":
 		sc.Title = "The Steward — Land & Farms"
 		sc.Subtitle = fmt.Sprintf("Soil Fertility: %.0f | Forests: %.0f | Virgin Land: %.0f | Estates: %.0f%% | Smallholders: %.0fK", p.SoilFertility, p.Forests, p.VirginLand, p.EstateSharePct, p.Smallholders)
+		agMax := p.SoilFertility >= 110 && p.Smallholders >= p.UrbanFree
+		agCostLbl := "50 coin, 2 timber"
+		if p.Forests < 16 {
+			agCostLbl = "50 coin + imported timber surcharge"
+		}
+		agNote := "Cuts irrigation channels, terraces plots, and restores tired soil."
+		if a.hasActionUsed("ag_invest") {
+			agNote = "Already funded a farmland improvement project this year."
+		} else if agMax {
+			agNote = "Your farmlands are already richly cultivated and well-staffed."
+		}
 		sc.Widgets = append(sc.Widgets,
 			Widget{
 				Kind:   WidgetRadioGroup,
@@ -371,15 +425,15 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 					{Value: "favor_smallholders", Label: "Favor Smallholders — Stronger free peasantry & troop levy; steadier soil", Selected: p.Policy.LandPolicy == "favor_smallholders"},
 					{Value: "balanced", Label: "Balanced — Even hand between estates and freeholders", Selected: p.Policy.LandPolicy == "balanced"},
 					{Value: "favor_estates", Label: "Favor Great Estates — Higher grain yield and coin; erodes soil & smallholders", Selected: p.Policy.LandPolicy == "favor_estates"},
-					{Value: "fallow_restoration", Label: "Fallow Restoration — Rests exhausted soil & forests at lower harvest", Selected: p.Policy.LandPolicy == "fallow_restoration"},
+					{Value: "fallow_restoration", Label: "Fallow Restoration — Rests exhausted soil & forests at lower harvest (-15%)", Selected: p.Policy.LandPolicy == "fallow_restoration"},
 					{Value: "urban_crafts", Label: "Urban Crafts & Guilds — Shifts excess farm hands into workshops, coin & production", Selected: p.Policy.LandPolicy == "urban_crafts"},
 				},
 			},
 			Widget{
 				Kind:     WidgetButton,
-				Label:    "&Improve Farmland (60 coin, once per year)",
-				Text:     "Funds irrigation ditches, terracing, and seed stock to restore soil fertility.",
-				Disabled: a.hasActionUsed("ag_invest") || p.Treasury < 60,
+				Label:    fmt.Sprintf("&Improve Farmland (%s, once per year)", agCostLbl),
+				Text:     agNote,
+				Disabled: a.hasActionUsed("ag_invest") || agMax || p.Treasury < 50,
 				Action:   "domestic",
 				Arg:      "ag_invest",
 			},
@@ -395,6 +449,33 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			Text:  strings.TrimSpace(p.Works.Weighs + "\n" + p.Works.Breakdown),
 			Tone:  p.Works.Tone,
 		})
+		aqLow := p.UrbanFree > 350 && p.AqueductCoveragePct < 55
+		if aqLow {
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind:  WidgetAlert,
+				Label: "Urban Waterworks Warning",
+				Text:  fmt.Sprintf("Crowded quarters in %s are outgrowing aqueducts and sewers (%.0f%% coverage). Commission Aqueducts or set them as Priority Network to guard against pestilence.", p.Capital, p.AqueductCoveragePct),
+				Tone:  "warn",
+			})
+		} else if p.Works.Highlight != "" {
+			tone := ""
+			if strings.Contains(strings.ToLower(p.Works.Highlight), "pestilence") {
+				tone = "warn"
+			}
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Text: p.Works.Highlight, Tone: tone})
+		}
+		if len(p.Works.Help) > 0 {
+			var helpLines []string
+			for _, h := range p.Works.Help {
+				helpLines = append(helpLines, fmt.Sprintf("• %s (Helps %s)", h.Text, h.Size))
+			}
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind:  WidgetAlert,
+				Label: "What Would Help Most",
+				Text:  strings.Join(helpLines, "\n"),
+				Tone:  "good",
+			})
+		}
 		if len(p.Works.Networks) > 0 {
 			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Public Works Networks"})
 			for _, net := range p.Works.Networks {
@@ -403,6 +484,16 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 					Text: fmt.Sprintf("%s (extent %.1f): %s", net.Name, net.Extent, net.Note),
 				})
 			}
+		}
+		harborFocusLbl := "Harbors & Granaries"
+		if !p.IsCoastal {
+			harborFocusLbl = "Granaries & Markets"
+		}
+		priorityExplain := "When expanding, routine building concentrates on your priority network; under Retrench, this network is spared first."
+		if p.Policy.CapitalStance == "retrench" {
+			priorityExplain = fmt.Sprintf("Under Retrench, %s is spared while other networks shrink. Commission a major work below to expand directly.", fmtWorksFocus(p.Policy.WorksFocus, p.IsCoastal))
+		} else if p.Policy.CapitalStance == "maintain" {
+			priorityExplain = "Under Maintain, existing works are kept in repair without routine expansion. Switch to Expand or commission a major work below."
 		}
 		sc.Widgets = append(sc.Widgets,
 			Widget{
@@ -420,38 +511,51 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			Widget{
 				Kind:   WidgetRadioGroup,
 				ID:     "works_focus",
-				Label:  "Priority Network (receives extra expansion, or is spared under Retrench)",
+				Label:  "Priority Network",
 				Action: "policy",
 				Arg:    "works_focus",
 				Options: []RadioOption{
 					{Value: "balanced", Label: "Balanced — Treat all four networks evenly", Selected: p.Policy.WorksFocus == "" || p.Policy.WorksFocus == "balanced"},
-					{Value: "roads", Label: "Roads & Way-Stations", Selected: p.Policy.WorksFocus == "roads"},
-					{Value: "canals", Label: "Irrigation Canals", Selected: p.Policy.WorksFocus == "canals"},
-					{Value: "aqueducts", Label: "Aqueducts & Waterworks", Selected: p.Policy.WorksFocus == "aqueducts"},
-					{Value: "harbors", Label: "Harbors & Quays", Selected: p.Policy.WorksFocus == "harbors", Disabled: !p.IsCoastal},
+					{Value: "roads", Label: "Roads & Bridges", Selected: p.Policy.WorksFocus == "roads"},
+					{Value: "canals", Label: "Irrigation Canals & Dikes", Selected: p.Policy.WorksFocus == "canals"},
+					{Value: "aqueducts", Label: "Aqueducts & Sewers", Selected: p.Policy.WorksFocus == "aqueducts"},
+					{Value: "harbors", Label: harborFocusLbl, Selected: p.Policy.WorksFocus == "harbors"},
 				},
 			},
+			Widget{Kind: WidgetText, Text: priorityExplain},
 		)
-		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Commission & Repair Works"})
+		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Commission & Repair Works (Once per Year)"})
+		repairText := p.Works.RepairNote
+		if a.hasActionUsed("repairs") {
+			repairText = "Repairs already paid for this year."
+		}
 		sc.Widgets = append(sc.Widgets, Widget{
 			Kind:     WidgetButton,
 			Label:    fmt.Sprintf("&Pay for Repairs (%.0f coin)", p.Works.RepairCoin),
-			Text:     p.Works.RepairNote,
+			Text:     repairText,
 			Disabled: a.hasActionUsed("repairs") || p.Treasury < p.Works.RepairCoin,
 			Action:   "domestic",
 			Arg:      "repairs",
 		})
+		atCap := p.CapitalLevel >= 160
 		for _, net := range p.Works.Networks {
-			if net.ID == "harbors" && !p.IsCoastal {
-				continue
+			lbl := fmt.Sprintf("Commission %s (%s)", net.Name, net.CommissionCost)
+			if net.ID == "aqueducts" && aqLow && !a.hasActionUsed("commission_work") {
+				lbl += " [NEEDED]"
+			}
+			note := net.Note
+			if a.hasActionUsed("commission_work") {
+				note = "A major public work was already commissioned this year."
+			} else if atCap {
+				note += " (At overall works ceiling: shifts lesser works into this network.)"
 			}
 			sc.Widgets = append(sc.Widgets, Widget{
-				Kind:     WidgetButton,
-				Label:    fmt.Sprintf("Commission %s (%s)", net.Name, net.CommissionCost),
-				Text:     net.Note,
-				Disabled: a.hasActionUsed("commission_work"),
-				Action:   "domestic",
-				Arg:      "commission_work",
+				Kind:      WidgetButton,
+				Label:     lbl,
+				Text:      note,
+				Disabled:  a.hasActionUsed("commission_work") || (atCap && net.Extent >= 90),
+				Action:    "domestic",
+				Arg:       "commission_work",
 				Secondary: net.ID,
 			})
 		}
@@ -469,7 +573,7 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 				Arg:    "slavery_policy",
 				Options: []RadioOption{
 					{Value: "expand_slavery", Label: "Expand Slavery — More coerced labor; raises unrest and slows tech", Selected: p.Policy.SlaveryPolicy == "expand_slavery"},
-					{Value: "status_quo", Label: "Status Quo — Maintain current bondage laws", Selected: p.Policy.SlaveryPolicy == "status_quo"},
+					{Value: "status_quo", Label: "Customary Law — Maintain current bondage statutes", Selected: p.Policy.SlaveryPolicy == "status_quo"},
 					{Value: "restrict_manumit", Label: "Restrict & Manumit — Gradually frees slaves into urban/free ranks", Selected: p.Policy.SlaveryPolicy == "restrict_manumit"},
 				},
 			},
@@ -492,22 +596,22 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			},
 			Widget{
 				Kind:     WidgetButton,
-				Label:    "&Enslave Held Prisoners",
-				Disabled: p.HeldMilPrisoners == 0 && p.HeldCivPrisonersK < 0.1,
+				Label:    "E&nslave Held Prisoners", // avoid &E collision with &End the Year
+				Disabled: p.HeldMilPrisoners == 0 && p.HeldCivPrisonersK < 0.05,
 				Action:   "domestic",
 				Arg:      "enslave_prisoners",
 			},
 			Widget{
 				Kind:     WidgetButton,
 				Label:    "&Free Eligible Prisoners",
-				Disabled: p.EligMilPrisoners == 0 && p.EligCivPrisonersK < 0.1,
+				Disabled: p.EligMilPrisoners == 0 && p.EligCivPrisonersK < 0.05,
 				Action:   "domestic",
 				Arg:      "free_prisoners",
 			},
 			Widget{
 				Kind:     WidgetButton,
 				Label:    "&Manumit Eligible Foreign Slaves",
-				Disabled: p.EligSlavesFreeK < 0.1,
+				Disabled: p.EligSlavesFreeK < 0.05,
 				Action:   "domestic",
 				Arg:      "manumit_slaves",
 			},
@@ -516,51 +620,111 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 
 	case "granary":
 		sc.Title = "The Steward — Granaries, Grain Market & Festivals"
-		sc.Subtitle = fmt.Sprintf("Stores: %.0f / %.0fK (%d/%d granaries) | Est. Annual Balance: %+.0fK | Market Price: %.2f coin/K", p.GrainStores, p.GranaryCapacity, p.Granaries, p.MaxGranaries, p.GrainEstNet, p.GrainPriceK)
+		sc.Subtitle = fmt.Sprintf("Stores: %.0f / %.0fK (%d/%d granaries) | Est. Annual Balance: %+.0fK | Market Price: %.2f %s/K", p.GrainStores, p.GranaryCapacity, p.Granaries, p.MaxGranaries, p.GrainEstNet, p.GrainPriceK, p.CurrencyName)
 		sc.Widgets = append(sc.Widgets, Widget{
 			Kind: WidgetText,
 			Text: fmt.Sprintf("Income: Harvest %.0fK + Fisheries %.0fK + Sea Trade %+.0fK + Pacts %+.0fK\nNeed: Population %.0fK + Army %.0fK + Prisoners %.1fK = %.0fK total",
 				p.GrainHarvest, p.GrainFisheries, p.GrainTradeSea, p.GrainTradePacts,
 				p.GrainPopNeed, p.GrainArmyNeed, p.GrainPrisNeed, p.GrainTotalNeed),
 		})
-		if p.BlockadeSeverityPct > 0 {
+		tightBlockade := p.IsIsland && p.BlockadeSeverityPct >= 55
+		ranBlockade := a.hasActionUsed("blockade_grain")
+		if tightBlockade {
 			sc.Widgets = append(sc.Widgets, Widget{
-				Kind: WidgetAlert,
-				Tone: "bad",
-				Text: fmt.Sprintf("Naval blockade by %s (%.0f%% severity) is choking sea trade and raising import prices. See the Marshal to challenge the blockade.", p.BlockaderName, p.BlockadeSeverityPct),
+				Kind:  WidgetAlert,
+				Tone:  "bad",
+				Label: "Tight Naval Blockade",
+				Text:  fmt.Sprintf("Warships of %s tightly blockade our ports (%.0f%% severity). Grain exports cannot sail, and blockade-runners can slip at most one 20K cargo past the patrols this year. See the Marshal to challenge the blockade.", p.BlockaderName, p.BlockadeSeverityPct),
+			})
+		} else if p.BlockadeSeverityPct >= 15 {
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind:  WidgetAlert,
+				Tone:  "warn",
+				Label: "Naval Blockade",
+				Text:  fmt.Sprintf("Naval blockade by %s (%.0f%% severity) is choking sea trade and raising import prices. See the Marshal to challenge the blockade.", p.BlockaderName, p.BlockadeSeverityPct),
+			})
+		}
+		if p.GrainStores >= p.GranaryCapacity*0.90 && p.GrainEstNet >= 15 {
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind:  WidgetAlert,
+				Tone:  "warn",
+				Label: "Granaries Nearly Full",
+				Text:  "Surplus grain will spoil at year's end unless you sell excess, build granaries, sign trade pacts with grain-hungry realms, hold festivals, or shift labor under Land & Farms (rest fields or charter urban crafts).",
 			})
 		}
 		if p.GrainMarketNote != "" {
-			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Tone: "warn", Text: p.GrainMarketNote})
+			tone := ""
+			if strings.Contains(strings.ToLower(p.GrainMarketNote), "glutted") {
+				tone = "warn"
+			}
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Tone: tone, Text: p.GrainMarketNote})
 		}
 		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Granaries & Civic Festival"})
+		granNote := fmt.Sprintf("%.0f %s and 1.5 timber. Adds +%.0fK storage with modest upkeep.", p.GranaryBuildCoin, p.CurrencyName, p.GranaryBuildGain)
+		if p.Forests < 16 {
+			granNote = fmt.Sprintf("%.0f %s plus imported timber surcharge. Adds +%.0fK storage with modest upkeep.", p.GranaryBuildCoin, p.CurrencyName, p.GranaryBuildGain)
+		}
+		if a.hasActionUsed("build_granaries") {
+			granNote = "New granaries were already built this year."
+		} else if p.Granaries >= p.MaxGranaries {
+			granNote = "Public granaries have reached their fullest extent."
+		}
+		festNote := "Restores civic spirit (+8 Stability), eases slave unrest (-4), and lifts prestige."
+		if a.hasActionUsed("festival") {
+			festNote = "Festival already held this year."
+		}
 		sc.Widgets = append(sc.Widgets,
 			Widget{
 				Kind:     WidgetButton,
-				Label:    fmt.Sprintf("&Build Granaries (+%.0fK cap for %.0f coin)", p.GranaryBuildGain, p.GranaryBuildCoin),
+				Label:    fmt.Sprintf("Build &Granaries (+%.0fK cap for %.0f coin)", p.GranaryBuildGain, p.GranaryBuildCoin), // avoid &B collision with &Back
+				Text:     granNote,
 				Disabled: p.Granaries >= p.MaxGranaries || p.Treasury < p.GranaryBuildCoin || a.hasActionUsed("build_granaries"),
 				Action:   "domestic",
 				Arg:      "build_granaries",
 			},
 			Widget{
 				Kind:     WidgetButton,
-				Label:    "Hold Civic &Festival (45 coin, 8K grain — lifts stability)",
-				Disabled: a.hasActionUsed("festival") || p.Treasury < 45 || p.GrainStores < 8,
+				Label:    "Hold Civic &Festival (55 coin, 12K grain)",
+				Text:     festNote,
+				Disabled: a.hasActionUsed("festival") || p.Treasury < 55 || p.GrainStores < 12,
 				Action:   "domestic",
 				Arg:      "festival",
 			},
 		)
 		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Sell Excess Grain"})
+		sellNote := func(amt, coin float64) string {
+			if tightBlockade {
+				return "Blocked by enemy warships patrolling our ports."
+			}
+			if p.GrainStores < 1 {
+				return "Granaries are empty."
+			}
+			actual := math.Min(amt, p.GrainStores)
+			if actual < amt {
+				return fmt.Sprintf("Sells remaining %.0fK grain for ~%.0f %s.", actual, coin, p.CurrencyName)
+			}
+			return ""
+		}
 		sc.Widgets = append(sc.Widgets,
-			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Sell 20K Grain (+%.0f coin)", p.GrainSell20Coin), Disabled: p.GrainStores < 20 || p.GrainSell20Coin <= 0, Action: "sell_grain", Arg: "20"},
-			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Sell 40K Grain (+%.0f coin)", p.GrainSell40Coin), Disabled: p.GrainStores < 40 || p.GrainSell40Coin <= 0, Action: "sell_grain", Arg: "40"},
-			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Sell 80K Grain (+%.0f coin)", p.GrainSell80Coin), Disabled: p.GrainStores < 80 || p.GrainSell80Coin <= 0, Action: "sell_grain", Arg: "80"},
+			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Sell 20K Grain (+%.0f coin)", p.GrainSell20Coin), Text: sellNote(20, p.GrainSell20Coin), Disabled: tightBlockade || p.GrainStores < 1 || p.GrainSell20Coin <= 0, Action: "sell_grain", Arg: "20"},
+			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Sell 40K Grain (+%.0f coin)", p.GrainSell40Coin), Text: sellNote(40, p.GrainSell40Coin), Disabled: tightBlockade || p.GrainStores < 20 || p.GrainSell40Coin <= 0, Action: "sell_grain", Arg: "40"},
+			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Sell 80K Grain (+%.0f coin)", p.GrainSell80Coin), Text: sellNote(80, p.GrainSell80Coin), Disabled: tightBlockade || p.GrainStores < 40 || p.GrainSell80Coin <= 0, Action: "sell_grain", Arg: "80"},
 		)
 		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Buy Emergency Grain"})
+		buy20Note := ""
+		if tightBlockade && ranBlockade {
+			buy20Note = "Blockade-runners already brought one cargo this year."
+		} else if tightBlockade {
+			buy20Note = "Blockade-runners can slip one small cargo past patrols this year."
+		}
+		blockConvoyNote := ""
+		if tightBlockade {
+			blockConvoyNote = "Too large a convoy to slip past the naval blockade."
+		}
 		sc.Widgets = append(sc.Widgets,
-			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Buy 20K Grain (%.0f coin)", p.GrainPriceK*20), Disabled: p.Treasury < p.GrainPriceK*20, Action: "buy_grain", Arg: "20"},
-			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Buy 40K Grain (%.0f coin)", p.GrainPriceK*40), Disabled: p.Treasury < p.GrainPriceK*40, Action: "buy_grain", Arg: "40"},
-			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Buy 80K Grain (%.0f coin)", p.GrainPriceK*80), Disabled: p.Treasury < p.GrainPriceK*80, Action: "buy_grain", Arg: "80"},
+			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Buy 20K Grain (%.0f coin)", p.GrainPriceK*20), Text: buy20Note, Disabled: (tightBlockade && ranBlockade) || p.Treasury < p.GrainPriceK*20, Action: "buy_grain", Arg: "20"},
+			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Buy 40K Grain (%.0f coin)", p.GrainPriceK*40), Text: blockConvoyNote, Disabled: tightBlockade || p.Treasury < p.GrainPriceK*40, Action: "buy_grain", Arg: "40"},
+			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Buy 80K Grain (%.0f coin)", p.GrainPriceK*80), Text: blockConvoyNote, Disabled: tightBlockade || p.Treasury < p.GrainPriceK*80, Action: "buy_grain", Arg: "80"},
 		)
 		return sc
 	}
@@ -568,14 +732,21 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 	// Steward Hub
 	sc.Title = "The Steward's Chamber"
 	sc.Subtitle = fmt.Sprintf("Treasury %.0f %s (%+.0f/yr) | Grain %.0f/%.0fK (%+.0fK/yr) | Stability %.0f%%", p.Treasury, p.CurrencyName, p.LastCoinNet, p.GrainStores, p.GranaryCapacity, p.GrainEstNet, p.Stability)
-	if p.Works.Highlight != "" {
+	if p.UrbanFree > 350 && p.AqueductCoveragePct < 55 {
+		sc.Widgets = append(sc.Widgets, Widget{
+			Kind:  WidgetAlert,
+			Tone:  "warn",
+			Label: "Waterworks Low",
+			Text:  fmt.Sprintf("Aqueduct coverage in %s is only %.0f%%; pestilence threatens crowded wards. Open Public Works to expand waterworks.", p.Capital, p.AqueductCoveragePct),
+		})
+	} else if p.Works.Highlight != "" {
 		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Text: p.Works.Highlight, Tone: p.Works.Tone})
 	}
 	sc.Widgets = append(sc.Widgets,
-		Widget{Kind: WidgetButton, Label: "&1. Taxes & Coinage", Text: fmt.Sprintf("Tax: %s | Coinage: %s | Purity: %.0f%%", p.Policy.TaxLevel, p.Policy.CoinPolicy, p.CoinPurity), Action: "sub", Arg: "taxes"},
-		Widget{Kind: WidgetButton, Label: "&2. Land & Farms", Text: fmt.Sprintf("Policy: %s | Soil %.0f | Forests %.0f | Smallholders %.0fK", p.Policy.LandPolicy, p.SoilFertility, p.Forests, p.Smallholders), Action: "sub", Arg: "land"},
-		Widget{Kind: WidgetButton, Label: "&3. Public Works & Civic Maintenance", Text: fmt.Sprintf("%s | Stance: %s | Focus: %s | Aqueduct coverage %.0f%%", p.Works.State, p.Policy.CapitalStance, p.Policy.WorksFocus, p.AqueductCoveragePct), Action: "sub", Arg: "works"},
-		Widget{Kind: WidgetButton, Label: "&4. Slavery & Captives", Text: fmt.Sprintf("Law: %s | Captives: %s | Slaves %.0fK (unrest %.0f%%)", p.Policy.SlaveryPolicy, p.Policy.CaptivePolicy, p.Slaves, p.SlaveUnrest), Action: "sub", Arg: "slavery"},
+		Widget{Kind: WidgetButton, Label: "&1. Taxes & Coinage", Text: fmt.Sprintf("Tax: %s | Coinage: %s | Purity: %.0f%%", fmtTax(p.Policy.TaxLevel), fmtCoin(p.Policy.CoinPolicy), p.CoinPurity), Action: "sub", Arg: "taxes"},
+		Widget{Kind: WidgetButton, Label: "&2. Land & Farms", Text: fmt.Sprintf("Policy: %s | Soil %.0f | Forests %.0f | Smallholders %.0fK", fmtLand(p.Policy.LandPolicy), p.SoilFertility, p.Forests, p.Smallholders), Action: "sub", Arg: "land"},
+		Widget{Kind: WidgetButton, Label: "&3. Public Works & Civic Maintenance", Text: fmt.Sprintf("%s | Stance: %s | Focus: %s | Aqueduct coverage %.0f%%", p.Works.State, fmtCapitalStance(p.Policy.CapitalStance), fmtWorksFocus(p.Policy.WorksFocus, p.IsCoastal), p.AqueductCoveragePct), Action: "sub", Arg: "works"},
+		Widget{Kind: WidgetButton, Label: "&4. Slavery & Captives", Text: fmt.Sprintf("Law: %s | Captives: %s | Slaves %.0fK (unrest %.0f%%)", fmtSlavery(p.Policy.SlaveryPolicy), fmtCaptive(p.Policy.CaptivePolicy), p.Slaves, p.SlaveUnrest), Action: "sub", Arg: "slavery"},
 		Widget{Kind: WidgetButton, Label: "&5. Granaries, Grain Market & Festivals", Text: fmt.Sprintf("Stores %.0f/%.0fK | Net %+.0fK/yr | Price %.2f coin/K", p.GrainStores, p.GranaryCapacity, p.GrainEstNet, p.GrainPriceK), Action: "sub", Arg: "granary"},
 	)
 	return sc
@@ -589,13 +760,27 @@ func (a *App) buildScholarsScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 	sc.CanBack = true
 	sc.BackLabel = "&Back"
 	sc.Title = "The Hall of Scholars"
-	sc.Subtitle = fmt.Sprintf("Agronomy %d | Mechanics %d | Civic %d | Philosophy %d", p.Tech.Agronomy, p.Tech.Mechanics, p.Tech.Civic, p.Tech.Philosophy)
+	sc.Subtitle = fmt.Sprintf("Agronomy %d (%.0f%%) | Mechanics %d (%.0f%%) | Civic %d (%.0f%%) | Philosophy %d (%.0f%%)",
+		p.Tech.Agronomy, p.Tech.AgronomyProgress,
+		p.Tech.Mechanics, p.Tech.MechanicsProgress,
+		p.Tech.Civic, p.Tech.CivicProgress,
+		p.Tech.Philosophy, p.Tech.PhilosophyProgress)
 	sc.PictureSVG, sc.PictureAlt = a.currentPicture("scholars")
 	sc.PrimaryLabel = "&End the Year"
 	sc.PrimaryAction = "end_year"
 
 	note := fmt.Sprintf("Religion & scholarship: %s (%.0f%% speed). Slave labor drag on innovation: %.0f%%.", p.RelTechNote, p.RelTechMult*100, p.SlaveTechDragPct)
 	sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetText, Text: note})
+
+	modestCost, generousCost := 16.0, 38.0
+	if a.catalogs != nil && len(a.catalogs.PatronageCosts) > 0 {
+		if v, ok := a.catalogs.PatronageCosts["modest"]; ok {
+			modestCost = v
+		}
+		if v, ok := a.catalogs.PatronageCosts["generous"]; ok {
+			generousCost = v
+		}
+	}
 
 	sc.Widgets = append(sc.Widgets,
 		Widget{
@@ -604,10 +789,10 @@ func (a *App) buildScholarsScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			Label:  "Research Focus",
 			Action: "tech_focus",
 			Options: []RadioOption{
-				{Value: "agronomy", Label: fmt.Sprintf("Agronomy (Lvl %d) — Harvests, soil care, granary yield", p.Tech.Agronomy), Selected: p.Tech.Focus == "agronomy"},
-				{Value: "mechanics", Label: fmt.Sprintf("Mechanics (Lvl %d) — Engineering, siegecraft, ships & workshops", p.Tech.Mechanics), Selected: p.Tech.Focus == "mechanics"},
-				{Value: "civic", Label: fmt.Sprintf("Civic Administration (Lvl %d) — Lowers upkeep & improves public works", p.Tech.Civic), Selected: p.Tech.Focus == "civic"},
-				{Value: "philosophy", Label: fmt.Sprintf("Natural Philosophy (Lvl %d) — Medicine, stability & learning", p.Tech.Philosophy), Selected: p.Tech.Focus == "philosophy"},
+				{Value: "agronomy", Label: fmt.Sprintf("Agronomy (Lvl %d, %.0f%%) — Harvests, soil care, granary yield", p.Tech.Agronomy, p.Tech.AgronomyProgress), Selected: p.Tech.Focus == "agronomy"},
+				{Value: "mechanics", Label: fmt.Sprintf("Mechanics (Lvl %d, %.0f%%) — Engineering, siegecraft, ships & chariots", p.Tech.Mechanics, p.Tech.MechanicsProgress), Selected: p.Tech.Focus == "mechanics"},
+				{Value: "civic", Label: fmt.Sprintf("Civic Administration (Lvl %d, %.0f%%) — Lowers upkeep & improves commerce", p.Tech.Civic, p.Tech.CivicProgress), Selected: p.Tech.Focus == "civic"},
+				{Value: "philosophy", Label: fmt.Sprintf("Natural Philosophy (Lvl %d, %.0f%%) — Medicine, camp health & learning", p.Tech.Philosophy, p.Tech.PhilosophyProgress), Selected: p.Tech.Focus == "philosophy"},
 				{Value: "none", Label: "No Directed Focus — Spread modest effort across all branches", Selected: p.Tech.Focus == "none" || p.Tech.Focus == ""},
 			},
 		},
@@ -617,9 +802,9 @@ func (a *App) buildScholarsScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			Label:  "Royal Patronage",
 			Action: "tech_patronage",
 			Options: []RadioOption{
-				{Value: "none", Label: "None (0 coin/yr) — Scholars subsist on private means", Selected: p.Policy.TechPatronage == "none"},
-				{Value: "modest", Label: "Modest (30 coin/yr) — Steady library stipends", Selected: p.Policy.TechPatronage == "modest"},
-				{Value: "generous", Label: "Generous (75 coin/yr) — Royal academy & swift discovery", Selected: p.Policy.TechPatronage == "generous"},
+				{Value: "none", Label: "None (0 coin/yr) — Scholars subsist on private means; slow progress", Selected: p.Policy.TechPatronage == "none"},
+				{Value: "modest", Label: fmt.Sprintf("Modest (%.0f %s/yr) — Steady library stipends", modestCost, p.CurrencyName), Selected: p.Policy.TechPatronage == "modest"},
+				{Value: "generous", Label: fmt.Sprintf("Generous (%.0f %s/yr) — Royal academy & swift discovery", generousCost, p.CurrencyName), Selected: p.Policy.TechPatronage == "generous"},
 			},
 		},
 	)
@@ -637,23 +822,36 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 	sc.PrimaryLabel = "&End the Year"
 	sc.PrimaryAction = "end_year"
 
+	blockaded := p.BlockadeSeverityPct >= 15 && p.BlockaderName != ""
+	sortieUsed := a.hasActionUsed("break_blockade")
+	sortieDisabled := sortieUsed || p.HomeFleet < 4
+	sortieText := fmt.Sprintf("Send %d home warships against %s's %d blockading ships (odds: %s). Building ~%d more warships at home deters them without battle.",
+		p.HomeFleet, p.BlockaderName, p.BlockaderFleet, fmtSortieOdds(p.BlockadeSortieOdds), p.BlockadeShipsNeeded)
+	if sortieUsed {
+		sortieText = "Our home fleet has already sallied out against the blockade this year."
+	} else if p.HomeFleet < 4 {
+		sortieText = fmt.Sprintf("Need at least 4 warships at home to sally out (currently %d at home; build warships or recall fleets first).", p.HomeFleet)
+	}
+
 	switch a.sub {
 	case "forces":
 		sc.Title = "The Marshal — Soldiers, Ships & Horsemen"
 		sc.Subtitle = fmt.Sprintf("Standing Army: %s / %s max (sustainable %s) | Fleet: %d ships | Cavalry: %d/%d | Chariots: %d/%d",
 			game.FormatComma(p.StandingTroops), game.FormatComma(p.MaxLevyPool), game.FormatComma(p.SustainableTroops),
 			p.Fleet, p.FastCavalry, p.MaxFastCavalry, p.Chariots, p.MaxChariots)
-		if p.BlockadeSeverityPct > 0 {
+		if blockaded {
 			sc.Widgets = append(sc.Widgets,
 				Widget{
-					Kind: WidgetAlert,
-					Tone: "bad",
-					Text: fmt.Sprintf("Enemy Blockade: %s (%d ships) blockades our ports (%.0f%% severity). %s", p.BlockaderName, p.BlockaderFleet, p.BlockadeSeverityPct, p.BlockadeSortieOdds),
+					Kind:  WidgetAlert,
+					Tone:  "bad",
+					Label: "Naval Blockade",
+					Text:  fmt.Sprintf("Enemy Blockade: %s (%d ships) blockades our ports (%.0f%% severity). %s", p.BlockaderName, p.BlockaderFleet, p.BlockadeSeverityPct, sortieText),
 				},
 				Widget{
 					Kind:     WidgetButton,
 					Label:    "&Challenge Naval Blockade (Sortie)",
-					Disabled: p.HomeFleet < p.BlockadeShipsNeeded || a.hasActionUsed("break_blockade"),
+					Text:     sortieText,
+					Disabled: sortieDisabled,
 					Action:   "military",
 					Arg:      "break_blockade",
 				},
@@ -661,7 +859,7 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 		}
 		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Infantry & Regulars"})
 		sc.Widgets = append(sc.Widgets,
-			Widget{Kind: WidgetText, Text: fmt.Sprintf("Recruit cost: %.0f coin + %.1fK grain per 1,000 | Annual upkeep: %.1f coin + %.1fK grain per 1,000", p.RecruitCoinPer1K, p.RecruitGrainPer1K, p.UpkeepCoinPer1K, p.UpkeepGrainPer1K)},
+			Widget{Kind: WidgetText, Text: fmt.Sprintf("Recruit cost: %.0f %s + %.1fK grain per 1,000 | Annual upkeep: %.1f coin + %.1fK grain per 1,000", p.RecruitCoinPer1K, p.CurrencyName, p.RecruitGrainPer1K, p.UpkeepCoinPer1K, p.UpkeepGrainPer1K)},
 			Widget{Kind: WidgetButton, Label: "Recruit &1,000 Soldiers", Action: "military", Arg: "recruit", Secondary: "1000"},
 			Widget{Kind: WidgetButton, Label: "Recruit &2,000 Soldiers", Action: "military", Arg: "recruit", Secondary: "2000"},
 			Widget{Kind: WidgetButton, Label: "Recruit &5,000 Soldiers", Action: "military", Arg: "recruit", Secondary: "5000"},
@@ -669,24 +867,53 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			Widget{Kind: WidgetButton, Label: "Disband 2,000 Soldiers", Disabled: p.HomeTroops < 2000, Action: "military", Arg: "disband", Secondary: "2000"},
 		)
 		if p.IsCoastal {
+			perShip := max(1, p.SoldiersPerShip)
 			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Warships"})
 			sc.Widgets = append(sc.Widgets,
-				Widget{Kind: WidgetButton, Label: "Build &10 Warships", Action: "military", Arg: "build_ships", Secondary: "10"},
-				Widget{Kind: WidgetButton, Label: "Build &25 Warships", Action: "military", Arg: "build_ships", Secondary: "25"},
+				Widget{Kind: WidgetText, Text: fmt.Sprintf("Cost: 16 %s and timber per warship. Each warship carries %d soldiers across the sea.", p.CurrencyName, perShip)},
+				Widget{Kind: WidgetButton, Label: fmt.Sprintf("Build 5 &Warships (80 %s + timber)", p.CurrencyName), Action: "military", Arg: "build_ships", Secondary: "5"},
+				Widget{Kind: WidgetButton, Label: fmt.Sprintf("Build 10 Warships (160 %s + timber)", p.CurrencyName), Action: "military", Arg: "build_ships", Secondary: "10"},
+				Widget{Kind: WidgetButton, Label: fmt.Sprintf("Build 25 Warships (400 %s + timber)", p.CurrencyName), Action: "military", Arg: "build_ships", Secondary: "25"},
 			)
 		}
-		if p.MaxFastCavalry > 0 || p.MaxChariots > 0 {
+		if p.MaxFastCavalry > 0 || p.MaxChariots > 0 || p.Chariots > 0 {
 			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Horsemen & War-Chariots"})
 			if p.MaxFastCavalry > 0 {
+				cavRoom := max(0, p.MaxFastCavalry-p.FastCavalry)
+				horseNote := "Trade with a horse-breeding realm adds +450 pasture capacity."
+				if p.HasHorseTrade {
+					horseNote = "Horse trade pact adds +450 remounts to pasture capacity."
+				}
 				sc.Widgets = append(sc.Widgets,
-					Widget{Kind: WidgetButton, Label: fmt.Sprintf("Recruit 500 Fast Cavalry (%.0f coin/1K)", p.CavalryCoinPer1K), Action: "military", Arg: "recruit_cavalry", Secondary: "500"},
-					Widget{Kind: WidgetButton, Label: "Disband 500 Fast Cavalry", Disabled: p.HomeCavalry < 500, Action: "military", Arg: "disband_cavalry", Secondary: "500"},
+					Widget{Kind: WidgetText, Text: fmt.Sprintf("Fast Cavalry: %d (%d at home) / %d max. Cost: %.0f %s + %.1fK fodder per 1,000. %s", p.FastCavalry, p.HomeCavalry, p.MaxFastCavalry, p.CavalryCoinPer1K, p.CurrencyName, p.CavalryGrainPer1K, horseNote)},
+					Widget{Kind: WidgetButton, Label: "Muster 250 Fast &Cavalry", Disabled: cavRoom < 250, Action: "military", Arg: "recruit_cavalry", Secondary: "250"},
+					Widget{Kind: WidgetButton, Label: "Muster 500 Fast Cavalry", Disabled: cavRoom < 500, Action: "military", Arg: "recruit_cavalry", Secondary: "500"},
+					Widget{Kind: WidgetButton, Label: "Dismiss 250 Fast Cavalry", Disabled: p.HomeCavalry < 250, Action: "military", Arg: "disband_cavalry", Secondary: "250"},
 				)
 			}
-			if p.MaxChariots > 0 {
+			if p.MaxChariots > 0 || p.Chariots > 0 {
+				chRoom := max(0, p.MaxChariots-p.Chariots)
+				noOre5 := p.MineReserves < 2+5*0.2
+				noTim5 := p.Forests < 13+5*0.25
+				noOre10 := p.MineReserves < 2+10*0.2
+				noTim10 := p.Forests < 13+10*0.25
+				chNote := func(n int, noOre, noTim bool) string {
+					if chRoom < n {
+						return "Chariot stables full."
+					}
+					if noOre {
+						return "Too little bronze and iron ore in our mines."
+					}
+					if noTim {
+						return "Forests too thin for seasoned chariot timber."
+					}
+					return fmt.Sprintf("Costs %.1f %s, timber, ore & fodder; shatters heavy infantry on dry plains.", float64(n)*4.5, p.CurrencyName)
+				}
 				sc.Widgets = append(sc.Widgets,
-					Widget{Kind: WidgetButton, Label: "Build 200 War-Chariots", Action: "military", Arg: "build_chariots", Secondary: "200"},
-					Widget{Kind: WidgetButton, Label: "Disband 200 War-Chariots", Disabled: p.HomeChariots < 200, Action: "military", Arg: "disband_chariots", Secondary: "200"},
+					Widget{Kind: WidgetText, Text: fmt.Sprintf("War-Chariots: %d (%d at home) / %d max. Cost: 4.5 %s, timber, ore & 0.25K fodder each.", p.Chariots, p.HomeChariots, p.MaxChariots, p.CurrencyName)},
+					Widget{Kind: WidgetButton, Label: "Build 5 War-Chariots", Text: chNote(5, noOre5, noTim5), Disabled: chRoom < 5 || noOre5 || noTim5, Action: "military", Arg: "build_chariots", Secondary: "5"},
+					Widget{Kind: WidgetButton, Label: "Build 10 War-Chariots", Text: chNote(10, noOre10, noTim10), Disabled: chRoom < 10 || noOre10 || noTim10, Action: "military", Arg: "build_chariots", Secondary: "10"},
+					Widget{Kind: WidgetButton, Label: "Retire 5 War-Chariots", Disabled: p.HomeChariots < 5, Action: "military", Arg: "disband_chariots", Secondary: "5"},
 				)
 			}
 		}
@@ -694,62 +921,134 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 
 	case "readiness":
 		sc.Title = "The Marshal — Drill, Walls, Service & Militia"
-		sc.Subtitle = fmt.Sprintf("Training: %.0f%% (ceiling %.0f%%) | Fortifications: %.0f | Service: %s (avg %.1f yrs, +%.0f%% vet)", p.ArmyTraining, p.DrillCeiling, p.Fortifications, p.ServiceTerm, p.AvgServiceYears, p.VeteranBonusPct)
+		sc.Subtitle = fmt.Sprintf("Training: %.0f%% (ceiling %.0f%%) | Fortifications: %.0f | Service: %s (avg %.1f yrs, +%.0f%% vet)", p.ArmyTraining, p.DrillCeiling, p.Fortifications, fmtServiceTerm(p.ServiceTerm), p.AvgServiceYears, p.VeteranBonusPct)
+		drillNote := fmt.Sprintf("35 %s (once per year). Raises army discipline toward doctrine ceiling (%.0f%%).", p.CurrencyName, p.DrillCeiling)
+		if a.hasActionUsed("drill") {
+			drillNote = "Already drilled the army this year."
+		} else if p.ArmyTraining >= p.DrillCeiling {
+			drillNote = fmt.Sprintf("Training is already at our doctrine's peak (%.0f%%).", p.DrillCeiling)
+		} else if p.StandingTroops <= 0 {
+			drillNote = "No standing troops to drill."
+		}
+		fortNote := fmt.Sprintf("45 %s (once per year). Strengthens walls and border fortresses.", p.CurrencyName)
+		if a.hasActionUsed("fortify") {
+			fortNote = "Already strengthened fortifications this year."
+		} else if p.Fortifications >= 95 {
+			fortNote = "Fortifications are already formidable (95+)."
+		}
 		sc.Widgets = append(sc.Widgets,
 			Widget{
 				Kind:     WidgetButton,
-				Label:    "&Drill the Army (raises training)",
-				Disabled: a.hasActionUsed("drill") || p.ArmyTraining >= p.DrillCeiling,
+				Label:    fmt.Sprintf("&Drill the Army (35 %s)", p.CurrencyName),
+				Text:     drillNote,
+				Disabled: a.hasActionUsed("drill") || p.ArmyTraining >= p.DrillCeiling || p.StandingTroops <= 0 || p.Treasury < 35,
 				Action:   "military",
 				Arg:      "drill",
 			},
 			Widget{
 				Kind:     WidgetButton,
-				Label:    "&Strengthen Fortifications",
-				Disabled: a.hasActionUsed("fortify"),
+				Label:    fmt.Sprintf("&Strengthen Fortifications (45 %s)", p.CurrencyName),
+				Text:     fortNote,
+				Disabled: a.hasActionUsed("fortify") || p.Fortifications >= 95 || p.Treasury < 45,
 				Action:   "military",
 				Arg:      "fortify",
 			},
 			Widget{
-				Kind:   WidgetRadioGroup,
-				ID:     "service_term",
-				Label:  "Terms of Military Service",
-				Action: "military",
-				Arg:    "service_term",
+				Kind:     WidgetRadioGroup,
+				ID:       "service_term",
+				Label:    "Terms of Military Service (change once per year)",
+				Disabled: a.hasActionUsed("service_term"),
+				Action:   "military",
+				Arg:      "service_term",
 				Options: []RadioOption{
-					{Value: "short", Label: "Short-Term Levy — Cheaper & larger muster, less seasoned", Selected: p.ServiceTerm == "short"},
-					{Value: "career", Label: "Career Soldiers — Higher upkeep, builds veteran combat bonus", Selected: p.ServiceTerm == "career"},
+					{Value: "short_term", Label: "4-Year Short-Term Levy — Cheaper & larger muster, return home after 4 years", Selected: p.ServiceTerm == "short_term"},
+					{Value: "career", Label: "25-Year Career Soldiers — Higher upkeep, harden into seasoned veterans", Selected: p.ServiceTerm == "career"},
 				},
+			},
+			Widget{
+				Kind: WidgetText,
+				Text: fmt.Sprintf("Current ranks: %s short-term levies and %s career soldiers.", game.FormatComma(p.ShortTermTroops), game.FormatComma(p.CareerTroops)),
 			},
 		)
 		if p.MilitiaThreatObj != "" && !p.MilitiaRaised {
 			cap := p.MilitiaCapProvince
-			if p.MilitiaThreatObj == "conquer_capital" {
+			if p.MilitiaThreatObj == "besiege_capital" {
 				cap = p.MilitiaCapCapital
 			}
+			half := (cap.MaxTroops / 200) * 100
 			sc.Widgets = append(sc.Widgets,
-				Widget{Kind: WidgetAlert, Tone: "warn", Text: fmt.Sprintf("Home defense threat (%s): up to %s citizens may be raised as militia. %s", game.FormatObjective(p.MilitiaThreatObj), game.FormatComma(cap.MaxTroops), cap.Summary)},
-				Widget{Kind: WidgetButton, Label: fmt.Sprintf("Call Out %s Militia (Half)", game.FormatComma(cap.MaxTroops/2)), Action: "military", Arg: "raise_militia", Secondary: fmt.Sprintf("%d", cap.MaxTroops/2)},
-				Widget{Kind: WidgetButton, Label: fmt.Sprintf("Call Out %s Militia (Full)", game.FormatComma(cap.MaxTroops)), Action: "military", Arg: "raise_militia", Secondary: fmt.Sprintf("%d", cap.MaxTroops)},
+				Widget{Kind: WidgetAlert, Tone: "bad", Label: "Emergency Home Defense", Text: fmt.Sprintf("Incoming threat (%s): up to %s citizens may be called out as militia. %s", game.FormatObjective(p.MilitiaThreatObj), game.FormatComma(cap.MaxTroops), cap.Summary)},
+				Widget{Kind: WidgetButton, Label: fmt.Sprintf("Call Out %s &Militia (Half)", game.FormatComma(half)), Disabled: half < 200, Action: "military", Arg: "raise_militia", Secondary: fmt.Sprintf("%d", half)},
+				Widget{Kind: WidgetButton, Label: fmt.Sprintf("Call Out &All %s Militia (Full)", game.FormatComma(cap.MaxTroops)), Disabled: cap.MaxTroops < 200, Action: "military", Arg: "raise_militia", Secondary: fmt.Sprintf("%d", cap.MaxTroops)},
 			)
+		} else if p.MilitiaRaised {
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind: WidgetAlert,
+				Tone: "good",
+				Text: fmt.Sprintf("%s citizen militia are already called out for home defense this season.", game.FormatComma(p.MilitiaTroops)),
+			})
 		}
 		return sc
 
 	case "campaigns":
 		sc.Title = "The Marshal — Plan a Campaign & Armies in the Field"
-		sc.Subtitle = fmt.Sprintf("Available at Home: %s soldiers, %d ships", game.FormatComma(p.HomeTroops), p.HomeFleet)
+		sc.Subtitle = fmt.Sprintf("Available at Home: %s soldiers, %d ships (%d soldiers/ship)", game.FormatComma(p.HomeTroops), p.HomeFleet, max(1, p.SoldiersPerShip))
 		sc.ShowMap = true
 		sc.MapCaption = "Active campaign routes and territories across Kalyria."
+
+		// Incoming invasions
+		if len(p.IncomingCampaigns) > 0 {
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Incoming Enemy Invasions"})
+			for _, ic := range p.IncomingCampaigns {
+				prog := ""
+				if ic.Progress > 0 {
+					prog = fmt.Sprintf(" | Progress %.0f%%", ic.Progress)
+				}
+				sc.Widgets = append(sc.Widgets, Widget{
+					Kind:  WidgetAlert,
+					Tone:  "bad",
+					Label: "Invasion Alert",
+					Text:  fmt.Sprintf("%s marches %s soldiers against us (%s)%s.", ic.AttackerName, game.FormatComma(ic.TroopsCommitted), ic.ObjectiveLabel, prog),
+				})
+			}
+		}
 
 		// Active outgoing campaigns
 		if len(p.MyCampaigns) > 0 {
 			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Armies in the Field"})
 			for _, cp := range p.MyCampaigns {
+				mounted := formatMountedParts(cp.CavalryCommitted, cp.ChariotsCommitted)
+				if mounted != "" {
+					mounted = " (" + mounted + ")"
+				}
+				marchNote := ""
+				if cp.MarchYearsLeft > 0 {
+					marchNote = " | Still on the road (arrives next year)"
+				}
+				sickNote := ""
+				if cp.DeadOfSickness > 0 {
+					sickNote = fmt.Sprintf(" | %s lost to camp sickness", game.FormatComma(cp.DeadOfSickness))
+				}
+				supTone := ""
+				supWarn := ""
+				if cp.SupplyLevel > 0 && cp.SupplyLevel < 38 {
+					supTone = "bad"
+					supWarn = "\nSTARVING: Soldiers are deserting unless supply lines are secured or the army forages off the land!"
+				} else if cp.SupplyLevel > 0 && cp.SupplyLevel < 65 {
+					supTone = "warn"
+					supWarn = "\nSHORT OF PROVISIONS: Consider switching to Forage or relieving sea lanes."
+				}
+				cmdr := "Gen. " + cp.GeneralName
+				if cp.RulerPresent {
+					cmdr = "Your own command"
+				}
 				sc.Widgets = append(sc.Widgets,
 					Widget{
-						Kind: WidgetText,
-						Text: fmt.Sprintf("Against %s (%s): %s soldiers, %d ships | Supply %.0f%% (%s) | Progress %.0f%% | Led by %s",
-							cp.DefenderName, cp.ObjectiveLabel, game.FormatComma(cp.TroopsCommitted), cp.FleetCommitted, cp.SupplyLevel, cp.SupplyMode, cp.Progress, cp.GeneralName),
+						Kind:  WidgetAlert,
+						Tone:  supTone,
+						Label: fmt.Sprintf("Campaign against %s (%s)", cp.DefenderName, cp.ObjectiveLabel),
+						Text: fmt.Sprintf("%s soldiers%s, %d ships | Supply %.0f%% (%s) | Progress %.0f%% | Led by %s%s%s%s",
+							game.FormatComma(cp.TroopsCommitted), mounted, cp.FleetCommitted, cp.SupplyLevel, cp.SupplyMode, cp.Progress, cmdr, marchNote, sickNote, supWarn),
 					},
 					Widget{
 						Kind:   WidgetRadioGroup,
@@ -762,20 +1061,48 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 							{Value: cp.ID + ":forage", Label: "Forage off the Land (saves grain, slows march & raises sickness)", Selected: cp.SupplyMode == "forage"},
 						},
 					},
-					Widget{
-						Kind:   WidgetButton,
-						Label:  "Recall Army from " + cp.DefenderName,
-						Action: "military",
-						Arg:    "recall_campaign",
-						Secondary: cp.ID,
-					},
 				)
+				recallLbl := "Recall Army from " + cp.DefenderName
+				recallTone := ""
+				if a.armedAction == "recall_campaign:"+cp.ID {
+					recallLbl = "CONFIRM RECALL from " + cp.DefenderName
+					recallTone = "bad"
+				}
+				sc.Widgets = append(sc.Widgets, Widget{
+					Kind:      WidgetButton,
+					Label:     recallLbl,
+					Tone:      recallTone,
+					Action:    "military",
+					Arg:       "recall_campaign",
+					Secondary: cp.ID,
+				})
+			}
+		}
+
+		// Returning armies on the road home
+		if len(p.ReturningArmies) > 0 {
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Armies on the Road Home"})
+			for _, r := range p.ReturningArmies {
+				extra := formatMountedParts(r.Cavalry, r.Chariots)
+				if r.Fleet > 0 {
+					if extra != "" {
+						extra += ", "
+					}
+					extra += fmt.Sprintf("%d warships", r.Fleet)
+				}
+				if extra != "" {
+					extra = " (" + extra + ")"
+				}
+				sc.Widgets = append(sc.Widgets, Widget{
+					Kind: WidgetText,
+					Text: fmt.Sprintf("%s soldiers%s returning from %s — due home in spring (%d yr left; cannot fight this year).", game.FormatComma(r.Troops), extra, r.From, max(1, r.YearsLeft)),
+				})
 			}
 		}
 
 		// New Campaign Planner
 		targets := a.aliveForeignNations()
-		if len(targets) > 0 && p.HomeTroops >= 200 {
+		if len(targets) > 0 && p.HomeTroops >= 1000 {
 			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Launch a New Campaign"})
 			tOpts := make([]RadioOption, 0, len(targets))
 			var selTarget *web.NationReport
@@ -785,7 +1112,12 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 				if sel {
 					selTarget = n
 				}
-				lbl := fmt.Sprintf("%s — Army %s, Fleet %d (%s)", n.ShortName, game.FormatComma(n.StandingTroops), n.Fleet, n.RouteDesc)
+				lbl := fmt.Sprintf("%s — Army %s, Fleet %d", n.ShortName, game.FormatComma(n.StandingTroops), n.Fleet)
+				if n.AtWar {
+					lbl += " [AT WAR]"
+				} else if n.IsAllied {
+					lbl += " [Ally]"
+				}
 				if n.TruceYears > 0 {
 					lbl += fmt.Sprintf(" [Truce %d yr]", n.TruceYears)
 				}
@@ -804,128 +1136,208 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 				Options: tOpts,
 			})
 
+			if selTarget != nil {
+				routeNote := fmt.Sprintf("Route to %s: %s.", selTarget.ShortName, selTarget.RouteDesc)
+				if selTarget.FrontierProvince != "" {
+					routeNote += fmt.Sprintf(" They hold %s on our frontier, reachable overland this year for a raid or border conquest.", selTarget.FrontierProvince)
+				}
+				sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetText, Text: routeNote})
+			}
+
 			if selTarget != nil && !selTarget.IsDirectNeighbor && len(selTarget.TransitOptions) > 0 {
 				trOpts := make([]RadioOption, 0, len(selTarget.TransitOptions))
 				for _, tr := range selTarget.TransitOptions {
+					allowTag := "will grant passage"
+					if !tr.WillAllow {
+						allowTag = "will refuse: " + tr.Reason
+					}
 					trOpts = append(trOpts, RadioOption{
 						Value:    tr.TransitID,
-						Label:    fmt.Sprintf("Via %s (%s, %d yr) — %s", tr.TransitName, tr.Terrain, tr.Distance, tr.Reason),
+						Label:    fmt.Sprintf("Via %s (%s, %d yr) — %s", tr.TransitName, tr.Terrain, tr.Distance, allowTag),
 						Selected: tr.TransitID == a.camp.TransitID,
 					})
 				}
 				sc.Widgets = append(sc.Widgets,
 					Widget{Kind: WidgetRadioGroup, ID: "camp_transit", Label: "March Route", Action: "camp_transit", Options: trOpts},
-					Widget{Kind: WidgetCheckBox, ID: "camp_force", Label: "Force passage if transit realm refuses (triggers war)", Checked: a.camp.ForcePassage, Action: "camp_force"},
+					Widget{Kind: WidgetCheckBox, ID: "camp_force", Label: "Force passage if transit realm refuses (triggers war with transit realm)", Checked: a.camp.ForcePassage, Action: "camp_force"},
 				)
 			}
 
+			canNavalRaid := p.IsCoastal && selTarget != nil && selTarget.IsCoastal && p.HomeFleet >= a.shipsNeededFor(1000)
 			sc.Widgets = append(sc.Widgets, Widget{
 				Kind:   WidgetRadioGroup,
 				ID:     "camp_objective",
 				Label:  "Campaign Objective",
 				Action: "camp_objective",
 				Options: []RadioOption{
-					{Value: "raid", Label: "Border Raid — Plunder grain & coin without taking territory", Selected: a.camp.Objective == "raid"},
-					{Value: "conquer_province", Label: "Seize a Border Province — Annex one province", Selected: a.camp.Objective == "conquer_province"},
-					{Value: "conquer_capital", Label: "March on the Capital — Decisive subjugation", Selected: a.camp.Objective == "conquer_capital"},
-					{Value: "naval_blockade", Label: "Naval Blockade — Choke enemy sea trade with warships", Selected: a.camp.Objective == "naval_blockade", Disabled: !p.IsCoastal || p.HomeFleet < 5},
+					{Value: "raid", Label: "Border Raid — Plunder grain, coin & captives without taking territory", Selected: a.camp.Objective == "raid"},
+					{Value: "conquer_border", Label: "Seize a Border Province — Annex one enemy province", Selected: a.camp.Objective == "conquer_border"},
+					{Value: "besiege_capital", Label: "Besiege the Capital — Compel annual tribute (or conquer if 1 province left)", Selected: a.camp.Objective == "besiege_capital"},
+					{Value: "naval_raid", Label: "Coastal Naval Raid — Strike enemy harbors by sea (requires warships)", Selected: a.camp.Objective == "naval_raid", Disabled: !canNavalRaid},
 				},
 			})
 
-			// Troops radio presets
-			troopChoices := uniqueInts([]int{
-				min(p.HomeTroops, max(500, (p.HomeTroops/4/100)*100)),
-				min(p.HomeTroops, max(500, (p.HomeTroops/2/100)*100)),
-				min(p.HomeTroops, max(500, (p.HomeTroops*3/4/100)*100)),
-				p.HomeTroops,
-			})
-			trpOpts := make([]RadioOption, 0, len(troopChoices))
-			for _, tc := range troopChoices {
-				if tc < 200 {
-					continue
-				}
-				trpOpts = append(trpOpts, RadioOption{
-					Value:    fmt.Sprintf("%d", tc),
-					Label:    fmt.Sprintf("%s soldiers (leave %s in garrison)", game.FormatComma(tc), game.FormatComma(p.HomeTroops-tc)),
-					Selected: a.camp.Troops == tc,
+			bySea, dist, transitOpt := a.campaignRouteInfo(selTarget, a.camp.Objective, a.camp.TransitID)
+			maxTroops := p.HomeTroops
+			if bySea {
+				maxTroops = min(p.HomeTroops, p.HomeFleet*max(1, p.SoldiersPerShip))
+			}
+
+			if transitOpt != nil && !transitOpt.WillAllow && !a.camp.ForcePassage {
+				sc.Widgets = append(sc.Widgets, Widget{
+					Kind:  WidgetAlert,
+					Tone:  "warn",
+					Label: "Transit Refusal",
+					Text:  fmt.Sprintf("%s will refuse passage (%s). Choose another route or check 'Force passage' above (which sparks war with %s).", transitOpt.TransitName, transitOpt.Reason, transitOpt.TransitName),
 				})
 			}
-			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetRadioGroup, ID: "camp_troops", Label: "Troops to Commit", Action: "camp_troops", Options: trpOpts})
 
-			if p.HomeFleet > 0 {
-				fleetChoices := uniqueInts([]int{0, p.HomeFleet / 2, p.HomeFleet})
-				fOpts := make([]RadioOption, 0, len(fleetChoices))
-				for _, fc := range fleetChoices {
-					fOpts = append(fOpts, RadioOption{
-						Value:    fmt.Sprintf("%d", fc),
-						Label:    fmt.Sprintf("%d warships", fc),
-						Selected: a.camp.Fleet == fc,
-					})
-				}
-				sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetRadioGroup, ID: "camp_fleet", Label: "Warships to Escort", Action: "camp_fleet", Options: fOpts})
-			}
-
-			sc.Widgets = append(sc.Widgets, Widget{
-				Kind:    WidgetCheckBox,
-				ID:      "camp_ruler",
-				Label:   "Lead the campaign in person (boosts morale; Deputy governs the capital)",
-				Checked: a.camp.RulerLeads,
-				Action:  "camp_ruler",
-			})
-
-			// Live Campaign Counsel from the General
-			if a.camp.TargetID != "" {
-				counsel := a.Session.CampaignCounsel(a.camp.TargetID, a.camp.Objective, a.camp.TransitID, a.camp.Troops, a.camp.Fleet, a.camp.RulerLeads)
-				if counsel.Verdict != "" {
-					tone := "good"
-					if counsel.Level == 1 {
-						tone = "warn"
-					} else if counsel.Level >= 2 {
-						tone = "bad"
-					}
+			if bySea && maxTroops < 1000 {
+				sc.Widgets = append(sc.Widgets, Widget{
+					Kind:  WidgetAlert,
+					Tone:  "bad",
+					Label: "Insufficient Warships",
+					Text:  fmt.Sprintf("An overseas expedition of at least 1,000 soldiers requires %d warships (%d soldiers/ship), but only %d lie at home. Build warships first.", a.shipsNeededFor(1000), max(1, p.SoldiersPerShip), p.HomeFleet),
+				})
+			} else {
+				if dist >= 2 {
 					sc.Widgets = append(sc.Widgets, Widget{
-						Kind:  WidgetAlert,
-						Label: counsel.Verdict,
-						Text:  counsel.Text,
-						Tone:  tone,
+						Kind: WidgetText,
+						Text: "Distant overland march: the army spends this year on the road and joins battle next year.",
 					})
 				}
-			}
+				troopChoices := uniqueInts([]int{
+					min(maxTroops, max(1000, (maxTroops/4/500)*500)),
+					min(maxTroops, max(1000, (maxTroops/2/500)*500)),
+					min(maxTroops, max(1000, (maxTroops*3/4/500)*500)),
+					maxTroops,
+				})
+				trpOpts := make([]RadioOption, 0, len(troopChoices))
+				for _, tc := range troopChoices {
+					if tc < 1000 || tc > maxTroops {
+						continue
+					}
+					trpOpts = append(trpOpts, RadioOption{
+						Value:    fmt.Sprintf("%d", tc),
+						Label:    fmt.Sprintf("%s soldiers (leave %s in garrison)", game.FormatComma(tc), game.FormatComma(p.HomeTroops-tc)),
+						Selected: a.camp.Troops == tc,
+					})
+				}
+				sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetRadioGroup, ID: "camp_troops", Label: "Troops to Commit", Action: "camp_troops", Options: trpOpts})
 
+				if bySea && p.HomeFleet > 0 {
+					need := a.shipsNeededFor(a.camp.Troops)
+					fleetChoices := uniqueInts([]int{need, max(need, p.HomeFleet/2), p.HomeFleet})
+					fOpts := make([]RadioOption, 0, len(fleetChoices))
+					for _, fc := range fleetChoices {
+						if fc < need || fc > p.HomeFleet {
+							continue
+						}
+						lbl := fmt.Sprintf("%d warships", fc)
+						if fc == need {
+							lbl += " (minimum transport)"
+						} else if fc == p.HomeFleet {
+							lbl += " (entire home fleet)"
+						}
+						fOpts = append(fOpts, RadioOption{
+							Value:    fmt.Sprintf("%d", fc),
+							Label:    lbl,
+							Selected: a.camp.Fleet == fc,
+						})
+					}
+					sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetRadioGroup, ID: "camp_fleet", Label: fmt.Sprintf("Warships to Escort (need at least %d)", need), Action: "camp_fleet", Options: fOpts})
+				}
+
+				sc.Widgets = append(sc.Widgets, Widget{
+					Kind:    WidgetCheckBox,
+					ID:      "camp_ruler",
+					Label:   "Lead the campaign in person (boosts morale; Deputy governs the capital)",
+					Checked: a.camp.RulerLeads,
+					Action:  "camp_ruler",
+				})
+
+				// Live Campaign Counsel from the General
+				if a.camp.TargetID != "" && a.camp.Troops >= 1000 {
+					counsel := a.Session.CampaignCounsel(a.camp.TargetID, a.camp.Objective, a.camp.TransitID, a.camp.Troops, a.camp.Fleet, a.camp.RulerLeads)
+					if counsel.Verdict != "" {
+						tone := "good"
+						if counsel.Level == 1 {
+							tone = "warn"
+						} else if counsel.Level >= 2 {
+							tone = "bad"
+						}
+						sc.Widgets = append(sc.Widgets, Widget{
+							Kind:  WidgetAlert,
+							Label: counsel.Verdict,
+							Text:  counsel.Text,
+							Tone:  tone,
+						})
+					}
+				}
+
+				needShips := 0
+				if bySea {
+					needShips = a.shipsNeededFor(a.camp.Troops)
+				}
+				sc.Widgets = append(sc.Widgets, Widget{
+					Kind:     WidgetButton,
+					Label:    "&Launch Campaign",
+					Disabled: selTarget == nil || selTarget.TruceYears > 0 || a.camp.Troops < 1000 || (bySea && a.camp.Fleet < needShips),
+					Action:   "launch_campaign",
+				})
+			}
+		} else if p.HomeTroops < 1000 {
 			sc.Widgets = append(sc.Widgets, Widget{
-				Kind:     WidgetButton,
-				Label:    "&Launch Campaign",
-				Disabled: selTarget == nil || selTarget.TruceYears > 0 || (a.camp.Objective != "naval_blockade" && a.camp.Troops < 200),
-				Action:   "launch_campaign",
+				Kind: WidgetAlert,
+				Tone: "warn",
+				Text: fmt.Sprintf("Launching a campaign requires at least 1,000 soldiers at home (currently %s). Muster more soldiers under Forces first.", game.FormatComma(p.HomeTroops)),
 			})
 		}
 		return sc
 
 	case "officers":
 		sc.Title = "The Marshal — Commanders & Military Reform"
-		sc.Subtitle = fmt.Sprintf("Doctrine: %s | Gen. %s (Skill %d/10, Loyalty %.0f, %s) | %s (Skill %d/10, Loyalty %.0f, %s)",
-			p.DoctrineName, p.General.Name, p.General.Competence, p.General.Loyalty, p.General.Trait,
+		sc.Subtitle = fmt.Sprintf("Doctrine: %s | Gen. %s (Skill %d/10, Loyalty %.0f, %dW-%dL, %s) | %s (Skill %d/10, Loyalty %.0f, %s)",
+			p.DoctrineName, p.General.Name, p.General.Competence, p.General.Loyalty, p.General.BattlesWon, p.General.BattlesLost, p.General.Trait,
 			p.Deputy.Titled(), p.Deputy.Competence, p.Deputy.Loyalty, p.Deputy.Personality)
+		if p.General.Loyalty < 45 {
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind:  WidgetAlert,
+				Tone:  "bad",
+				Label: "Disaffected General",
+				Text:  fmt.Sprintf("Gen. %s's loyalty is dangerously low (%.0f/100). Bestow honors (30 %s) or appoint a new commander to prevent mutiny.", p.General.Name, p.General.Loyalty, p.CurrencyName),
+			})
+		}
+		if p.Deputy.Loyalty < 45 {
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind:  WidgetAlert,
+				Tone:  "warn",
+				Label: "Restive Deputy",
+				Text:  fmt.Sprintf("%s's loyalty is low (%.0f/100). Leaving the capital unguarded invites intrigue; bestow honors (30 %s) or replace them.", p.Deputy.Titled(), p.Deputy.Loyalty, p.CurrencyName),
+			})
+		}
 		sc.Widgets = append(sc.Widgets,
-			Widget{Kind: WidgetButton, Label: fmt.Sprintf("&Reward Gen. %s (40 coin)", p.General.Name), Disabled: p.Treasury < 40 || a.hasActionUsed("reward_general"), Action: "military", Arg: "reward_general"},
-			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Reward &Deputy %s (40 coin)", p.Deputy.Name), Disabled: p.Treasury < 40 || a.hasActionUsed("reward_deputy"), Action: "military", Arg: "reward_deputy"},
+			Widget{Kind: WidgetButton, Label: fmt.Sprintf("&Reward Gen. %s (30 %s)", p.General.Name, p.CurrencyName), Text: fmt.Sprintf("%d yrs in post | +16 Loyalty, +0.8 Prestige", p.General.YearsInPost), Disabled: p.Treasury < 30 || a.hasActionUsed("reward_general"), Action: "military", Arg: "reward_general"},
+			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Reward &Deputy %s (30 %s)", p.Deputy.Name, p.CurrencyName), Text: fmt.Sprintf("%d yrs in post | +16 Loyalty, +0.8 Prestige", p.Deputy.YearsInPost), Disabled: p.Treasury < 30 || a.hasActionUsed("reward_deputy"), Action: "military", Arg: "reward_deputy"},
 		)
 		if a.catalogs != nil {
-			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Appoint a New General"})
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: fmt.Sprintf("Appoint a New General (35 %s)", p.CurrencyName)})
 			for i, cand := range a.catalogs.GeneralPool {
 				sc.Widgets = append(sc.Widgets, Widget{
 					Kind:      WidgetButton,
-					Label:     fmt.Sprintf("Appoint %s (Skill %d/10, Trait: %s)", cand.Name, cand.Competence, cand.RoleTrait),
+					Label:     fmt.Sprintf("Appoint %s (Skill %d/10, Trait: %s — 35 %s)", cand.Name, cand.Competence, cand.RoleTrait, p.CurrencyName),
+					Disabled:  p.Treasury < 35,
 					Action:    "military",
 					Arg:       "appoint_general",
 					Secondary: fmt.Sprintf("%d", i),
 				})
 			}
-			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Appoint a New Deputy"})
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: fmt.Sprintf("Appoint a New Deputy (30 %s)", p.CurrencyName)})
 			for i, cand := range a.catalogs.DeputyPool {
 				sc.Widgets = append(sc.Widgets, Widget{
 					Kind:      WidgetButton,
-					Label:     fmt.Sprintf("Appoint %s (Skill %d/10, Trait: %s)", cand.Name, cand.Competence, cand.RoleTrait),
+					Label:     fmt.Sprintf("Appoint %s (Skill %d/10, Trait: %s — 30 %s)", cand.Name, cand.Competence, cand.RoleTrait, p.CurrencyName),
+					Disabled:  p.Treasury < 30,
 					Action:    "military",
 					Arg:       "appoint_deputy",
 					Secondary: fmt.Sprintf("%d", i),
@@ -939,10 +1351,17 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 					if d.ID == p.DoctrineID {
 						continue
 					}
+					lbl := fmt.Sprintf("Begin Reform to %s (%d yrs, %.0f %s)", d.Name, d.ReformYears, d.ReformCostCoin, p.CurrencyName)
+					tone := ""
+					if a.armedAction == "reform:"+d.ID {
+						lbl = fmt.Sprintf("CONFIRM MILITARY REFORM to %s (%d yrs, %.0f %s)", d.Name, d.ReformYears, d.ReformCostCoin, p.CurrencyName)
+						tone = "bad"
+					}
 					sc.Widgets = append(sc.Widgets, Widget{
 						Kind:      WidgetButton,
-						Label:     "Begin Reform to " + d.Name,
+						Label:     lbl,
 						Text:      d.Description,
+						Tone:      tone,
 						Action:    "military",
 						Arg:       "reform",
 						Secondary: d.ID,
@@ -957,30 +1376,50 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 	sc.Title = "The Marshal's War Room"
 	sc.Subtitle = fmt.Sprintf("Army: %s (%s at home) | Fleet: %d | Training: %.0f%% | Walls: %.0f | Doctrine: %s",
 		game.FormatComma(p.StandingTroops), game.FormatComma(p.HomeTroops), p.Fleet, p.ArmyTraining, p.Fortifications, p.DoctrineName)
-	if p.BlockadeSeverityPct > 0 {
+	if p.MilitiaThreatObj != "" && !p.MilitiaRaised {
 		sc.Widgets = append(sc.Widgets, Widget{
 			Kind:   WidgetButton,
 			Tone:   "bad",
-			Label:  fmt.Sprintf("BLOCKADED by %s (%.0f%%) — Click to Challenge Blockade", p.BlockaderName, p.BlockadeSeverityPct),
-			Text:   p.BlockadeSortieOdds,
-			Action: "military",
-			Arg:    "break_blockade",
+			Label:  fmt.Sprintf("INVASION THREAT (%s) — Call Out Home Militia", game.FormatObjective(p.MilitiaThreatObj)),
+			Text:   "An enemy marches to seize our territory. Click to open Readiness & call out citizen militia.",
+			Action: "sub",
+			Arg:    "readiness",
+		})
+	}
+	if blockaded {
+		sc.Widgets = append(sc.Widgets, Widget{
+			Kind:     WidgetButton,
+			Tone:     "bad",
+			Label:    fmt.Sprintf("BLOCKADED by %s (%.0f%%) — Challenge Blockade (Sortie)", p.BlockaderName, p.BlockadeSeverityPct),
+			Text:     sortieText,
+			Disabled: sortieDisabled,
+			Action:   "military",
+			Arg:      "break_blockade",
 		})
 	}
 	if len(p.IncomingCampaigns) > 0 {
 		for _, ic := range p.IncomingCampaigns {
+			prog := ""
+			if ic.Progress > 0 {
+				prog = fmt.Sprintf(" (%.0f%% progress)", ic.Progress)
+			}
 			sc.Widgets = append(sc.Widgets, Widget{
-				Kind: WidgetAlert,
-				Tone: "bad",
-				Text: fmt.Sprintf("INCOMING INVASION: %s marches %s soldiers (%s)!", ic.AttackerName, game.FormatComma(ic.TroopsCommitted), ic.ObjectiveLabel),
+				Kind:  WidgetAlert,
+				Tone:  "bad",
+				Label: "Incoming Invasion",
+				Text:  fmt.Sprintf("%s marches %s soldiers against us (%s)%s!", ic.AttackerName, game.FormatComma(ic.TroopsCommitted), ic.ObjectiveLabel, prog),
 			})
 		}
 	}
+	retNote := ""
+	if p.ReturningTroops > 0 {
+		retNote = fmt.Sprintf(" | %s returning home", game.FormatComma(p.ReturningTroops))
+	}
 	sc.Widgets = append(sc.Widgets,
 		Widget{Kind: WidgetButton, Label: "&1. Soldiers, Ships & Horsemen", Text: fmt.Sprintf("Recruit/disband infantry, warships (%d), cavalry (%d), chariots (%d).", p.Fleet, p.FastCavalry, p.Chariots), Action: "sub", Arg: "forces"},
-		Widget{Kind: WidgetButton, Label: "&2. Drill, Walls, Service & Militia", Text: fmt.Sprintf("Training %.0f%%/%.0f%% | Walls %.0f | Service: %s", p.ArmyTraining, p.DrillCeiling, p.Fortifications, p.ServiceTerm), Action: "sub", Arg: "readiness"},
-		Widget{Kind: WidgetButton, Label: "&3. Plan a Campaign & Armies in the Field", Text: fmt.Sprintf("%d active campaign(s) | %s soldiers ready at home", len(p.MyCampaigns), game.FormatComma(p.HomeTroops)), Action: "sub", Arg: "campaigns"},
-		Widget{Kind: WidgetButton, Label: "&4. Commanders & Military Reform", Text: fmt.Sprintf("Gen. %s | Deputy %s | Doctrine: %s", p.General.Name, p.Deputy.Name, p.DoctrineName), Action: "sub", Arg: "officers"},
+		Widget{Kind: WidgetButton, Label: "&2. Drill, Walls, Service & Militia", Text: fmt.Sprintf("Training %.0f%%/%.0f%% | Walls %.0f | Service: %s", p.ArmyTraining, p.DrillCeiling, p.Fortifications, fmtServiceTerm(p.ServiceTerm)), Action: "sub", Arg: "readiness"},
+		Widget{Kind: WidgetButton, Label: "&3. Plan a Campaign & Armies in the Field", Text: fmt.Sprintf("%d active campaign(s) | %s soldiers ready at home%s", len(p.MyCampaigns), game.FormatComma(p.HomeTroops), retNote), Action: "sub", Arg: "campaigns"},
+		Widget{Kind: WidgetButton, Label: "&4. Commanders & Military Reform", Text: fmt.Sprintf("Gen. %s (Loyalty %.0f) | Deputy %s (Loyalty %.0f) | Doctrine: %s", p.General.Name, p.General.Loyalty, p.Deputy.Name, p.Deputy.Loyalty, p.DoctrineName), Action: "sub", Arg: "officers"},
 	)
 	return sc
 }
@@ -1018,12 +1457,21 @@ func (a *App) buildEnvoysScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 					tags = append(tags, "Allied")
 				}
 				if n.HasTrade {
-					tags = append(tags, "Trade Pact")
+					if n.TradeShortTag != "" {
+						tags = append(tags, "Trade: "+n.TradeShortTag)
+					} else {
+						tags = append(tags, "Trade Pact")
+					}
+				}
+				if n.IsTributary {
+					tags = append(tags, fmt.Sprintf("Tributary %.0f/yr", n.TributeAmount))
 				}
 				if n.TruceYears > 0 {
 					tags = append(tags, fmt.Sprintf("Truce %dy", n.TruceYears))
 				}
-				if n.HasCaptives {
+				if n.TargetHoldsPriests > 0 {
+					tags = append(tags, fmt.Sprintf("HOLDS %d PRIESTS", n.TargetHoldsPriests))
+				} else if n.HasCaptives {
 					tags = append(tags, "Captives")
 				}
 				if len(tags) > 0 {
@@ -1050,10 +1498,10 @@ func (a *App) buildEnvoysScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 
 	sc.PictureSVG, sc.PictureAlt = a.currentPicture("city-" + tgt.ID)
 	sc.Title = fmt.Sprintf("Envoys — %s", tgt.Name)
-	sc.Subtitle = fmt.Sprintf("Capital: %s | Relation: %+d | Army: %s | Fleet: %d | Faith: %s (%s)",
-		tgt.Capital, tgt.Relation, game.FormatComma(tgt.StandingTroops), tgt.Fleet, tgt.FaithShortName, tgt.FaithRelation)
+	sc.Subtitle = fmt.Sprintf("Capital: %s | Relation: %+d | Army: %s (Drill %.0f%%) | Fleet: %d | Walls: %.0f | Faith: %s (%s)",
+		tgt.Capital, tgt.Relation, game.FormatComma(tgt.StandingTroops), tgt.ArmyTraining, tgt.Fleet, tgt.Fortifications, tgt.FaithShortName, tgt.FaithRelation)
 
-	// Subpage switcher buttons
+	// Subpage switcher
 	sc.Widgets = append(sc.Widgets, Widget{
 		Kind:   WidgetRadioGroup,
 		ID:     "envoy_tab",
@@ -1074,28 +1522,60 @@ func (a *App) buildEnvoysScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 				game.FormatComma(tgt.PlayerHoldsMil), tgt.PlayerHoldsCiv, tgt.PlayerHoldsPriests, tgt.ShortName,
 				game.FormatComma(tgt.TargetHoldsMil), tgt.TargetHoldsCiv, tgt.TargetHoldsPriests),
 		})
-		if len(tgt.PrisonerModes) == 0 {
-			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetText, Text: "No captives are held between our realms."})
-		}
+		possibleCount := 0
 		for _, pm := range tgt.PrisonerModes {
+			if !pm.Possible {
+				continue
+			}
+			possibleCount++
+			var parts []string
+			if pm.RansomCoin > 0 {
+				parts = append(parts, fmt.Sprintf("we receive %.0f coin", pm.RansomCoin))
+			}
+			if pm.PlayerPaysCoin > 0 {
+				parts = append(parts, fmt.Sprintf("we pay %.0f coin", pm.PlayerPaysCoin))
+			}
+			if pm.PriestsToPlayer > 0 {
+				parts = append(parts, fmt.Sprintf("%d priests return", pm.PriestsToPlayer))
+			}
+			if pm.MilToPlayer > 0 {
+				parts = append(parts, fmt.Sprintf("%s soldiers return", game.FormatComma(pm.MilToPlayer)))
+			}
+			if pm.CivToPlayer >= 0.05 {
+				parts = append(parts, fmt.Sprintf("%.1fK civilians return", pm.CivToPlayer))
+			}
+			if pm.PriestsToTarget > 0 || pm.MilToTarget > 0 || pm.CivToTarget >= 0.05 {
+				parts = append(parts, "we release theirs")
+			}
 			note := pm.Desc
+			if len(parts) > 0 {
+				note = strings.Join(parts, ", ") + "."
+			}
 			if pm.Accepted {
 				note += " (Expected to accept)"
-			} else if pm.Possible {
-				note += " (May refuse)"
+			} else {
+				note += " (Likely to refuse)"
 			}
 			sc.Widgets = append(sc.Widgets, Widget{
 				Kind:      WidgetButton,
 				Label:     pm.Name,
 				Text:      note,
-				Disabled:  !pm.Possible || tgt.ExchangeUsed,
+				Disabled:  tgt.ExchangeUsed,
 				Action:    "prisoner_exchange",
 				Arg:       tgt.ID,
 				Secondary: pm.ID,
 			})
 		}
+		if possibleCount == 0 {
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetText, Text: "No captive exchange or ransom is possible at present."})
+		}
 
 	case "spies":
+		sc.Widgets = append(sc.Widgets, Widget{
+			Kind: WidgetText,
+			Text: fmt.Sprintf("Faith & temple intel: %.0f%% of %s follow our faith | Temple sway: %.0f%%. (One covert operation per realm each year.)",
+				tgt.OurFaithThere, tgt.ShortName, tgt.TempleSway),
+		})
 		if len(tgt.ThirdParties) > 0 {
 			tpOpts := make([]RadioOption, 0, len(tgt.ThirdParties))
 			if a.thirdPartyID == "" {
@@ -1117,7 +1597,10 @@ func (a *App) buildEnvoysScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			})
 		}
 		for _, op := range tgt.CovertOps {
-			note := fmt.Sprintf("%s — Cost: %.0f coin | Success: %.0f%% | Detection: %.0f%%/%.0f%%", op.Desc, op.Cost, op.SuccessPct, op.DetectSuccessPc, op.DetectFailPct)
+			note := fmt.Sprintf("%s — Cost: %.0f %s | Success: %.0f%% | Exposure: %.0f%% (win) / %.0f%% (fail)", op.Desc, op.Cost, p.CurrencyName, op.SuccessPct, op.DetectSuccessPc, op.DetectFailPct)
+			if len(op.Factors) > 0 {
+				note += " | Factors: " + strings.Join(op.Factors, "; ")
+			}
 			if !op.Available && op.UnavailableNote != "" {
 				note = op.UnavailableNote
 			}
@@ -1133,30 +1616,94 @@ func (a *App) buildEnvoysScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 		}
 
 	default: // audience
-		if tgt.TradeSummary != "" {
-			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetText, Text: tgt.TradeSummary})
+		// Rich diplomatic intelligence dossier
+		var intel []string
+		intel = append(intel, fmt.Sprintf("Provinces (%d): %s. Route: %s.", tgt.Provinces, strings.Join(tgt.ProvinceNames, ", "), tgt.RouteDesc))
+		if len(tgt.WarsWith) > 0 {
+			intel = append(intel, "At war with: "+strings.Join(tgt.WarsWith, ", ")+".")
+		}
+		if len(tgt.AlliesWith) > 0 {
+			intel = append(intel, "Allied with: "+strings.Join(tgt.AlliesWith, ", ")+".")
+		}
+		if tgt.IsTributary {
+			intel = append(intel, fmt.Sprintf("Pays us %.0f %s/yr tribute.", tgt.TributeAmount, p.CurrencyName))
+		}
+		if tgt.CollapseStage > 0 {
+			intel = append(intel, "Domestic strain: "+tgt.CollapseLabel+".")
+		}
+		if tgt.OurFaithThere >= 5 || tgt.TheirFaithHere >= 5 {
+			intel = append(intel, fmt.Sprintf("Faith crossover: %.0f%% of theirs follow our faith; %.0f%% of ours follow theirs (temple sway %.0f%%).", tgt.OurFaithThere, tgt.TheirFaithHere, tgt.TempleSway))
+		}
+		if tgt.AtWar && tgt.FailedAttacksOnUs >= 3 {
+			intel = append(intel, fmt.Sprintf("Chastened: their last %d attacks on us failed; they are rebuilding.", tgt.FailedAttacksOnUs))
+		}
+		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetText, Text: strings.Join(intel, " ")})
+
+		if !tgt.AtWar && tgt.TradeSummary != "" {
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Text: tgt.TradeSummary})
 		}
 		if tgt.AtWar {
+			payAmt := 60.0
+			canDemand := false
 			if tgt.PeaceEval != nil {
+				payAmt = math.Max(60.0, tgt.PeaceEval.RequiredIndemnity)
+				canDemand = tgt.PeaceEval.WhiteScore >= 12.0
+				reasons := ""
+				if len(tgt.PeaceEval.Reasons) > 0 {
+					reasons = "\nAssessment: " + strings.Join(tgt.PeaceEval.Reasons, "; ") + "."
+				}
 				sc.Widgets = append(sc.Widgets, Widget{
-					Kind: WidgetAlert,
-					Tone: "warn",
-					Text: fmt.Sprintf("War footing with %s. Peace score: %.0f (indemnity to offer: %.0f coin; demand: %.0f coin).", tgt.ShortName, tgt.PeaceEval.WhiteScore, tgt.PeaceEval.RequiredIndemnity, tgt.PeaceEval.DemandIndemnity),
+					Kind:  WidgetAlert,
+					Tone:  "warn",
+					Label: fmt.Sprintf("At War with %s", tgt.ShortName),
+					Text:  fmt.Sprintf("Peace score: %+.0f (need >= 0 for white peace, >= +12 to dictate terms). Indemnity to buy peace: %.0f %s; victor's demand: %.0f %s.%s", tgt.PeaceEval.WhiteScore, payAmt, p.CurrencyName, tgt.PeaceEval.DemandIndemnity, p.CurrencyName, reasons),
 				})
 			}
 			sc.Widgets = append(sc.Widgets,
+				Widget{Kind: WidgetButton, Label: fmt.Sprintf("Send Wartime &Gift (40 %s)", p.CurrencyName), Text: "Softens hostility slightly; peace still rests on arms or indemnity.", Disabled: tgt.GiftUsed || p.Treasury < 40, Action: "diplomacy", Arg: tgt.ID, Secondary: "gift"},
 				Widget{Kind: WidgetButton, Label: "&Propose White Peace", Action: "diplomacy", Arg: tgt.ID, Secondary: "peace"},
-				Widget{Kind: WidgetButton, Label: "Offer Peace with &Indemnity", Action: "diplomacy", Arg: tgt.ID, Secondary: "peace_indemnity"},
-				Widget{Kind: WidgetButton, Label: "Demand Peace & Tribute", Action: "diplomacy", Arg: tgt.ID, Secondary: "peace_demand"},
+				Widget{Kind: WidgetButton, Label: fmt.Sprintf("Offer Peace with &Indemnity (%.0f %s)", payAmt, p.CurrencyName), Disabled: p.Treasury < payAmt, Action: "diplomacy", Arg: tgt.ID, Secondary: "peace_indemnity"},
+				Widget{Kind: WidgetButton, Label: "&Demand Victor's Peace & Tribute", Text: "Requires peace score >= +12.", Disabled: !canDemand, Action: "diplomacy", Arg: tgt.ID, Secondary: "peace_demand"},
 			)
 		} else {
 			sc.Widgets = append(sc.Widgets,
-				Widget{Kind: WidgetButton, Label: "Send Diplomatic &Gift (50 coin)", Disabled: tgt.GiftUsed || p.Treasury < 50, Action: "diplomacy", Arg: tgt.ID, Secondary: "gift"},
-				Widget{Kind: WidgetButton, Label: "Propose &Trade Pact", Disabled: tgt.HasTrade, Action: "diplomacy", Arg: tgt.ID, Secondary: "trade"},
+				Widget{Kind: WidgetButton, Label: fmt.Sprintf("Send Diplomatic &Gift (40 %s)", p.CurrencyName), Disabled: tgt.GiftUsed || p.Treasury < 40, Action: "diplomacy", Arg: tgt.ID, Secondary: "gift"},
+			)
+			if tgt.HasTrade {
+				cancelLbl := "End &Trade Pact with " + tgt.ShortName
+				cancelTone := ""
+				if a.armedAction == "cancel_trade:"+tgt.ID {
+					cancelLbl = "CONFIRM END TRADE PACT with " + tgt.ShortName
+					cancelTone = "bad"
+				}
+				sc.Widgets = append(sc.Widgets, Widget{
+					Kind:      WidgetButton,
+					Label:     cancelLbl,
+					Text:      "Halts bilateral grain and merchant convoys and cools relations (-12).",
+					Tone:      cancelTone,
+					Action:    "diplomacy",
+					Arg:       tgt.ID,
+					Secondary: "cancel_trade",
+				})
+			} else {
+				tradeNote := "Exchanges surplus grain and goods for coin."
+				if tgt.TradeShortTag != "" {
+					tradeNote = fmt.Sprintf("%s (%+.0f %s/yr est.).", tgt.TradeShortTag, tgt.TradeNetCoin, p.CurrencyName)
+				}
+				sc.Widgets = append(sc.Widgets, Widget{
+					Kind:      WidgetButton,
+					Label:     "Propose &Trade Pact",
+					Text:      tradeNote,
+					Action:    "diplomacy",
+					Arg:       tgt.ID,
+					Secondary: "trade",
+				})
+			}
+			sc.Widgets = append(sc.Widgets,
 				Widget{Kind: WidgetButton, Label: "Propose &Alliance", Disabled: tgt.IsAllied, Action: "diplomacy", Arg: tgt.ID, Secondary: "alliance"},
 			)
 			warLbl := "Declare &War on " + tgt.ShortName
-			if a.armedAction == "war:"+tgt.ID {
+			if a.armedAction == "war:"+tgt.ID || a.armedAction == "declare_war:"+tgt.ID {
 				warLbl = "CONFIRM DECLARATION OF WAR on " + tgt.ShortName
 			}
 			sc.Widgets = append(sc.Widgets, Widget{
@@ -1169,6 +1716,13 @@ func (a *App) buildEnvoysScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 				Secondary: "declare_war",
 			})
 		}
+		sc.Widgets = append(sc.Widgets, Widget{
+			Kind:     WidgetButton,
+			Label:    "&March Against " + tgt.ShortName + " (Open Campaign Planner)",
+			Disabled: p.HomeTroops < 1000 || tgt.TruceYears > 0,
+			Action:   "march_against",
+			Arg:      tgt.ID,
+		})
 	}
 
 	return sc
@@ -1190,21 +1744,36 @@ func (a *App) buildTempleScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 
 	sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetText, Text: p.StateReligionDesc})
 
-	if p.PendingRequest != nil && !p.PendingRequest.Accepted {
+	if p.PendingRequest != nil {
 		req := p.PendingRequest
-		sc.Widgets = append(sc.Widgets,
-			Widget{Kind: WidgetAlert, Tone: "warn", Label: "Petition from " + p.PriesthoodName + ": " + req.Title, Text: req.Description},
-			Widget{Kind: WidgetButton, Label: "&Grant Priesthood Petition", Action: "religion", Arg: "answer_request", Secondary: "accept"},
-			Widget{Kind: WidgetButton, Label: "&Refuse Petition", Action: "religion", Arg: "answer_request", Secondary: "refuse"},
-		)
+		if !req.Accepted {
+			sc.Widgets = append(sc.Widgets,
+				Widget{
+					Kind:  WidgetAlert,
+					Tone:  "warn",
+					Label: fmt.Sprintf("Petition from %s: %s (%d yr left to answer)", p.PriesthoodName, req.Title, req.YearsLeft),
+					Text:  req.Description,
+				},
+				Widget{Kind: WidgetButton, Label: "&Grant Priesthood Petition", Action: "religion", Arg: "answer_request", Secondary: "accept"},
+				Widget{Kind: WidgetButton, Label: "Re&fuse Petition", Action: "religion", Arg: "answer_request", Secondary: "refuse"},
+			)
+		} else {
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind:  WidgetAlert,
+				Tone:  "good",
+				Label: fmt.Sprintf("Sworn Mandate: %s (%d yr remaining)", req.Title, req.YearsLeft),
+				Text:  req.Description,
+			})
+		}
 	}
 
 	if p.CaptivePriestsTotal > 0 {
 		for _, h := range p.CaptivePriestsHolders {
 			sc.Widgets = append(sc.Widgets, Widget{
 				Kind:      WidgetButton,
-				Tone:      "warn",
+				Tone:      "bad",
 				Label:     fmt.Sprintf("%s holds %d of our priests — Meet Envoys to Ransom", h.NationName, h.Count),
+				Text:      "Every year priests remain unransomed deepens the anger of the priesthood.",
 				Action:    "door",
 				Arg:       "envoys",
 				Secondary: h.NationID,
@@ -1219,18 +1788,35 @@ func (a *App) buildTempleScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 		Action: "religion",
 		Arg:    "policy",
 		Options: []RadioOption{
-			{Value: "patronize", Label: fmt.Sprintf("Patronize (%.0f coin/yr) — Pleases priests, spreads faith", p.PatronizeCost), Selected: p.ReligiousPolicy == "patronize"},
-			{Value: "tolerate", Label: "Tolerate — Balances priesthood & religious minorities", Selected: p.ReligiousPolicy == "tolerate"},
+			{Value: "patronize", Label: fmt.Sprintf("Patronize (%.0f %s/yr) — Pleases priests, spreads faith", p.PatronizeCost, p.CurrencyName), Selected: p.ReligiousPolicy == "patronize"},
+			{Value: "balanced", Label: "Balanced Stewardship — Respectful distance without royal stipends", Selected: p.ReligiousPolicy == "balanced"},
 			{Value: "restrain", Label: "Restrain — Curbs clerical power & speeds scholars, angers priests", Selected: p.ReligiousPolicy == "restrain"},
 		},
 	})
 
-	sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Temple Actions"})
+	sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Temple Actions (Once per Year)"})
+	ritesUsed := p.RitesHeldThisYear || a.hasActionUsed("sacred_rites")
+	stateShare := 100.0
+	for _, f := range p.FaithShares {
+		if f.IsState {
+			stateShare = f.SharePct
+			break
+		}
+	}
+	alreadyUnified := stateShare >= 98.0
+	projCostLbl := fmt.Sprintf("85 %s + timber", p.CurrencyName)
+	if p.Forests < 17 {
+		projCostLbl = fmt.Sprintf("85 %s + imported timber", p.CurrencyName)
+	}
+	missNote := "Converts minority faiths toward " + p.StateReligionShort + "."
+	if alreadyUnified {
+		missNote = "Your populace is already unified in the state religion."
+	}
 	sc.Widgets = append(sc.Widgets,
-		Widget{Kind: WidgetButton, Label: "&Donate to Temples (40 coin)", Disabled: p.Treasury < 40 || a.hasActionUsed("rel_donate"), Action: "religion", Arg: "donate"},
-		Widget{Kind: WidgetButton, Label: "Sponsor Temple &Project (90 coin)", Disabled: p.Treasury < 90 || a.hasActionUsed("rel_project"), Action: "religion", Arg: "project"},
-		Widget{Kind: WidgetButton, Label: "Hold Sacred &Rites (30 coin)", Disabled: p.Treasury < 30 || p.RitesHeldThisYear, Action: "religion", Arg: "rites"},
-		Widget{Kind: WidgetButton, Label: "Dispatch &Missionaries (35 coin)", Disabled: p.Treasury < 35 || a.hasActionUsed("rel_missionary"), Action: "religion", Arg: "missionary"},
+		Widget{Kind: WidgetButton, Label: fmt.Sprintf("&Donate to Temples (35 %s)", p.CurrencyName), Text: "Pleases the priesthood (+10 Satisfaction) and steadies the people (+3 Stability).", Disabled: p.Treasury < 35 || a.hasActionUsed("temple_donate"), Action: "religion", Arg: "donate"},
+		Widget{Kind: WidgetButton, Label: fmt.Sprintf("Sponsor Temple &Project (%s)", projCostLbl), Text: "Builds a grand sanctuary (+10 Temples, +12 Satisfaction, +4 Stability, +2 Works).", Disabled: p.Treasury < 85 || a.hasActionUsed("temple_project"), Action: "religion", Arg: "project"},
+		Widget{Kind: WidgetButton, Label: fmt.Sprintf("Hold Sacred &Rites (25 %s, 6K grain)", p.CurrencyName), Text: "Heartens soldiers in battle and steadies the people against bad seasons and plague.", Disabled: p.Treasury < 25 || p.GrainStores < 6 || ritesUsed, Action: "religion", Arg: "rites"},
+		Widget{Kind: WidgetButton, Label: fmt.Sprintf("Dispatch &Missionaries (45 %s)", p.CurrencyName), Text: missNote, Disabled: p.Treasury < 45 || a.hasActionUsed("missionary") || alreadyUnified, Action: "religion", Arg: "missionary"},
 	)
 
 	if len(p.FaithShares) > 0 {
@@ -1242,9 +1828,17 @@ func (a *App) buildTempleScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			}
 			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetText, Text: line})
 			if f.Adoptable && !f.IsState {
+				lbl := "Adopt " + f.ShortName + " as State Faith"
+				tone := ""
+				if a.armedAction == "adopt:"+f.ReligionID {
+					lbl = "CONFIRM ADOPT STATE FAITH: " + f.ShortName
+					tone = "bad"
+				}
 				sc.Widgets = append(sc.Widgets, Widget{
 					Kind:      WidgetButton,
-					Label:     "Adopt " + f.ShortName + " as State Faith",
+					Label:     lbl,
+					Text:      "Major religious upheaval; replaces the state priesthood.",
+					Tone:      tone,
 					Action:    "religion",
 					Arg:       "adopt",
 					Secondary: f.ReligionID,
@@ -1263,7 +1857,7 @@ func (a *App) buildTempleScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 func (a *App) buildFieldCampScreen(sc Screen) Screen {
 	p := a.state.Player
 	sc.Title = fmt.Sprintf("In the Field — Year %d", a.state.WorldMeta.Year)
-	sc.Subtitle = p.RulerLocationLabel
+	sc.Subtitle = fmtRulerLocation(p)
 	sc.ShowMap = true
 	sc.PictureSVG, sc.PictureAlt = a.currentPicture("camp")
 
@@ -1277,11 +1871,26 @@ func (a *App) buildFieldCampScreen(sc Screen) Screen {
 
 	if p.RulerCampaign != nil {
 		cp := p.RulerCampaign
+		mounted := formatMountedParts(cp.CavalryCommitted, cp.ChariotsCommitted)
+		if mounted != "" {
+			mounted = " (" + mounted + ")"
+		}
+		supTone := ""
+		supNote := ""
+		if cp.SupplyLevel > 0 && cp.SupplyLevel < 38 {
+			supTone = "bad"
+			supNote = "\nCRITICAL: Provisions are nearly exhausted; soldiers risk starvation and desertion unless supply lines are secured or the host forages."
+		} else if cp.SupplyLevel > 0 && cp.SupplyLevel < 65 {
+			supTone = "warn"
+			supNote = "\nProvisions are running thin."
+		}
 		sc.Widgets = append(sc.Widgets,
 			Widget{
-				Kind: WidgetAlert,
-				Text: fmt.Sprintf("Army against %s (%s): %s soldiers | Supply %.0f%% (%s) | Progress %.0f%%",
-					cp.DefenderName, cp.ObjectiveLabel, game.FormatComma(cp.TroopsCommitted), cp.SupplyLevel, cp.SupplyMode, cp.Progress),
+				Kind:  WidgetAlert,
+				Tone:  supTone,
+				Label: fmt.Sprintf("Field Army against %s (%s)", cp.DefenderName, cp.ObjectiveLabel),
+				Text: fmt.Sprintf("%s soldiers%s | Supply %.0f%% (%s) | Progress %.0f%%%s",
+					game.FormatComma(cp.TroopsCommitted), mounted, cp.SupplyLevel, cp.SupplyMode, cp.Progress, supNote),
 			},
 			Widget{
 				Kind:   WidgetRadioGroup,
@@ -1290,13 +1899,13 @@ func (a *App) buildFieldCampScreen(sc Screen) Screen {
 				Action: "military",
 				Arg:    "campaign_supply",
 				Options: []RadioOption{
-					{Value: cp.ID + ":depot", Label: "Draw from Depots", Selected: cp.SupplyMode == "depot"},
-					{Value: cp.ID + ":forage", Label: "Forage off the Countryside", Selected: cp.SupplyMode == "forage"},
+					{Value: cp.ID + ":depot", Label: "Draw from Depots (costs grain/coin, preserves discipline)", Selected: cp.SupplyMode == "depot"},
+					{Value: cp.ID + ":forage", Label: "Forage off the Countryside (saves grain, slows march & raises sickness)", Selected: cp.SupplyMode == "forage"},
 				},
 			},
 			Widget{Kind: WidgetButton, Label: "&Remain with the Army and Press the Campaign", Action: "field_camp", Arg: "stay"},
-			Widget{Kind: WidgetButton, Label: "&Ride Home to " + p.Capital + " (leave General in command)", Action: "field_camp", Arg: "ride_home"},
-			Widget{Kind: WidgetButton, Label: "Sound the &Recall (bring the whole host home)", Action: "field_camp", Arg: "recall"},
+			Widget{Kind: WidgetButton, Label: "Ride &Home to " + p.Capital + " (leave General in command)", Action: "field_camp", Arg: "ride_home"},
+			Widget{Kind: WidgetButton, Label: "Sound the Re&call (bring the whole host home)", Action: "field_camp", Arg: "recall"},
 		)
 	} else {
 		sc.Widgets = append(sc.Widgets, Widget{
@@ -1320,14 +1929,32 @@ func (a *App) buildPromptScreen(sc Screen) Screen {
 	}
 	sc.Title = pr.Title
 	sc.Subtitle = fmt.Sprintf("Mid-Year Decision — Year %d", a.state.WorldMeta.Year)
+	if pr.Kind == "tactic" && pr.Me != nil && pr.Me.Weather != "" && pr.Me.Weather != "Normal" {
+		sc.Subtitle += fmt.Sprintf(" | Weather on the field: %s", pr.Me.Weather)
+	}
 	sc.PictureSVG, sc.PictureAlt = a.currentPicture("prompt")
 	sc.ShowMap = pr.Kind == "transit" || pr.Kind == "visit"
 
-	for _, al := range pr.Alerts {
-		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Tone: "warn", Text: al})
+	// For tactical battles, show pre-battle alerts and naval clash on Round 1 only to avoid clutter.
+	if pr.Kind != "tactic" || pr.RoundNum <= 1 {
+		for _, al := range pr.Alerts {
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Tone: "bad", Text: al})
+		}
 	}
-	for _, br := range pr.Briefing {
-		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetText, Text: br})
+	if pr.Kind == "tactic" {
+		if pr.RoundNum <= 1 {
+			for _, br := range pr.Briefing {
+				if strings.HasPrefix(br, "NAVAL") {
+					sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Tone: "warn", Label: "Naval Engagement", Text: strings.TrimPrefix(br, "NAVAL CLASH: ")})
+				} else {
+					sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetText, Text: strings.TrimPrefix(br, "Battle Factors -> ")})
+				}
+			}
+		}
+	} else {
+		for _, br := range pr.Briefing {
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetText, Text: br})
+		}
 	}
 	if pr.Description != "" {
 		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetText, Text: pr.Description})
@@ -1355,21 +1982,25 @@ func (a *App) buildPromptScreen(sc Screen) Screen {
 		if ref == "" {
 			ref = "Refuse Proposal"
 		}
+		accLbl, refLbl := "&1. "+acc, "&2. "+ref
+		if len(acc) > 0 && len(ref) > 0 && strings.ToLower(acc[:1]) != strings.ToLower(ref[:1]) {
+			accLbl, refLbl = "&"+acc, "&"+ref
+		}
 		sc.Widgets = append(sc.Widgets,
-			Widget{Kind: WidgetButton, Label: "&" + acc, Action: "prompt_bool", Arg: "true"},
-			Widget{Kind: WidgetButton, Label: "&" + ref, Action: "prompt_bool", Arg: "false"},
+			Widget{Kind: WidgetButton, Label: accLbl, Action: "prompt_bool", Arg: "true"},
+			Widget{Kind: WidgetButton, Label: refLbl, Action: "prompt_bool", Arg: "false"},
 		)
 	case "militia":
 		sc.Widgets = append(sc.Widgets,
 			Widget{Kind: WidgetText, Text: fmt.Sprintf("Maximum militia: %s | %s", game.FormatComma(pr.MilitiaMax), pr.MilitiaSummary)},
-			Widget{Kind: WidgetTextInput, ID: "militia_amt", Label: "Citizens to Call Out (200 to " + game.FormatComma(pr.MilitiaMax) + ")", Text: a.militiaInput, Action: "prompt_militia_input"},
-			Widget{Kind: WidgetButton, Label: "&Call Out Entered Number", Action: "prompt_militia", Arg: "input"},
+			Widget{Kind: WidgetTextInput, ID: "militia_amt", Label: "Citizens to &Call Out (200 to " + game.FormatComma(pr.MilitiaMax) + ")", Text: a.militiaInput, Action: "prompt_militia_input"},
+			Widget{Kind: WidgetButton, Label: "&Mobilize Entered Number", Action: "prompt_militia", Arg: "input"},
 			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Call Out &All %s Militia", game.FormatComma(pr.MilitiaMax)), Action: "prompt_militia", Arg: fmt.Sprintf("%d", pr.MilitiaMax)},
 			Widget{Kind: WidgetButton, Label: "&Spare the Citizens (0 Militia)", Action: "prompt_militia", Arg: "0"},
 		)
 	case "visit":
 		if pr.DistantWarning != "" {
-			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Tone: "warn", Text: pr.DistantWarning})
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Tone: "warn", Label: "Distant Front Warning", Text: pr.DistantWarning})
 		}
 		sc.Widgets = append(sc.Widgets,
 			Widget{Kind: WidgetButton, Label: "&Ride Out and Command the Battle", Action: "prompt_bool", Arg: "true"},
@@ -1381,6 +2012,24 @@ func (a *App) buildPromptScreen(sc Screen) Screen {
 			Widget{Kind: WidgetButton, Label: "&Return Home to the Capital", Action: "prompt_bool", Arg: "false"},
 		)
 	case "tactic":
+		first := pr.RoundNum <= 1
+		if pr.Me != nil {
+			if txt := a.formatSideMakeup(pr.Me, "Our army", first, pr.AwayTroops); txt != "" {
+				sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetText, Text: txt})
+			}
+		}
+		if pr.Enemy != nil {
+			if txt := a.formatSideMakeup(pr.Enemy, pr.Enemy.Name, first, 0); txt != "" {
+				sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetText, Text: txt})
+			}
+		}
+		if pr.IsMilitiaForce {
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind: WidgetAlert,
+				Tone: "warn",
+				Text: "Irregular citizen militia form the bulk of our host; disciplined close-order maneuvers are beyond them.",
+			})
+		}
 		if pr.AdviceHeader != "" {
 			sc.Widgets = append(sc.Widgets, Widget{
 				Kind:  WidgetAlert,
@@ -1406,6 +2055,67 @@ func (a *App) buildPromptScreen(sc Screen) Screen {
 	return sc
 }
 
+func (a *App) formatSideMakeup(side *game.BattleSideState, name string, first bool, away int) string {
+	var bits []string
+	if side.MilitiaTroops > 0 {
+		bits = append(bits, fmt.Sprintf("%s regulars + %s militia", game.FormatComma(max(0, side.Troops-side.MilitiaTroops)), game.FormatComma(side.MilitiaTroops)))
+	}
+	if side.FastCavalry > 0 {
+		bits = append(bits, fmt.Sprintf("%s fast horsemen", game.FormatComma(side.FastCavalry)))
+	}
+	if side.Chariots > 0 {
+		bits = append(bits, fmt.Sprintf("%d war-chariots", side.Chariots))
+	}
+	if first {
+		docName := side.DoctrineID
+		if a.catalogs != nil {
+			for _, d := range a.catalogs.Doctrines {
+				if d.ID == side.DoctrineID {
+					docName = d.Name
+					break
+				}
+			}
+		}
+		bits = append(bits, fmt.Sprintf("training %.0f%% (%s)", side.Training, docName))
+	}
+	if first && side.Fortifications > 0 {
+		bits = append(bits, fmt.Sprintf("fortifications %.0f", side.Fortifications))
+	}
+	coh := side.Cohesion
+	if coh <= 0 {
+		coh = 100
+	}
+	if coh < 85 {
+		state := "ranks shaken"
+		if coh < 50 {
+			state = "severe disorder"
+		} else if coh < 68 {
+			state = "ranks disordered"
+		}
+		bits = append(bits, fmt.Sprintf("%s (cohesion %.0f%%)", state, coh))
+	}
+	if side.Fatigue >= 25 {
+		state := "winded"
+		if side.Fatigue >= 55 {
+			state = "exhausted"
+		} else if side.Fatigue >= 38 {
+			state = "growing weary"
+		}
+		bits = append(bits, fmt.Sprintf("%s (fatigue %.0f%%)", state, side.Fatigue))
+	}
+	var out string
+	if len(bits) > 0 {
+		out = fmt.Sprintf("%s: %s.", name, strings.Join(bits, "; "))
+	}
+	if away > 0 {
+		if out != "" {
+			out += " "
+		}
+		out += fmt.Sprintf("Another %s of our soldiers are away on campaign or marching home and cannot reach this field.", game.FormatComma(away))
+	}
+	return out
+}
+
 // ---------------------------------------------------------------------------
 // Year-End Summary
 // ---------------------------------------------------------------------------
@@ -1418,17 +2128,40 @@ func (a *App) buildSummaryScreen(sc Screen) Screen {
 	sc.Title = fmt.Sprintf("Chronicle of Year %d", sum.Year)
 	sc.ShowMap = true
 	sc.PictureSVG, sc.PictureAlt = a.currentPicture("city")
-	if _, _, ok := a.Session.Picture("battle-0"); ok {
-		sc.PictureSVG, sc.PictureAlt = a.currentPicture("battle-0")
+
+	// Count available battle pictures for this year and show the selected one
+	battlePics := 0
+	for i := 0; i < 12; i++ {
+		if _, _, ok := a.Session.Picture(fmt.Sprintf("battle-%d", i)); ok {
+			battlePics++
+		} else {
+			break
+		}
 	}
-	sc.PrimaryLabel = "&Continue to Next Year"
+	if battlePics > 0 {
+		idx := a.battlePicIdx
+		if idx < 0 || idx >= battlePics {
+			idx = 0
+		}
+		sc.PictureSVG, sc.PictureAlt = a.currentPicture(fmt.Sprintf("battle-%d", idx))
+	}
+
+	over := (a.state.WorldMeta != nil && a.state.WorldMeta.GameOver) || (a.state.Player != nil && !a.state.Player.Alive)
+	if over {
+		sc.PrimaryLabel = "&See How It Ends"
+	} else if a.state.WorldMeta != nil {
+		sc.PrimaryLabel = fmt.Sprintf("&Begin Year %d", a.state.WorldMeta.Year)
+	} else {
+		sc.PrimaryLabel = "&Continue to Next Year"
+	}
 	sc.PrimaryAction = "continue_summary"
+	sc.PrimaryDefault = true
 
 	if sum.Story != nil {
 		st := sum.Story
 		sc.Subtitle = st.Headline
 		if st.Climate != "" {
-			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Tone: "warn", Text: st.Climate})
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Tone: "warn", Label: "Climate Shift", Text: st.Climate})
 		}
 		if len(st.Deltas) > 0 {
 			var lines []string
@@ -1441,23 +2174,56 @@ func (a *App) buildSummaryScreen(sc Screen) Screen {
 				Text:  strings.Join(lines, "\n"),
 			})
 		}
+		if len(st.Deputy) > 0 {
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind:  WidgetReadOnlyBox,
+				Label: "Dispatches from the Capital (Deputy)",
+				Text:  strings.Join(st.Deputy, "\n"),
+			})
+		}
 		if len(st.Battles) > 0 {
 			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Battles of the Year"})
+			if battlePics > 1 {
+				picOpts := make([]RadioOption, 0, battlePics)
+				for i := 0; i < battlePics; i++ {
+					title := fmt.Sprintf("Battle %d", i+1)
+					if i < len(st.Battles) && st.Battles[i].Title != "" {
+						title = st.Battles[i].Title
+					}
+					picOpts = append(picOpts, RadioOption{
+						Value:    fmt.Sprintf("%d", i),
+						Label:    title,
+						Selected: i == a.battlePicIdx,
+					})
+				}
+				sc.Widgets = append(sc.Widgets, Widget{
+					Kind:    WidgetRadioGroup,
+					ID:      "summary_battle_pic",
+					Label:   "Show Battle Artwork",
+					Action:  "summary_battle_pic",
+					Options: picOpts,
+				})
+			}
 			for _, b := range st.Battles {
-				tone := ""
+				tone := "warn"
 				switch b.Outcome {
 				case "won":
 					tone = "good"
 				case "lost":
 					tone = "bad"
-				default:
-					tone = "warn"
 				}
 				body := b.Text
 				if b.Chart != nil {
-					body += "\n" + formatBattleChart(b.Chart)
+					body += "\n\n" + formatBattleChart(b.Chart)
 				}
 				sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Label: b.Title, Text: body, Tone: tone})
+				if len(b.Details) > 0 {
+					sc.Widgets = append(sc.Widgets, Widget{
+						Kind:  WidgetReadOnlyBox,
+						Label: "How the Battle Went (" + b.Title + ")",
+						Text:  strings.Join(b.Details, "\n"),
+					})
+				}
 			}
 		}
 		if len(st.Realm) > 0 {
@@ -1466,10 +2232,29 @@ func (a *App) buildSummaryScreen(sc Screen) Screen {
 				sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Text: r.Text, Tone: r.Tone})
 			}
 		}
-		if len(st.World) > 0 {
+		if len(st.Minor) > 0 {
+			var lines []string
+			for _, m := range st.Minor {
+				lines = append(lines, "• "+m)
+			}
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind:  WidgetReadOnlyBox,
+				Label: "Lesser Matters at Home",
+				Text:  strings.Join(lines, "\n"),
+			})
+		}
+		if len(st.World) > 0 || len(st.WorldMore) > 0 {
 			var lines []string
 			for _, wl := range st.World {
 				lines = append(lines, "• "+wl.Text)
+			}
+			if len(st.WorldMore) > 0 {
+				if len(lines) > 0 {
+					lines = append(lines, "", "Other news:")
+				}
+				for _, wm := range st.WorldMore {
+					lines = append(lines, "• "+wm)
+				}
 			}
 			sc.Widgets = append(sc.Widgets, Widget{
 				Kind:  WidgetReadOnlyBox,
@@ -1516,6 +2301,7 @@ func (a *App) buildGameOverScreen(sc Screen) Screen {
 	}
 	sc.PrimaryLabel = "&New Chronicle"
 	sc.PrimaryAction = "return_title"
+	sc.PrimaryDefault = true
 	return sc
 }
 
@@ -1538,6 +2324,39 @@ func (a *App) buildOverlay(sc Screen) Screen {
 		sc.Title = fmt.Sprintf("Overview of %s", p.Name)
 		sc.Subtitle = fmt.Sprintf("Capital: %s | %d Provinces | Stage: %s", p.Capital, p.Provinces, p.CollapseStageLabel)
 		sc.ShowMap = true
+
+		// Key alert banners at top of Overview
+		if p.BlockadeSeverityPct >= 15 && p.BlockaderName != "" {
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Tone: "bad", Label: "Blockaded", Text: fmt.Sprintf("Warships of %s blockade our ports (%.0f%% severity).", p.BlockaderName, p.BlockadeSeverityPct)})
+		}
+		if len(p.IncomingCampaigns) > 0 {
+			var attackers []string
+			for _, ic := range p.IncomingCampaigns {
+				attackers = append(attackers, fmt.Sprintf("%s (%s)", ic.AttackerName, game.FormatComma(ic.TroopsCommitted)))
+			}
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Tone: "bad", Label: "Incoming Invasions", Text: "Marching upon us: " + strings.Join(attackers, ", ") + "."})
+		}
+		if p.General.Loyalty < 55 || p.Deputy.Loyalty < 55 {
+			var warn []string
+			if p.General.Loyalty < 55 {
+				warn = append(warn, fmt.Sprintf("Gen. %s loyalty is %.0f/100", p.General.Name, p.General.Loyalty))
+			}
+			if p.Deputy.Loyalty < 55 {
+				warn = append(warn, fmt.Sprintf("%s loyalty is %.0f/100", p.Deputy.Titled(), p.Deputy.Loyalty))
+			}
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Tone: "warn", Label: "Officer Loyalty", Text: strings.Join(warn, "; ") + "."})
+		}
+		if p.CaptivePriestsTotal > 0 {
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Tone: "bad", Label: "Captive Priests", Text: fmt.Sprintf("%d of our priests are held captive abroad.", p.CaptivePriestsTotal)})
+		}
+		if p.PendingRequest != nil {
+			status := "Awaiting answer"
+			if p.PendingRequest.Accepted {
+				status = "Sworn mandate"
+			}
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Tone: "warn", Label: status, Text: fmt.Sprintf("%s (%d yr remaining).", p.PendingRequest.Title, p.PendingRequest.YearsLeft)})
+		}
+
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "Population: %.0fK (Smallholders %.0fK, Urban Free %.0fK, Slaves %.0fK [%.0f%%])\n", p.TotalPop, p.Smallholders, p.UrbanFree, p.Slaves, p.SlaveRatioPct)
 		fmt.Fprintf(&sb, "Treasury: %.0f %s (net %+.0f/yr) | Coin Purity: %.0f%%\n", p.Treasury, p.CurrencyName, p.LastCoinNet, p.CoinPurity)
@@ -1546,16 +2365,36 @@ func (a *App) buildOverlay(sc Screen) Screen {
 		fmt.Fprintf(&sb, "Public Works: Roads %.1f, Canals %.1f, Aqueducts %.1f (%.0f%% cov), Harbors %.1f\n", p.Roads, p.Canals, p.Aqueducts, p.AqueductCoveragePct, p.Harbors)
 		fmt.Fprintf(&sb, "Resources: Soil %.0f | Forests %.0f | Mines %.0f | Virgin Land %.0f\n", p.SoilFertility, p.Forests, p.MineReserves, p.VirginLand)
 		fmt.Fprintf(&sb, "Society: Stability %.0f%% | Slave Unrest %.0f%% | Prestige %.0f\n", p.Stability, p.SlaveUnrest, p.Prestige)
-		fmt.Fprintf(&sb, "Military: %s soldiers (%s home), %d ships, Training %.0f%%, Walls %.0f\n", game.FormatComma(p.StandingTroops), game.FormatComma(p.HomeTroops), p.Fleet, p.ArmyTraining, p.Fortifications)
-		fmt.Fprintf(&sb, "Provinces: %s\n", strings.Join(p.ProvinceNames, ", "))
+		fmt.Fprintf(&sb, "Military: %s soldiers (%s home, %s away, %s returning), %d ships, Training %.0f%%, Walls %.0f\n",
+			game.FormatComma(p.StandingTroops), game.FormatComma(p.HomeTroops), game.FormatComma(p.DeployedTroops), game.FormatComma(p.ReturningTroops), p.Fleet, p.ArmyTraining, p.Fortifications)
+		if p.FastCavalry > 0 || p.Chariots > 0 {
+			fmt.Fprintf(&sb, "Mounted Arms: %d fast horsemen, %d war-chariots\n", p.FastCavalry, p.Chariots)
+		}
+		fmt.Fprintf(&sb, "Commanders: Gen. %s (Skill %d, Loyalty %.0f) | %s (Skill %d, Loyalty %.0f)\n",
+			p.General.Name, p.General.Competence, p.General.Loyalty, p.Deputy.Titled(), p.Deputy.Competence, p.Deputy.Loyalty)
+		fmt.Fprintf(&sb, "Faith: %s | %s (Influence %.0f%%, Satisfaction %.0f%%, Temples %.0f)\n",
+			p.StateReligionName, p.PriesthoodName, p.PriesthoodInfluence, p.PriesthoodSatisfaction, p.TempleNetwork)
+		if len(p.ProvinceDetails) > 0 {
+			var provs []string
+			for _, pd := range p.ProvinceDetails {
+				provs = append(provs, fmt.Sprintf("%s (%s)", pd.Name, pd.KindLabel))
+			}
+			fmt.Fprintf(&sb, "Provinces: %s\n", strings.Join(provs, ", "))
+		} else {
+			fmt.Fprintf(&sb, "Provinces: %s\n", strings.Join(p.ProvinceNames, ", "))
+		}
 		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetReadOnlyBox, Label: "Realm Ledger", Text: sb.String()})
 
 	case "chronicle":
 		sc.Title = "The Royal Chronicle"
-		sc.Subtitle = fmt.Sprintf("%d recorded entries", len(a.state.Chronicle))
+		sc.Subtitle = fmt.Sprintf("%d recorded entries (newest first)", len(a.state.Chronicle))
 		body := "No entries recorded yet."
 		if len(a.state.Chronicle) > 0 {
-			body = strings.Join(a.state.Chronicle, "\n")
+			rev := make([]string, len(a.state.Chronicle))
+			for i := range a.state.Chronicle {
+				rev[i] = a.state.Chronicle[len(a.state.Chronicle)-1-i]
+			}
+			body = strings.Join(rev, "\n")
 		}
 		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetReadOnlyBox, Label: "Annals", Text: body})
 
@@ -1586,27 +2425,238 @@ func (a *App) buildOverlay(sc Screen) Screen {
 	return sc
 }
 
+// ---------------------------------------------------------------------------
+// Formatting Helpers
+// ---------------------------------------------------------------------------
+
 func formatBattleChart(c *chronicle.BattleChart) string {
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "%-20s Began: %s | Now: %s", c.Ours.Name, game.FormatComma(c.Ours.Began), game.FormatComma(c.Ours.Now))
-	if c.Fought {
-		fmt.Fprintf(&sb, " | Fallen: %s", game.FormatComma(c.Ours.Fallen))
+	fmtHost := func(h chronicle.Host) string {
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "%-20s Began: %s | Standing: %s", h.Name, game.FormatComma(h.Began), game.FormatComma(h.Now))
+		if c.Fought {
+			fmt.Fprintf(&sb, " | Fallen: %s", game.FormatComma(h.Fallen))
+			if h.Captured > 0 {
+				fmt.Fprintf(&sb, " | Captured: %s", game.FormatComma(h.Captured))
+			}
+		}
+		if h.Sick > 0 {
+			fmt.Fprintf(&sb, " | Sick (out): %s", game.FormatComma(h.Sick))
+		}
+		if h.Rejoined > 0 {
+			fmt.Fprintf(&sb, " | Rejoined: %s", game.FormatComma(h.Rejoined))
+		}
+		if c.Morale {
+			fmt.Fprintf(&sb, " | Morale: %.0f%%", h.Morale)
+			if c.Fought && math.Round(h.Morale) != math.Round(h.MoraleWas) {
+				fmt.Fprintf(&sb, " (was %.0f%%)", h.MoraleWas)
+			}
+		}
+		return sb.String()
 	}
-	if c.Morale {
-		fmt.Fprintf(&sb, " | Morale: %.0f%%", c.Ours.Morale)
-	}
-	sb.WriteByte('\n')
-	fmt.Fprintf(&sb, "%-20s Began: %s | Now: %s", c.Theirs.Name, game.FormatComma(c.Theirs.Began), game.FormatComma(c.Theirs.Now))
-	if c.Fought {
-		fmt.Fprintf(&sb, " | Fallen: %s", game.FormatComma(c.Theirs.Fallen))
-	}
-	if c.Morale {
-		fmt.Fprintf(&sb, " | Morale: %.0f%%", c.Theirs.Morale)
-	}
+	out := fmtHost(c.Ours) + "\n" + fmtHost(c.Theirs)
 	if c.Caption != "" {
-		sb.WriteString("\n" + c.Caption)
+		out += "\n" + c.Caption
 	}
-	return sb.String()
+	return out
+}
+
+func formatMountedParts(cav, ch int) string {
+	var parts []string
+	if cav > 0 {
+		parts = append(parts, fmt.Sprintf("%s horsemen", game.FormatComma(cav)))
+	}
+	if ch > 0 {
+		parts = append(parts, fmt.Sprintf("%d war-chariots", ch))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func tonePrefix(tone string) string {
+	switch tone {
+	case "bad":
+		return "URGENT"
+	case "warn":
+		return "WARNING"
+	default:
+		return ""
+	}
+}
+
+func fmtRulerLocation(p *web.PlayerSnapshot) string {
+	if p == nil {
+		return ""
+	}
+	if p.RulerLocation == "capital" {
+		return fmt.Sprintf("In Capital (%s)", p.Capital)
+	}
+	if p.RulerLocation == "returning" {
+		return fmt.Sprintf("On the Road Home to %s (%s Governing)", p.Capital, p.Deputy.Titled())
+	}
+	if p.RulerCampaign != nil {
+		return fmt.Sprintf("In the Field against %s (%s Governing %s)", p.RulerCampaign.DefenderName, p.Deputy.Titled(), p.Capital)
+	}
+	return p.RulerLocationLabel
+}
+
+func fmtTax(v string) string {
+	switch v {
+	case "low":
+		return "Low"
+	case "moderate":
+		return "Moderate"
+	case "heavy":
+		return "Heavy"
+	case "punitive":
+		return "Punitive"
+	}
+	return v
+}
+
+func fmtCoin(v string) string {
+	switch v {
+	case "sound_coin":
+		return "Sound Coin"
+	case "mild_debase":
+		return "Mild Debasement"
+	case "heavy_debase":
+		return "Heavy Debasement"
+	}
+	return v
+}
+
+func fmtLand(v string) string {
+	switch v {
+	case "favor_smallholders":
+		return "Favor Smallholders"
+	case "balanced":
+		return "Balanced"
+	case "favor_estates":
+		return "Favor Great Estates"
+	case "fallow_restoration":
+		return "Rest the Fields"
+	case "urban_crafts":
+		return "Urban Crafts & Guilds"
+	}
+	return v
+}
+
+func fmtCapitalStance(v string) string {
+	switch v {
+	case "expand":
+		return "Expand"
+	case "maintain":
+		return "Maintain"
+	case "retrench":
+		return "Retrench"
+	}
+	return v
+}
+
+func fmtWorksFocus(v string, isCoastal bool) string {
+	switch v {
+	case "", "balanced":
+		return "Balanced"
+	case "roads":
+		return "Roads & Bridges"
+	case "canals":
+		return "Irrigation Canals"
+	case "aqueducts":
+		return "Aqueducts & Sewers"
+	case "harbors":
+		if isCoastal {
+			return "Harbors & Granaries"
+		}
+		return "Granaries & Markets"
+	}
+	return v
+}
+
+func fmtSlavery(v string) string {
+	switch v {
+	case "expand_slavery":
+		return "Expand Bondage"
+	case "status_quo":
+		return "Customary Law"
+	case "restrict_manumit":
+		return "Restrict & Manumit"
+	}
+	return v
+}
+
+func fmtCaptive(v string) string {
+	switch v {
+	case "enslave":
+		return "Enslave"
+	case "hold_prisoners":
+		return "Hold as Prisoners"
+	}
+	return v
+}
+
+func fmtTechFocus(v string) string {
+	switch v {
+	case "agronomy":
+		return "Agronomy"
+	case "mechanics":
+		return "Mechanics"
+	case "civic":
+		return "Civic Administration"
+	case "philosophy":
+		return "Natural Philosophy"
+	case "", "none":
+		return "None"
+	}
+	return v
+}
+
+func fmtPatronage(v string) string {
+	switch v {
+	case "none":
+		return "None"
+	case "modest":
+		return "Modest"
+	case "generous":
+		return "Generous"
+	}
+	return v
+}
+
+func fmtServiceTerm(v string) string {
+	switch v {
+	case "short_term":
+		return "4-Year Levy"
+	case "career":
+		return "25-Year Career"
+	}
+	return v
+}
+
+func fmtRelPolicy(v string) string {
+	switch v {
+	case "patronize":
+		return "Patronize"
+	case "balanced":
+		return "Balanced"
+	case "restrain":
+		return "Restrain"
+	}
+	return v
+}
+
+func fmtSortieOdds(v string) string {
+	switch v {
+	case "favorable":
+		return "Favorable"
+	case "even":
+		return "Evenly Matched"
+	case "hard":
+		return "Uphill"
+	case "desperate":
+		return "Desperate"
+	case "too_few":
+		return "Too Few Ships"
+	}
+	return v
 }
 
 func uniqueInts(vals []int) []int {

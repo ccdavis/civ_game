@@ -39,6 +39,7 @@ const (
 type ctrlBinding struct {
 	hwnd      win.HWND
 	kind      WidgetKind
+	tone      string
 	action    string
 	arg       string
 	secondary string
@@ -65,13 +66,18 @@ type winUI struct {
 	fontBody  win.HFONT
 	fontMono  win.HFONT
 
+	brushBad  win.HBRUSH
+	brushWarn win.HBRUSH
+	brushGood win.HBRUSH
+
 	screen Screen
 
 	// Cached BGRA bitmaps for GDI StretchDIBits
-	mapBGRA    []byte
-	mapW, mapH int
-	mapRect    image.Rectangle
-	mapRegions []MapHitRegion
+	mapBGRA      []byte
+	mapW, mapH   int
+	mapRect      image.Rectangle
+	mapRegions   []MapHitRegion
+	hoverMapText string
 
 	artBGRA    []byte
 	artW, artH int
@@ -81,20 +87,26 @@ type winUI struct {
 	hMenu       win.HMENU
 	bindings    []ctrlBinding
 	byID        map[uint16]*ctrlBinding
+	toneByHwnd  map[win.HWND]string
 	lastTitle   string
+	lastRightW  int32
 	scrollY     int32
 	contentH    int32
 	rebuilding  bool
 	initialized bool
 }
 
+func dpiX(px int) int32 { return int32(ui.DpiX(px)) }
+func dpiY(px int) int32 { return int32(ui.DpiY(px)) }
+
 // Run starts the native 1990s Win32 desktop UI for Kalyria.
 func Run(app *App) error {
 	runtime.LockOSThread()
 
 	w := &winUI{
-		app:  app,
-		byID: make(map[uint16]*ctrlBinding),
+		app:        app,
+		byID:       make(map[uint16]*ctrlBinding),
+		toneByHwnd: make(map[win.HWND]string),
 	}
 
 	hMenu := buildClassicMenuBar()
@@ -103,7 +115,7 @@ func Run(app *App) error {
 	w.mainWnd = ui.NewMain(
 		ui.OptsMain().
 			Title("Kalyria — Classical Civilization Chronicle").
-			Size(ui.Dpi(1060, 720)).
+			Size(ui.Dpi(1080, 740)).
 			Style(co.WS_OVERLAPPEDWINDOW | co.WS_CLIPCHILDREN | co.WS_VISIBLE).
 			Menu(hMenu).
 			Center(true),
@@ -119,6 +131,8 @@ func Run(app *App) error {
 			ExStyle(co.WS_EX_CLIENTEDGE),
 	)
 
+	// WS_EX_CONTROLPARENT is required so Win32 IsDialogMessage walks Tab, Shift+Tab,
+	// radio arrow keys, and Alt+letter mnemonics into dynamic controls inside rightPane.
 	w.rightPane = ui.NewControl(
 		w.mainWnd,
 		ui.OptsControl().
@@ -126,7 +140,7 @@ func Run(app *App) error {
 			Size(ui.Dpi(620, 560)).
 			ClassBrush(win.HBRUSH(co.COLOR_BTNFACE + 1)).
 			Style(co.WS_CHILD | co.WS_VISIBLE | co.WS_VSCROLL | co.WS_CLIPCHILDREN | co.WS_CLIPSIBLINGS).
-			ExStyle(co.WS_EX_CLIENTEDGE),
+			ExStyle(co.WS_EX_CLIENTEDGE | co.WS_EX_CONTROLPARENT),
 	)
 
 	w.statusBar = ui.NewStatusBar(
@@ -142,18 +156,29 @@ func Run(app *App) error {
 
 func (w *winUI) wireEvents() {
 	w.mainWnd.On().WmCreate(func(_ ui.WmCreate) int {
-		w.createFonts()
+		w.createFontsAndBrushes()
 		w.createFixedControls()
 		w.initialized = true
-		w.rebuildScreen()
 		w.layoutChrome()
+		w.rebuildScreen()
 		return 0
+	})
+
+	w.mainWnd.On().WmClose(func() {
+		if w.confirmDiscardUnsaved("Exit Kalyria", "You have unsaved progress in this chronicle. Exit without saving?") {
+			_ = w.mainWnd.Hwnd().DestroyWindow()
+		}
 	})
 
 	w.mainWnd.On().WmDestroy(func() {
 		for _, f := range []win.HFONT{w.fontTitle, w.fontBold, w.fontBody, w.fontMono} {
 			if f != 0 {
 				_ = f.DeleteObject()
+			}
+		}
+		for _, br := range []win.HBRUSH{w.brushBad, w.brushWarn, w.brushGood} {
+			if br != 0 {
+				_ = br.DeleteObject()
 			}
 		}
 	})
@@ -164,10 +189,32 @@ func (w *winUI) wireEvents() {
 		}
 	})
 
+	// Color-code the footer feedback box for errors vs success
+	w.mainWnd.On().WmCtlColorStatic(func(p ui.WmCtlColor) win.HBRUSH {
+		if p.HwndControl() == w.fbLbl && w.screen.FeedbackMsg != "" {
+			if !w.screen.FeedbackOK && w.brushBad != 0 {
+				_, _ = p.Hdc().SetTextColor(win.RGB(0x80, 0x0A, 0x0A))
+				_, _ = p.Hdc().SetBkColor(win.RGB(0xFC, 0xE6, 0xE6))
+				return w.brushBad
+			}
+			if w.screen.FeedbackOK && w.app.State().Feedback != nil && w.brushGood != 0 {
+				_, _ = p.Hdc().SetTextColor(win.RGB(0x14, 0x52, 0x1D))
+				_, _ = p.Hdc().SetBkColor(win.RGB(0xE8, 0xF5, 0xE8))
+				return w.brushGood
+			}
+		}
+		br, _ := win.GetSysColorBrush(co.COLOR_BTNFACE)
+		return br
+	})
+
 	// Menu & fixed footer button commands
-	w.mainWnd.On().WmCommandAccelMenu(menuNewGame, func() { w.dispatch("return_title", "", "") })
+	w.mainWnd.On().WmCommandAccelMenu(menuNewGame, func() {
+		if w.confirmDiscardUnsaved("New / Load Chronicle", "Return to the title screen? Any unsaved progress in the current game will be lost.") {
+			w.dispatch("return_title", "", "")
+		}
+	})
 	w.mainWnd.On().WmCommandAccelMenu(menuSaveCopy, func() {
-		if w.screen.InGame {
+		if w.screen.CanSave {
 			w.dispatch("overlay", "save", "")
 		}
 	})
@@ -189,9 +236,7 @@ func (w *winUI) wireEvents() {
 	w.mainWnd.On().WmCommandAccelMenu(menuEnvoys, func() { w.openDoorIfInGame("envoys") })
 	w.mainWnd.On().WmCommandAccelMenu(menuTemple, func() { w.openDoorIfInGame("temple") })
 
-	// The footer buttons. windigo passes a WM_COMMAND only to handlers registered for its
-	// control id and notification (WmCommand); a handler registered for the message as a whole
-	// with Wm(co.WM_COMMAND, ...) is never called, so each id is registered by itself.
+	// Footer buttons
 	goBack := func() {
 		if w.screen.CanBack {
 			w.dispatch("back", "", "")
@@ -208,16 +253,39 @@ func (w *winUI) wireEvents() {
 	w.mainWnd.On().Wm(co.WM(0x020A), func(p ui.Wm) uintptr { // WM_MOUSEWHEEL
 		delta := int16(p.WParam.HiWord())
 		if delta > 0 {
-			w.scrollBy(-48)
+			w.scrollBy(-dpiY(48))
 		} else if delta < 0 {
-			w.scrollBy(48)
+			w.scrollBy(dpiY(48))
 		}
 		return 0
 	})
 
-	// Left pane: paint interactive map & scaled art frieze + handle map clicks
+	// Left pane: paint interactive map & scaled art frieze + handle map hover & clicks
 	w.leftPane.On().WmPaint(func() {
 		w.paintLeftPane()
+	})
+	w.leftPane.On().WmMouseMove(func(p ui.WmMouse) {
+		if !w.screen.ShowMap || len(w.mapRegions) == 0 {
+			return
+		}
+		pt := p.Pos()
+		px, py := int(pt.X), int(pt.Y)
+		var hover string
+		if px >= w.mapRect.Min.X && px < w.mapRect.Max.X && py >= w.mapRect.Min.Y && py < w.mapRect.Max.Y {
+			mx := px - w.mapRect.Min.X
+			my := py - w.mapRect.Min.Y
+			if hit, ok := HitTestMap(w.mapRegions, mx, my); ok {
+				hover = fmt.Sprintf("Map: %s (%s) — %s (click to open)", hit.ProvinceName, hit.ProvinceKind, hit.OwnerName)
+			}
+		}
+		if hover != w.hoverMapText {
+			w.hoverMapText = hover
+			if hover != "" {
+				w.statusBar.Part(0).SetText(hover)
+			} else {
+				w.statusBar.Part(0).SetText(w.screen.StatusBar)
+			}
+		}
 	})
 	w.leftPane.On().WmLButtonDown(func(p ui.WmMouse) {
 		if !w.screen.ShowMap || len(w.mapRegions) == 0 {
@@ -236,14 +304,41 @@ func (w *winUI) wireEvents() {
 		}
 	})
 
-	// Right pane: handle dynamic child control clicks, radio selection, edits, scrolling.
-	// The controls of a screen are made anew for each screen, with ids from dynCtrlBase up, but
-	// handlers can only be registered before the window exists; so one is registered here for
-	// every id a screen may use, and looks up what that id is bound to when it is called.
+	// Right pane: color-code WidgetAlert tones (bad/warn/good)
+	w.rightPane.On().WmCtlColorStatic(func(p ui.WmCtlColor) win.HBRUSH {
+		if tone, ok := w.toneByHwnd[p.HwndControl()]; ok {
+			switch tone {
+			case "bad":
+				if w.brushBad != 0 {
+					_, _ = p.Hdc().SetTextColor(win.RGB(0x7A, 0x0B, 0x0B))
+					_, _ = p.Hdc().SetBkColor(win.RGB(0xFC, 0xE6, 0xE6))
+					return w.brushBad
+				}
+			case "warn":
+				if w.brushWarn != 0 {
+					_, _ = p.Hdc().SetTextColor(win.RGB(0x6B, 0x42, 0x00))
+					_, _ = p.Hdc().SetBkColor(win.RGB(0xFF, 0xF4, 0xD6))
+					return w.brushWarn
+				}
+			case "good":
+				if w.brushGood != 0 {
+					_, _ = p.Hdc().SetTextColor(win.RGB(0x14, 0x52, 0x1D))
+					_, _ = p.Hdc().SetBkColor(win.RGB(0xE8, 0xF5, 0xE8))
+					return w.brushGood
+				}
+			}
+		}
+		br, _ := win.GetSysColorBrush(co.COLOR_BTNFACE)
+		return br
+	})
+
+	// Right pane: handle dynamic child control clicks, radio selection, edits, focus auto-scroll, and scrolling.
 	for i := uint16(0); i < dynCtrlMax; i++ {
 		id := dynCtrlBase + i
 		w.rightPane.On().WmCommand(id, co.BN_CLICKED, func() { w.onDynCommand(id, co.BN_CLICKED) })
 		w.rightPane.On().WmCommand(id, co.EN_CHANGE, func() { w.onDynCommand(id, co.EN_CHANGE) })
+		w.rightPane.On().WmCommand(id, co.BN_SETFOCUS, func() { w.onDynFocus(id) })
+		w.rightPane.On().WmCommand(id, co.EN_SETFOCUS, func() { w.onDynFocus(id) })
 	}
 
 	w.rightPane.On().WmVScroll(func(p ui.WmScroll) {
@@ -252,12 +347,63 @@ func (w *winUI) wireEvents() {
 	w.rightPane.On().Wm(co.WM(0x020A), func(p ui.Wm) uintptr { // WM_MOUSEWHEEL
 		delta := int16(p.WParam.HiWord())
 		if delta > 0 {
-			w.scrollBy(-48)
+			w.scrollBy(-dpiY(48))
 		} else if delta < 0 {
-			w.scrollBy(48)
+			w.scrollBy(dpiY(48))
 		}
 		return 0
 	})
+}
+
+func (w *winUI) confirmDiscardUnsaved(caption, text string) bool {
+	if !w.app.HasUnsavedProgress() {
+		return true
+	}
+	res, err := w.mainWnd.Hwnd().MessageBox(text, caption, co.MB_YESNO|co.MB_ICONWARNING)
+	return err == nil && res == co.ID_YES
+}
+
+// onDynFocus scrolls rightPane so the keyboard-focused control is always visible in the viewport.
+func (w *winUI) onDynFocus(id uint16) {
+	if w.rebuilding {
+		return
+	}
+	b, ok := w.byID[id]
+	if !ok {
+		return
+	}
+	w.ensureBindingVisible(b)
+}
+
+func (w *winUI) ensureBindingVisible(b *ctrlBinding) {
+	if b == nil {
+		return
+	}
+	rc, _ := w.rightPane.Hwnd().GetClientRect()
+	page := rc.Bottom - rc.Top
+	if page <= 0 {
+		return
+	}
+	margin := dpiY(12)
+	top := b.baseY
+	bot := b.baseY + b.h
+	next := w.scrollY
+	if top < w.scrollY+margin {
+		next = max(int32(0), top-margin)
+	} else if bot > w.scrollY+page-margin {
+		next = bot - page + margin
+	}
+	maxPos := max(int32(0), w.contentH-page)
+	if next > maxPos {
+		next = maxPos
+	}
+	if next < 0 {
+		next = 0
+	}
+	if next != w.scrollY {
+		w.scrollY = next
+		w.updateScrollBar()
+	}
 }
 
 // onDynCommand handles a notification from one of the right pane's controls.
@@ -282,10 +428,7 @@ func (w *winUI) onDynCommand(id uint16, notif co.CMD) {
 	}
 }
 
-// winLabel prepares the label of a button, checkbox, radio button or group box. Windows reads
-// "&" there as marking the next character as the control's shortcut key. A label that means
-// one says so with "&" before a letter ("&Begin Reign"); an "&" before a space is the word
-// "and" in the game's own text ("Royal Roads & Steppe Marches") and is doubled to show as itself.
+// winLabel prepares the label of a button, checkbox, radio button or group box.
 func winLabel(s string) string {
 	return strings.ReplaceAll(s, "& ", "&& ")
 }
@@ -301,10 +444,10 @@ func (w *winUI) dispatch(action, arg, arg2 string) {
 	w.rebuildScreen()
 }
 
-func (w *winUI) createFonts() {
-	makeFont := func(face string, pt int32, weight co.FW) win.HFONT {
+func (w *winUI) createFontsAndBrushes() {
+	makeFont := func(face string, pt int, weight co.FW) win.HFONT {
 		var lf win.LOGFONT
-		lf.Height = -int32(ui.DpiY(int(pt)))
+		lf.Height = -dpiY(pt)
 		lf.Weight = weight
 		lf.CharSet = co.CHARSET_DEFAULT
 		lf.Quality = co.QUALITY_CLEARTYPE
@@ -316,6 +459,15 @@ func (w *winUI) createFonts() {
 	w.fontBold = makeFont("MS Shell Dlg", 13, co.FW_BOLD)
 	w.fontBody = makeFont("MS Shell Dlg", 13, co.FW_NORMAL)
 	w.fontMono = makeFont("Courier New", 12, co.FW_NORMAL)
+
+	makeSolid := func(r, g, b uint8) win.HBRUSH {
+		lb := win.LOGBRUSH{Style: co.BRS_SOLID, Color: win.RGB(r, g, b)}
+		h, _ := win.CreateBrushIndirect(&lb)
+		return h
+	}
+	w.brushBad = makeSolid(0xFC, 0xE6, 0xE6)
+	w.brushWarn = makeSolid(0xFF, 0xF4, 0xD6)
+	w.brushGood = makeSolid(0xE8, 0xF5, 0xE8)
 }
 
 func (w *winUI) createFixedControls() {
@@ -324,32 +476,34 @@ func (w *winUI) createFixedControls() {
 
 	w.titleLbl, _ = win.CreateWindowEx(0, win.ClassNameStr("STATIC"), "",
 		co.WS_CHILD|co.WS_VISIBLE|co.WS(co.SS_LEFT|co.SS_NOPREFIX),
-		win.POINT{X: 10, Y: 6}, win.SIZE{Cx: 800, Cy: 24}, parent, 0, hInst, 0)
+		win.POINT{X: dpiX(10), Y: dpiY(6)}, win.SIZE{Cx: dpiX(800), Cy: dpiY(26)}, parent, 0, hInst, 0)
 	setFont(w.titleLbl, w.fontTitle)
 
 	w.subLbl, _ = win.CreateWindowEx(0, win.ClassNameStr("STATIC"), "",
 		co.WS_CHILD|co.WS_VISIBLE|co.WS(co.SS_LEFT|co.SS_NOPREFIX),
-		win.POINT{X: 10, Y: 32}, win.SIZE{Cx: 800, Cy: 18}, parent, 0, hInst, 0)
+		win.POINT{X: dpiX(10), Y: dpiY(34)}, win.SIZE{Cx: dpiX(800), Cy: dpiY(20)}, parent, 0, hInst, 0)
 	setFont(w.subLbl, w.fontBody)
 
-	w.fbLbl, _ = win.CreateWindowEx(co.WS_EX_STATICEDGE, win.ClassNameStr("STATIC"), "",
-		co.WS_CHILD|co.WS_VISIBLE|co.WS(co.SS_LEFT|co.SS_NOPREFIX),
-		win.POINT{X: 10, Y: 625}, win.SIZE{Cx: 620, Cy: 26}, parent, 0, hInst, 0)
+	// Multiline scrollable read-only feedback banner so long engine messages never silently clip.
+	w.fbLbl, _ = win.CreateWindowEx(co.WS_EX_STATICEDGE, win.ClassNameStr("EDIT"), "",
+		co.WS_CHILD|co.WS_VISIBLE|co.WS_TABSTOP|co.WS_VSCROLL|co.WS(co.ES_READONLY|co.ES_MULTILINE|co.ES_AUTOVSCROLL),
+		win.POINT{X: dpiX(10), Y: dpiY(620)}, win.SIZE{Cx: dpiX(620), Cy: dpiY(44)}, parent, 0, hInst, 0)
 	setFont(w.fbLbl, w.fontBold)
 
+	// Multiline scrollable alt-text box beneath the art frieze.
 	w.artAltLbl, _ = win.CreateWindowEx(0, win.ClassNameStr("EDIT"), "",
-		co.WS_CHILD|co.WS_VISIBLE|co.WS_TABSTOP|co.WS(co.ES_READONLY|co.ES_MULTILINE),
-		win.POINT{X: 10, Y: 580}, win.SIZE{Cx: 400, Cy: 42}, parent, 0, hInst, 0)
+		co.WS_CHILD|co.WS_VISIBLE|co.WS_TABSTOP|co.WS_VSCROLL|co.WS(co.ES_READONLY|co.ES_MULTILINE|co.ES_AUTOVSCROLL),
+		win.POINT{X: dpiX(10), Y: dpiY(564)}, win.SIZE{Cx: dpiX(400), Cy: dpiY(52)}, parent, 0, hInst, 0)
 	setFont(w.artAltLbl, w.fontBody)
 
 	w.btnBack, _ = win.CreateWindowEx(0, win.ClassNameStr("BUTTON"), "&Back",
 		co.WS_CHILD|co.WS_VISIBLE|co.WS_TABSTOP|co.WS(co.BS_PUSHBUTTON),
-		win.POINT{X: 760, Y: 624}, win.SIZE{Cx: 110, Cy: 30}, parent, win.HMENU(ctrlBackID), hInst, 0)
+		win.POINT{X: dpiX(760), Y: dpiY(626)}, win.SIZE{Cx: dpiX(110), Cy: dpiY(32)}, parent, win.HMENU(ctrlBackID), hInst, 0)
 	setFont(w.btnBack, w.fontBody)
 
 	w.btnPrimary, _ = win.CreateWindowEx(0, win.ClassNameStr("BUTTON"), "&Begin Reign",
-		co.WS_CHILD|co.WS_VISIBLE|co.WS_TABSTOP|co.WS(co.BS_DEFPUSHBUTTON),
-		win.POINT{X: 880, Y: 624}, win.SIZE{Cx: 165, Cy: 30}, parent, win.HMENU(ctrlPrimaryID), hInst, 0)
+		co.WS_CHILD|co.WS_VISIBLE|co.WS_TABSTOP|co.WS(co.BS_PUSHBUTTON),
+		win.POINT{X: dpiX(880), Y: dpiY(626)}, win.SIZE{Cx: dpiX(175), Cy: dpiY(32)}, parent, win.HMENU(ctrlPrimaryID), hInst, 0)
 	setFont(w.btnPrimary, w.fontBold)
 }
 
@@ -357,71 +511,90 @@ func (w *winUI) layoutChrome() {
 	rc, _ := w.mainWnd.Hwnd().GetClientRect()
 	cw := rc.Right - rc.Left
 	ch := rc.Bottom - rc.Top
-	if cw < 300 || ch < 240 {
+	if cw < dpiX(320) || ch < dpiY(260) {
 		return
 	}
 
-	const (
-		pad     int32 = 8
-		topH    int32 = 54
-		footerH int32 = 42
-		statusH int32 = 24
-	)
+	pad := dpiX(8)
+	padY := dpiY(8)
+	titleH := dpiY(26)
+	subH := dpiY(20)
+	topH := dpiY(58)
+	footerH := dpiY(56)
+	statusH := dpiY(24)
 
-	moveCtrl(w.titleLbl, pad, 6, cw-pad*2, 24, true)
-	moveCtrl(w.subLbl, pad, 31, cw-pad*2, 18, true)
+	moveCtrl(w.titleLbl, pad, dpiY(6), cw-pad*2, titleH, true)
+	moveCtrl(w.subLbl, pad, dpiY(33), cw-pad*2, subH, true)
 
 	bodyY := topH
 	bodyH := ch - topH - footerH - statusH
-	if bodyH < 120 {
-		bodyH = 120
+	if bodyH < dpiY(140) {
+		bodyH = dpiY(140)
 	}
 
-	leftW := cw * 39 / 100
-	if leftW < 300 {
-		leftW = 300
+	leftW := cw * 38 / 100
+	minLeft := dpiX(300)
+	maxLeft := dpiX(470)
+	if leftW < minLeft {
+		leftW = minLeft
 	}
-	if leftW > 460 {
-		leftW = 460
+	if leftW > maxLeft {
+		leftW = maxLeft
 	}
 	rightX := pad + leftW + pad
 	rightW := cw - rightX - pad
 
-	altH := int32(46)
-	moveCtrl(w.leftPane.Hwnd(), pad, bodyY, leftW, bodyH-altH-4, true)
+	altH := dpiY(56)
+	moveCtrl(w.leftPane.Hwnd(), pad, bodyY, leftW, bodyH-altH-dpiY(4), true)
 	moveCtrl(w.artAltLbl, pad, bodyY+bodyH-altH, leftW, altH, true)
 	moveCtrl(w.rightPane.Hwnd(), rightX, bodyY, rightW, bodyH, true)
 
-	footerY := bodyY + bodyH + 6
-	btnW := int32(170)
-	backW := int32(100)
-	moveCtrl(w.btnPrimary, cw-pad-btnW, footerY, btnW, 30, true)
-	moveCtrl(w.btnBack, cw-pad-btnW-8-backW, footerY, backW, 30, true)
-	moveCtrl(w.fbLbl, pad, footerY+2, cw-pad*2-btnW-backW-16, 26, true)
+	footerY := bodyY + bodyH + dpiY(6)
+	btnW := dpiX(175)
+	backW := dpiX(100)
+	btnH := dpiY(32)
+	fbH := footerH - padY
+	moveCtrl(w.btnPrimary, cw-pad-btnW, footerY+(fbH-btnH)/2, btnW, btnH, true)
+	moveCtrl(w.btnBack, cw-pad-btnW-pad-backW, footerY+(fbH-btnH)/2, backW, btnH, true)
+	moveCtrl(w.fbLbl, pad, footerY, cw-pad*2-btnW-backW-pad*2, fbH, true)
 
-	w.rerenderVisuals(int(leftW-6), int(bodyH-altH-10))
-	w.reflowRightBindings()
+	w.rerenderVisuals(int(leftW-dpiX(6)), int(bodyH-altH-dpiY(10)))
+
+	// If rightPane width changed meaningfully during resize, rebuild wrapped control sizes.
+	if w.lastRightW > 0 && abs32(rightW-w.lastRightW) >= dpiX(12) && len(w.bindings) > 0 {
+		w.rebuildScreen()
+		return
+	}
 	w.updateScrollBar()
+}
+
+func abs32(v int32) int32 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 func (w *winUI) rebuildScreen() {
 	w.rebuilding = true
 	defer func() { w.rebuilding = false }()
 
-	// Remember which control currently has keyboard focus (for NVDA/JAWS/Narrator continuity)
+	// Remember keyboard focus and scroll position when updating the same screen.
 	var focusedKey string
 	if curFocus := win.GetFocus(); curFocus != 0 {
 		for _, b := range w.bindings {
-			if b.hwnd == curFocus {
+			if b.hwnd == curFocus && (b.action != "" || b.kind == WidgetTextInput) {
 				focusedKey = b.action + "|" + b.arg + "|" + b.secondary
 				break
 			}
 		}
 	}
 	prevTitle := w.lastTitle
+	prevScrollY := w.scrollY
 
 	w.screen = w.app.Screen()
 	w.lastTitle = w.screen.Title
+	w.hoverMapText = ""
 	w.mainWnd.Hwnd().SetWindowText(w.screen.WindowTitle)
 	w.titleLbl.SetWindowText(w.screen.Title)
 	w.subLbl.SetWindowText(w.screen.Subtitle)
@@ -430,16 +603,21 @@ func (w *winUI) rebuildScreen() {
 	if w.hMenu != 0 {
 		inGame := w.screen.InGame
 		inCouncil := w.app.State().Phase == "council"
-		_ = w.hMenu.EnableMenuItemByCmd(inGame, menuSaveCopy, menuOverview, menuChronicle)
+		_ = w.hMenu.EnableMenuItemByCmd(w.screen.CanSave, menuSaveCopy)
+		_ = w.hMenu.EnableMenuItemByCmd(inGame, menuOverview, menuChronicle)
 		_ = w.hMenu.EnableMenuItemByCmd(inCouncil, menuSteward, menuScholars, menuMarshal, menuEnvoys, menuTemple)
 	}
 
 	fb := w.screen.FeedbackMsg
+	if fb != "" && !w.screen.FeedbackOK && !strings.HasPrefix(fb, "Error:") {
+		fb = "Error: " + fb
+	}
 	if fb == "" {
 		fb = w.screen.MapCaption
 	}
-	w.fbLbl.SetWindowText(fb)
-	w.artAltLbl.SetWindowText(w.screen.PictureAlt)
+	w.fbLbl.SetWindowText(toCRLF(fb))
+	_ = w.fbLbl.InvalidateRect(nil, true)
+	w.artAltLbl.SetWindowText(toCRLF(w.screen.PictureAlt))
 	w.statusBar.Part(0).SetText(w.screen.StatusBar)
 
 	if w.screen.CanBack {
@@ -456,6 +634,11 @@ func (w *winUI) rebuildScreen() {
 
 	if w.screen.PrimaryAction != "" {
 		w.btnPrimary.SetWindowText(w.screen.PrimaryLabel)
+		style := co.BS_PUSHBUTTON
+		if w.screen.PrimaryDefault {
+			style = co.BS_DEFPUSHBUTTON
+		}
+		_, _ = w.btnPrimary.SendMessage(co.BM_SETSTYLE, win.WPARAM(style), 1)
 		w.btnPrimary.ShowWindow(co.SW_SHOW)
 		w.btnPrimary.EnableWindow(true)
 	} else {
@@ -470,25 +653,35 @@ func (w *winUI) rebuildScreen() {
 	}
 	w.bindings = nil
 	w.byID = make(map[uint16]*ctrlBinding)
-	w.scrollY = 0
+	w.toneByHwnd = make(map[win.HWND]string)
+	if prevTitle == w.screen.Title {
+		w.scrollY = prevScrollY
+	} else {
+		w.scrollY = 0
+	}
 
-	// Build native Win32 child controls inside rightPane
+	// Build native Win32 child controls inside rightPane with DPI-scaled dimensions
 	parent := w.rightPane.Hwnd()
 	hInst, _ := parent.HInstance()
 	rc, _ := parent.GetClientRect()
-	availW := rc.Right - rc.Left - 24
-	if availW < 260 {
-		availW = 540
+	rightW := rc.Right - rc.Left
+	w.lastRightW = rightW
+	availW := rightW - dpiX(24)
+	if availW < dpiX(260) {
+		availW = dpiX(540)
 	}
 
+	lineH := dpiY(18)
+	avgCharPx := max(5, int(dpiX(7)))
+	padX := dpiX(10)
 	nextID := dynCtrlBase
-	y := int32(10)
+	y := dpiY(10)
 
 	addStatic := func(text string, font win.HFONT, x, width int32) int32 {
-		lines := estimateLines(text, int(width), 7)
-		h := int32(lines*17 + 4)
+		lines := estimateLines(text, int(width), avgCharPx)
+		h := int32(lines)*lineH + dpiY(4)
 		hwnd, _ := win.CreateWindowEx(0, win.ClassNameStr("STATIC"), text,
-			co.WS_CHILD|co.WS_VISIBLE|co.WS(co.SS_LEFT|co.SS_NOPREFIX),
+			co.WS_CHILD|co.WS_VISIBLE|co.WS_GROUP|co.WS(co.SS_LEFT|co.SS_NOPREFIX),
 			win.POINT{X: x, Y: y}, win.SIZE{Cx: width, Cy: h}, parent, 0, hInst, 0)
 		setFont(hwnd, font)
 		w.bindings = append(w.bindings, ctrlBinding{hwnd: hwnd, kind: WidgetText, baseY: y, x: x, w: width, h: h})
@@ -498,56 +691,85 @@ func (w *winUI) rebuildScreen() {
 	for _, wd := range w.screen.Widgets {
 		switch wd.Kind {
 		case WidgetGroup:
-			y += 4
-			h := int32(22)
+			y += dpiY(4)
+			h := dpiY(22)
 			hwnd, _ := win.CreateWindowEx(0, win.ClassNameStr("STATIC"), "— "+wd.Label+" —",
-				co.WS_CHILD|co.WS_VISIBLE|co.WS(co.SS_LEFT|co.SS_NOPREFIX),
-				win.POINT{X: 10, Y: y}, win.SIZE{Cx: availW, Cy: h}, parent, 0, hInst, 0)
+				co.WS_CHILD|co.WS_VISIBLE|co.WS_GROUP|co.WS(co.SS_LEFT|co.SS_NOPREFIX),
+				win.POINT{X: padX, Y: y}, win.SIZE{Cx: availW, Cy: h}, parent, 0, hInst, 0)
 			setFont(hwnd, w.fontBold)
-			w.bindings = append(w.bindings, ctrlBinding{hwnd: hwnd, kind: WidgetGroup, baseY: y, x: 10, w: availW, h: h})
-			y += h + 4
+			w.bindings = append(w.bindings, ctrlBinding{hwnd: hwnd, kind: WidgetGroup, baseY: y, x: padX, w: availW, h: h})
+			y += h + dpiY(4)
 
 		case WidgetText:
-			h := addStatic(wd.Text, w.fontBody, 12, availW-4)
-			y += h + 6
+			h := addStatic(wd.Text, w.fontBody, padX+dpiX(2), availW-dpiX(4))
+			y += h + dpiY(6)
 
 		case WidgetAlert:
 			body := wd.Text
-			if wd.Label != "" {
-				body = wd.Label + "\r\n" + body
+			hdr := wd.Label
+			if prefix := alertTonePrefix(wd.Tone); prefix != "" && !strings.Contains(strings.ToUpper(hdr), prefix) && !strings.HasPrefix(strings.ToUpper(body), prefix) {
+				if hdr != "" {
+					hdr = "[" + prefix + "] " + hdr
+				} else {
+					body = "[" + prefix + "] " + body
+				}
+			}
+			if hdr != "" {
+				body = hdr + "\r\n" + body
 			}
 			body = toCRLF(body)
-			lines := estimateLines(body, int(availW-14), 7)
-			h := int32(min(180, max(38, lines*17+12)))
+			lines := estimateLines(body, int(availW-dpiX(28)), avgCharPx)
+			rawH := int32(lines)*lineH + dpiY(14)
+			maxAlertH := dpiY(200)
+			minAlertH := dpiY(40)
+			style := co.WS_CHILD | co.WS_VISIBLE | co.WS_GROUP | co.WS_TABSTOP | co.WS(co.ES_READONLY|co.ES_MULTILINE|co.ES_AUTOVSCROLL)
+			if rawH > maxAlertH {
+				style |= co.WS_VSCROLL
+			}
+			h := min(maxAlertH, max(minAlertH, rawH))
+			id := nextID
+			nextID++
 			hwnd, _ := win.CreateWindowEx(co.WS_EX_STATICEDGE, win.ClassNameStr("EDIT"), body,
-				co.WS_CHILD|co.WS_VISIBLE|co.WS_TABSTOP|co.WS(co.ES_READONLY|co.ES_MULTILINE|co.ES_AUTOVSCROLL),
-				win.POINT{X: 10, Y: y}, win.SIZE{Cx: availW, Cy: h}, parent, 0, hInst, 0)
+				style, win.POINT{X: padX, Y: y}, win.SIZE{Cx: availW, Cy: h}, parent, win.HMENU(id), hInst, 0)
 			setFont(hwnd, w.fontBody)
-			w.bindings = append(w.bindings, ctrlBinding{hwnd: hwnd, kind: WidgetAlert, baseY: y, x: 10, w: availW, h: h})
-			y += h + 8
+			if wd.Tone != "" {
+				w.toneByHwnd[hwnd] = wd.Tone
+			}
+			b := ctrlBinding{hwnd: hwnd, kind: WidgetAlert, tone: wd.Tone, baseY: y, x: padX, w: availW, h: h}
+			w.bindings = append(w.bindings, b)
+			w.byID[id] = &w.bindings[len(w.bindings)-1]
+			y += h + dpiY(8)
 
 		case WidgetReadOnlyBox:
 			if wd.Label != "" {
-				h := addStatic(wd.Label, w.fontBold, 10, availW)
-				y += h + 2
+				h := addStatic(wd.Label, w.fontBold, padX, availW)
+				y += h + dpiY(2)
 			}
 			body := toCRLF(wd.Text)
-			lines := estimateLines(body, int(availW-24), 7)
-			h := int32(min(300, max(80, lines*17+14)))
+			lines := estimateLines(body, int(availW-dpiX(28)), avgCharPx)
+			h := min(dpiY(300), max(dpiY(84), int32(lines)*lineH+dpiY(14)))
+			id := nextID
+			nextID++
 			hwnd, _ := win.CreateWindowEx(co.WS_EX_CLIENTEDGE, win.ClassNameStr("EDIT"), body,
-				co.WS_CHILD|co.WS_VISIBLE|co.WS_TABSTOP|co.WS_VSCROLL|co.WS(co.ES_READONLY|co.ES_MULTILINE|co.ES_AUTOVSCROLL),
-				win.POINT{X: 10, Y: y}, win.SIZE{Cx: availW, Cy: h}, parent, 0, hInst, 0)
+				co.WS_CHILD|co.WS_VISIBLE|co.WS_GROUP|co.WS_TABSTOP|co.WS_VSCROLL|co.WS(co.ES_READONLY|co.ES_MULTILINE|co.ES_AUTOVSCROLL),
+				win.POINT{X: padX, Y: y}, win.SIZE{Cx: availW, Cy: h}, parent, win.HMENU(id), hInst, 0)
 			setFont(hwnd, w.fontMono)
-			w.bindings = append(w.bindings, ctrlBinding{hwnd: hwnd, kind: WidgetReadOnlyBox, baseY: y, x: 10, w: availW, h: h})
-			y += h + 10
+			b := ctrlBinding{hwnd: hwnd, kind: WidgetReadOnlyBox, baseY: y, x: padX, w: availW, h: h}
+			w.bindings = append(w.bindings, b)
+			w.byID[id] = &w.bindings[len(w.bindings)-1]
+			y += h + dpiY(10)
 
 		case WidgetCheckBox:
 			id := nextID
 			nextID++
-			h := int32(24)
+			cbLines := estimateLines(wd.Label, int(availW-dpiX(32)), avgCharPx)
+			h := max(dpiY(24), int32(cbLines)*lineH+dpiY(6))
+			style := co.WS_CHILD | co.WS_VISIBLE | co.WS_GROUP | co.WS_TABSTOP | co.WS(co.BS_AUTOCHECKBOX|co.BS_NOTIFY)
+			if cbLines > 1 {
+				style |= co.WS(co.BS_MULTILINE)
+			}
 			hwnd, _ := win.CreateWindowEx(0, win.ClassNameStr("BUTTON"), winLabel(wd.Label),
-				co.WS_CHILD|co.WS_VISIBLE|co.WS_TABSTOP|co.WS(co.BS_AUTOCHECKBOX),
-				win.POINT{X: 12, Y: y}, win.SIZE{Cx: availW - 4, Cy: h}, parent, win.HMENU(id), hInst, 0)
+				style, win.POINT{X: padX + dpiX(2), Y: y}, win.SIZE{Cx: availW - dpiX(4), Cy: h}, parent, win.HMENU(id), hInst, 0)
 			setFont(hwnd, w.fontBody)
 			if wd.Checked {
 				_, _ = hwnd.SendMessage(co.BM_SETCHECK, win.WPARAM(co.BST_CHECKED), 0)
@@ -555,48 +777,47 @@ func (w *winUI) rebuildScreen() {
 			if wd.Disabled {
 				hwnd.EnableWindow(false)
 			}
-			b := ctrlBinding{hwnd: hwnd, kind: WidgetCheckBox, action: wd.Action, arg: wd.Arg, secondary: wd.Secondary, baseY: y, x: 12, w: availW - 4, h: h}
+			b := ctrlBinding{hwnd: hwnd, kind: WidgetCheckBox, action: wd.Action, arg: wd.Arg, secondary: wd.Secondary, baseY: y, x: padX + dpiX(2), w: availW - dpiX(4), h: h}
 			w.bindings = append(w.bindings, b)
 			w.byID[id] = &w.bindings[len(w.bindings)-1]
-			y += h + 6
+			y += h + dpiY(6)
 
 		case WidgetTextInput:
-			// The label is a static that takes "&" as a shortcut mark (no SS_NOPREFIX), so that
-			// Alt and the letter move to the text box that follows it.
-			lblH := int32(estimateLines(wd.Label, int(availW), 7)*17 + 4)
+			lblLines := estimateLines(wd.Label, int(availW), avgCharPx)
+			lblH := int32(lblLines)*lineH + dpiY(4)
 			lblHwnd, _ := win.CreateWindowEx(0, win.ClassNameStr("STATIC"), winLabel(wd.Label),
-				co.WS_CHILD|co.WS_VISIBLE|co.WS(co.SS_LEFT),
-				win.POINT{X: 10, Y: y}, win.SIZE{Cx: availW, Cy: lblH}, parent, 0, hInst, 0)
+				co.WS_CHILD|co.WS_VISIBLE|co.WS_GROUP|co.WS(co.SS_LEFT),
+				win.POINT{X: padX, Y: y}, win.SIZE{Cx: availW, Cy: lblH}, parent, 0, hInst, 0)
 			setFont(lblHwnd, w.fontBold)
-			w.bindings = append(w.bindings, ctrlBinding{hwnd: lblHwnd, kind: WidgetText, baseY: y, x: 10, w: availW, h: lblH})
-			y += lblH + 2
+			w.bindings = append(w.bindings, ctrlBinding{hwnd: lblHwnd, kind: WidgetText, baseY: y, x: padX, w: availW, h: lblH})
+			y += lblH + dpiY(2)
 			id := nextID
 			nextID++
-			h := int32(25)
+			h := dpiY(26)
 			hwnd, _ := win.CreateWindowEx(co.WS_EX_CLIENTEDGE, win.ClassNameStr("EDIT"), wd.Text,
 				co.WS_CHILD|co.WS_VISIBLE|co.WS_TABSTOP|co.WS(co.ES_AUTOHSCROLL),
-				win.POINT{X: 10, Y: y}, win.SIZE{Cx: availW, Cy: h}, parent, win.HMENU(id), hInst, 0)
+				win.POINT{X: padX, Y: y}, win.SIZE{Cx: availW, Cy: h}, parent, win.HMENU(id), hInst, 0)
 			setFont(hwnd, w.fontBody)
-			b := ctrlBinding{hwnd: hwnd, kind: WidgetTextInput, action: wd.Action, arg: wd.Arg, baseY: y, x: 10, w: availW, h: h}
+			b := ctrlBinding{hwnd: hwnd, kind: WidgetTextInput, action: wd.Action, arg: wd.Arg, baseY: y, x: padX, w: availW, h: h}
 			w.bindings = append(w.bindings, b)
 			w.byID[id] = &w.bindings[len(w.bindings)-1]
-			y += h + 8
+			y += h + dpiY(8)
 
 		case WidgetRadioGroup:
-			// Native Win32 GroupBox + BS_AUTORADIOBUTTONs (first has WS_GROUP | WS_TABSTOP)
 			boxTop := y
-			innerY := y + 20
+			innerY := y + dpiY(22)
 			groupIdx := len(w.bindings)
 			boxHwnd, _ := win.CreateWindowEx(0, win.ClassNameStr("BUTTON"), winLabel(wd.Label),
-				co.WS_CHILD|co.WS_VISIBLE|co.WS(co.BS_GROUPBOX),
-				win.POINT{X: 10, Y: boxTop}, win.SIZE{Cx: availW, Cy: 40}, parent, 0, hInst, 0)
+				co.WS_CHILD|co.WS_VISIBLE|co.WS_GROUP|co.WS(co.BS_GROUPBOX),
+				win.POINT{X: padX, Y: boxTop}, win.SIZE{Cx: availW, Cy: dpiY(40)}, parent, 0, hInst, 0)
 			setFont(boxHwnd, w.fontBold)
-			w.bindings = append(w.bindings, ctrlBinding{hwnd: boxHwnd, kind: WidgetGroup, baseY: boxTop, x: 10, w: availW, h: 40})
+			w.bindings = append(w.bindings, ctrlBinding{hwnd: boxHwnd, kind: WidgetGroup, baseY: boxTop, x: padX, w: availW, h: dpiY(40)})
 
+			radioW := availW - dpiX(24)
 			for i, opt := range wd.Options {
 				id := nextID
 				nextID++
-				style := co.WS_CHILD | co.WS_VISIBLE | co.WS(co.BS_AUTORADIOBUTTON)
+				style := co.WS_CHILD | co.WS_VISIBLE | co.WS(co.BS_AUTORADIOBUTTON|co.BS_NOTIFY)
 				if i == 0 {
 					style |= co.WS_GROUP | co.WS_TABSTOP
 				}
@@ -604,13 +825,13 @@ func (w *winUI) rebuildScreen() {
 				if opt.Note != "" {
 					lbl += " — " + opt.Note
 				}
-				rh := int32(22)
-				if len(lbl) > 75 {
-					rh = 34
+				rLines := estimateLines(lbl, int(radioW-dpiX(26)), avgCharPx)
+				rh := max(dpiY(22), int32(rLines)*lineH+dpiY(6))
+				if rLines > 1 {
 					style |= co.WS(co.BS_MULTILINE)
 				}
 				rhwnd, _ := win.CreateWindowEx(0, win.ClassNameStr("BUTTON"), winLabel(lbl), style,
-					win.POINT{X: 20, Y: innerY}, win.SIZE{Cx: availW - 22, Cy: rh}, parent, win.HMENU(id), hInst, 0)
+					win.POINT{X: padX + dpiX(10), Y: innerY}, win.SIZE{Cx: radioW, Cy: rh}, parent, win.HMENU(id), hInst, 0)
 				setFont(rhwnd, w.fontBody)
 				if opt.Selected {
 					_, _ = rhwnd.SendMessage(co.BM_SETCHECK, win.WPARAM(co.BST_CHECKED), 0)
@@ -624,24 +845,28 @@ func (w *winUI) rebuildScreen() {
 					arg1 = wd.Arg
 					arg2 = opt.Value
 				}
-				b := ctrlBinding{hwnd: rhwnd, kind: WidgetRadioGroup, action: wd.Action, arg: arg1, secondary: arg2, baseY: innerY, x: 20, w: availW - 22, h: rh}
+				b := ctrlBinding{hwnd: rhwnd, kind: WidgetRadioGroup, action: wd.Action, arg: arg1, secondary: arg2, baseY: innerY, x: padX + dpiX(10), w: radioW, h: rh}
 				w.bindings = append(w.bindings, b)
 				w.byID[id] = &w.bindings[len(w.bindings)-1]
-				innerY += rh + 3
+				innerY += rh + dpiY(4)
 			}
-			boxH := innerY - boxTop + 8
+			boxH := innerY - boxTop + dpiY(8)
 			w.bindings[groupIdx].h = boxH
-			moveCtrl(boxHwnd, 10, boxTop, availW, boxH, false)
-			y = boxTop + boxH + 8
+			moveCtrl(boxHwnd, padX, boxTop, availW, boxH, false)
+			y = boxTop + boxH + dpiY(8)
 
 		case WidgetButton:
 			id := nextID
 			nextID++
-			bh := int32(29)
+			bLines := estimateLines(wd.Label, int(availW-dpiX(22)), avgCharPx)
+			bh := max(dpiY(30), int32(bLines)*lineH+dpiY(10))
+			style := co.WS_CHILD | co.WS_VISIBLE | co.WS_GROUP | co.WS_TABSTOP | co.WS(co.BS_PUSHBUTTON|co.BS_LEFT|co.BS_NOTIFY)
+			if bLines > 1 {
+				style |= co.WS(co.BS_MULTILINE)
+			}
 			hwnd, _ := win.CreateWindowEx(0, win.ClassNameStr("BUTTON"), winLabel(wd.Label),
-				co.WS_CHILD|co.WS_VISIBLE|co.WS_TABSTOP|co.WS(co.BS_PUSHBUTTON|co.BS_LEFT),
-				win.POINT{X: 10, Y: y}, win.SIZE{Cx: availW, Cy: bh}, parent, win.HMENU(id), hInst, 0)
-			if wd.Tone == "bad" {
+				style, win.POINT{X: padX, Y: y}, win.SIZE{Cx: availW, Cy: bh}, parent, win.HMENU(id), hInst, 0)
+			if wd.Tone == "bad" || wd.Tone == "warn" {
 				setFont(hwnd, w.fontBold)
 			} else {
 				setFont(hwnd, w.fontBody)
@@ -649,57 +874,70 @@ func (w *winUI) rebuildScreen() {
 			if wd.Disabled {
 				hwnd.EnableWindow(false)
 			}
-			b := ctrlBinding{hwnd: hwnd, kind: WidgetButton, action: wd.Action, arg: wd.Arg, secondary: wd.Secondary, baseY: y, x: 10, w: availW, h: bh}
+			b := ctrlBinding{hwnd: hwnd, kind: WidgetButton, tone: wd.Tone, action: wd.Action, arg: wd.Arg, secondary: wd.Secondary, baseY: y, x: padX, w: availW, h: bh}
 			w.bindings = append(w.bindings, b)
 			w.byID[id] = &w.bindings[len(w.bindings)-1]
-			y += bh + 2
+			y += bh + dpiY(2)
 			if wd.Text != "" {
-				nh := addStatic(wd.Text, w.fontBody, 18, availW-12)
-				y += nh + 4
+				nh := addStatic(wd.Text, w.fontBody, padX+dpiX(8), availW-dpiX(12))
+				y += nh + dpiY(5)
 			} else {
-				y += 4
+				y += dpiY(4)
 			}
 		}
 	}
 
-	w.contentH = y + 16
-	// Re-point byID pointers after slice growth
+	w.contentH = y + dpiY(16)
 	w.rebuildIDMap()
 
 	// Restore keyboard focus gracefully for screen readers
-	var focusTarget win.HWND
+	var focusBinding *ctrlBinding
 	if prevTitle == w.screen.Title && focusedKey != "" {
-		for _, b := range w.bindings {
+		for i := range w.bindings {
+			b := &w.bindings[i]
 			if b.action+"|"+b.arg+"|"+b.secondary == focusedKey && b.hwnd != 0 {
-				focusTarget = b.hwnd
+				focusBinding = b
 				break
 			}
 		}
 	}
-	if focusTarget == 0 {
-		for _, b := range w.bindings {
+	if focusBinding == nil {
+		for i := range w.bindings {
+			b := &w.bindings[i]
 			if b.kind == WidgetButton || b.kind == WidgetRadioGroup || b.kind == WidgetCheckBox || b.kind == WidgetTextInput {
-				focusTarget = b.hwnd
+				focusBinding = b
 				break
 			}
 		}
 	}
-	if focusTarget == 0 && w.screen.PrimaryAction != "" {
-		focusTarget = w.btnPrimary
-	}
-	if focusTarget != 0 {
-		focusTarget.SetFocus()
+	if focusBinding != nil {
+		focusBinding.hwnd.SetFocus()
+	} else if w.screen.PrimaryAction != "" {
+		w.btnPrimary.SetFocus()
 	}
 
 	rcLeft, _ := w.leftPane.Hwnd().GetClientRect()
 	w.rerenderVisuals(int(rcLeft.Right-rcLeft.Left), int(rcLeft.Bottom-rcLeft.Top))
 	w.updateScrollBar()
+	if focusBinding != nil && prevTitle == w.screen.Title {
+		w.ensureBindingVisible(focusBinding)
+	}
 	_ = w.leftPane.Hwnd().InvalidateRect(nil, true)
 	_ = w.rightPane.Hwnd().InvalidateRect(nil, true)
 }
 
+func alertTonePrefix(tone string) string {
+	switch tone {
+	case "bad":
+		return "URGENT"
+	case "warn":
+		return "WARNING"
+	default:
+		return ""
+	}
+}
+
 func (w *winUI) rebuildIDMap() {
-	// Ensure pointers inside w.byID remain valid after appends to w.bindings
 	for k, old := range w.byID {
 		for i := range w.bindings {
 			if w.bindings[i].hwnd == old.hwnd {
@@ -714,7 +952,7 @@ func (w *winUI) rerenderVisuals(paneW, paneH int) {
 	if paneW < 100 || paneH < 100 {
 		return
 	}
-	pad := 6
+	pad := int(dpiX(6))
 	w.mapBGRA = nil
 	w.mapRegions = nil
 	w.artBGRA = nil
@@ -722,9 +960,10 @@ func (w *winUI) rerenderVisuals(paneW, paneH int) {
 	if w.screen.ShowMap {
 		mapH := paneH * 58 / 100
 		artH := paneH - mapH - pad*3
-		if artH < 90 {
-			artH = 90
-			mapH = max(100, paneH-artH-pad*3)
+		minArt := int(dpiY(90))
+		if artH < minArt {
+			artH = minArt
+			mapH = max(int(dpiY(100)), paneH-artH-pad*3)
 		}
 		mw := paneW - pad*2
 		img, regs := w.screen.MapImage(mw, mapH)
@@ -826,15 +1065,16 @@ func (w *winUI) updateScrollBar() {
 func (w *winUI) handleVScroll(req co.SB_REQ) {
 	rc, _ := w.rightPane.Hwnd().GetClientRect()
 	page := rc.Bottom - rc.Top
+	step := dpiY(28)
 	switch req {
 	case co.SB_REQ_LINEUP:
-		w.scrollBy(-28)
+		w.scrollBy(-step)
 	case co.SB_REQ_LINEDOWN:
-		w.scrollBy(28)
+		w.scrollBy(step)
 	case co.SB_REQ_PAGEUP:
-		w.scrollBy(-page + 28)
+		w.scrollBy(-page + step)
 	case co.SB_REQ_PAGEDOWN:
-		w.scrollBy(page - 28)
+		w.scrollBy(page - step)
 	case co.SB_REQ_THUMBTRACK, co.SB_REQ_THUMBPOSITION:
 		var si win.SCROLLINFO
 		si.SetCbSize()
@@ -962,4 +1202,3 @@ func estimateLines(s string, widthPx, avgCharPx int) int {
 }
 
 var _ = unsafe.Sizeof(0)
-var _ = fmt.Sprintf

@@ -22,9 +22,11 @@
         : supLvl < 65 ? " Provisions are running thin."
         : "")
       : "";
+    const sickNote = camp && camp.dead_of_sickness > 0 ? ` Sickness has killed ${int(camp.dead_of_sickness)} since the host set out.` : "";
+    const marchNote = camp && camp.march_years_left > 0 ? " The army is still on the road and will not reach the frontier until next spring." : "";
     const body = camp ? `
       ${letter}
-      <p class="sentence">You are with ${int(camp.troops_committed)} soldiers${mountedBits ? ` and ${mountedBits}` : ""} in the field against ${esc(camp.defender_name)}.${camp.progress > 0 ? ` The campaign is ${Math.round(camp.progress)}% won.` : ""}${supNote}</p>
+      <p class="sentence">You are with ${int(camp.troops_committed)} soldiers${mountedBits ? ` and ${mountedBits}` : ""} in the field against ${esc(camp.defender_name)}.${camp.progress > 0 ? ` The campaign is ${Math.round(camp.progress)}% won.` : ""}${marchNote}${sickNote}${supNote}</p>
       <div class="form-line"><span aria-hidden="true">Provisions</span><span class="seg" role="group" aria-label="Provisions"><button type="button" class="btn ${supMode === "depot" ? "on" : ""}" aria-pressed="${supMode === "depot" ? "true" : "false"}" data-act="campSupply" data-a="${esc(camp.id)}:depot">Supply from home</button><button type="button" class="btn ${supMode === "forage" ? "on" : ""}" aria-pressed="${supMode === "forage" ? "true" : "false"}" data-act="campSupply" data-a="${esc(camp.id)}:forage">Live off the land</button></span></div>
       <div role="list" class="choices">
         ${choice({ key: key(), label: "Stay with the army", note: "Command it yourself this year.", act: "fieldCamp", a: "stay", cls: "opt" })}
@@ -69,7 +71,7 @@
       head: `<h1>${esc(pr.title)}</h1>`,
       body: `
         ${pr.kind === "post_visit" ? battleChart(pr.chart) : ""}
-        ${pr.kind === "militia" ? "" : (pr.alerts || []).map((a) => `<div class="said bad">${esc(a)}</div>`).join("")}
+        ${(pr.alerts || []).filter((a) => pr.kind !== "militia" || a.includes("Without warning") || a.includes("broken the peace")).map((a) => `<div class="said bad">${esc(a)}</div>`).join("")}
         <p class="sentence">${esc(pr.description)}</p>
         ${pr.distant_warning ? `<p class="sentence t-warn">${esc(pr.distant_warning)}</p>` : ""}
         <div role="list" class="choices">${rows}</div>

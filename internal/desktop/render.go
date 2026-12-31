@@ -272,25 +272,58 @@ func RenderMap(w *game.WorldState, width, height int) (*image.RGBA, []MapHitRegi
 		realmCounts[owner]++
 	}
 
-	// 2. Draw active campaign march arrows (if a world is active)
+	// 2. Draw active campaign march arrows with arrowheads and distinct colors:
+	//    crimson = invasion against player, navy/blue = player's own offensive, muted rust = AI vs AI.
 	if w != nil {
-		arrowCol := color.RGBA{0xA8, 0x18, 0x18, 0xFF}
 		for _, cp := range w.Campaigns {
 			src, ok1 := capPos[cp.AttackerID]
 			dstPt, ok2 := capPos[cp.DefenderID]
 			if !ok1 || !ok2 {
 				continue
 			}
+			arrowCol := color.RGBA{0x8A, 0x4A, 0x24, 0xFF} // AI vs AI
+			if cp.DefenderID == w.PlayerID {
+				arrowCol = color.RGBA{0xC0, 0x16, 0x16, 0xFF} // Incoming invasion
+			} else if cp.AttackerID == w.PlayerID {
+				arrowCol = color.RGBA{0x1A, 0x4C, 0x9E, 0xFF} // Our campaign
+			}
+			dx := float64(dstPt.X - src.X)
+			dy := float64(dstPt.Y - src.Y)
+			dist := math.Hypot(dx, dy)
+			if dist < 4 {
+				continue
+			}
+			ux, uy := dx/dist, dy/dist
+			// Stop slightly short of the capital dot so the arrowhead is crisp and visible.
+			tipX := float64(dstPt.X) - ux*6.0
+			tipY := float64(dstPt.Y) - uy*6.0
+
 			var p rasterx.Path
-			p.Start(fixed.Point26_6{X: fixed.Int26_6(src.X * 64), Y: fixed.Int26_6(src.Y * 64)})
-			p.Line(fixed.Point26_6{X: fixed.Int26_6(dstPt.X * 64), Y: fixed.Int26_6(dstPt.Y * 64)})
+			p.Start(fixed.Point26_6{X: fixed.Int26_6(float64(src.X) * 64), Y: fixed.Int26_6(float64(src.Y) * 64)})
+			p.Line(fixed.Point26_6{X: fixed.Int26_6(tipX * 64), Y: fixed.Int26_6(tipY * 64)})
 			p.Stop(false)
 			dasher.SetColor(arrowCol)
 			dasher.SetStroke(fixed.Int26_6(140), 0, nil, nil, nil, rasterx.Round, nil, 0)
 			p.AddTo(dasher)
 			dasher.Draw()
 			dasher.Clear()
-			drawCircle(dst, dstPt.X, dstPt.Y, 4, arrowCol)
+
+			// Filled triangular arrowhead
+			headLen := 8.0
+			headW := 4.5
+			bx := tipX - ux*headLen
+			by := tipY - uy*headLen
+			lx, ly := bx-uy*headW, by+ux*headW
+			rx, ry := bx+uy*headW, by-ux*headW
+			var head rasterx.Path
+			head.Start(fixed.Point26_6{X: fixed.Int26_6(tipX * 64), Y: fixed.Int26_6(tipY * 64)})
+			head.Line(fixed.Point26_6{X: fixed.Int26_6(lx * 64), Y: fixed.Int26_6(ly * 64)})
+			head.Line(fixed.Point26_6{X: fixed.Int26_6(rx * 64), Y: fixed.Int26_6(ry * 64)})
+			head.Stop(true)
+			filler.SetColor(arrowCol)
+			head.AddTo(filler)
+			filler.Draw()
+			filler.Clear()
 		}
 	}
 

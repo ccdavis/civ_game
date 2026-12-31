@@ -64,14 +64,16 @@ type Screen struct {
 	Widgets []Widget
 
 	// Footer controls
-	CanBack       bool
-	BackLabel     string
-	PrimaryLabel  string
-	PrimaryAction string
-	PrimaryArg    string
+	CanBack        bool
+	BackLabel      string
+	PrimaryLabel   string
+	PrimaryAction  string
+	PrimaryArg     string
+	PrimaryDefault bool // If true, Enter activates PrimaryAction as the dialog default button
 
 	// In-game menu state
-	InGame bool
+	InGame  bool
+	CanSave bool // True when saving to disk is currently allowed (in-game and not mid-year prompt)
 }
 
 // MapImage renders the current world map at (width, height) along with hit-test regions.

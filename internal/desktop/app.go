@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,14 +46,15 @@ type App struct {
 	thirdPartyID string // selected third-party realm for covert undermine_alliance
 	overlay      string // "", "overview", "chronicle", "save", "help"
 	briefAll     bool
-	summaryTab   string // "story", "battles", "deltas", "world"
+	battlePicIdx int // which battle's picture to show on multi-battle summary screens
 
 	// Form inputs & campaign planner
 	camp           CampaignDraft
 	saveFilename   string
 	militiaInput   string
-	armedAction    string // two-click confirmation for irreversible actions (e.g. declare war)
+	armedAction    string // two-click confirmation for irreversible actions
 	lastInfoBanner string
+	dirty          bool // unsaved gameplay changes since start/load/save
 }
 
 // NewApp constructs a desktop App, optionally loading an existing save file.
@@ -74,7 +76,6 @@ func NewApp(saveDir, loadPath string, seed *int64) (*App, error) {
 		catalogs:      st.Catalogs,
 		setupNation:   "thalassos",
 		setupDoctrine: "",
-		summaryTab:    "story",
 	}
 	if a.catalogs != nil && len(a.catalogs.SetupNations) > 0 {
 		a.setupNation = a.catalogs.SetupNations[0].ID
@@ -87,6 +88,11 @@ func NewApp(saveDir, loadPath string, seed *int64) (*App, error) {
 // State returns the latest web.UIState snapshot.
 func (a *App) State() web.UIState {
 	return a.state
+}
+
+// HasUnsavedProgress reports whether an active game has changes not yet saved to disk.
+func (a *App) HasUnsavedProgress() bool {
+	return a.state.Player != nil && a.dirty
 }
 
 // Refresh re-reads the current session state.
@@ -108,6 +114,9 @@ func (a *App) syncAfterState() {
 		a.envoyID = ""
 		a.armedAction = ""
 	}
+	if a.state.Phase != "summary" {
+		a.battlePicIdx = 0
+	}
 	if a.state.Phase == "prompt" && a.state.PendingPrompt != nil && a.state.PendingPrompt.Kind == "militia" {
 		if a.militiaInput == "" {
 			def := a.state.PendingPrompt.MilitiaMax / 2
@@ -119,10 +128,43 @@ func (a *App) syncAfterState() {
 	} else {
 		a.militiaInput = ""
 	}
-	if a.state.Player != nil && a.saveFilename == "" {
+	if a.state.Player != nil && a.state.WorldMeta != nil && a.saveFilename == "" {
 		a.saveFilename = fmt.Sprintf("%s_yr%d.json", a.state.Player.ID, a.state.WorldMeta.Year)
 	}
 	a.ensureValidCampaignDraft()
+}
+
+// campaignRouteInfo returns whether the current draft goes by sea, its distance, and any transit option.
+func (a *App) campaignRouteInfo(tgt *web.NationReport, objective, transitID string) (bySea bool, distance int, transit *web.TransitOptionDTO) {
+	if tgt == nil {
+		return false, 1, nil
+	}
+	if objective == "naval_raid" {
+		return true, 1, nil
+	}
+	if tgt.FrontierProvince != "" && (objective == "raid" || objective == "conquer_border") {
+		return false, 1, nil
+	}
+	if !tgt.IsDirectNeighbor {
+		for i := range tgt.TransitOptions {
+			if tgt.TransitOptions[i].TransitID == transitID {
+				tr := &tgt.TransitOptions[i]
+				return tr.NeedsSea, tr.Distance, tr
+			}
+		}
+	}
+	return tgt.RouteNeedsSea || tgt.RouteKind == "sea", tgt.RouteDistance, nil
+}
+
+func (a *App) shipsNeededFor(troops int) int {
+	if troops <= 0 {
+		return 0
+	}
+	perShip := game.SoldiersPerShip
+	if a.state.Player != nil && a.state.Player.SoldiersPerShip > 0 {
+		perShip = a.state.Player.SoldiersPerShip
+	}
+	return int(math.Ceil(float64(troops) / float64(perShip)))
 }
 
 func (a *App) ensureValidCampaignDraft() {
@@ -143,7 +185,7 @@ func (a *App) ensureValidCampaignDraft() {
 		}
 	}
 	if !found {
-		// Pick first non-truce target if available
+		// Pick first non-truce direct neighbor if available, else first non-truce target.
 		a.camp.TargetID = aliveTargets[0].ID
 		for _, n := range aliveTargets {
 			if n.TruceYears == 0 {
@@ -151,17 +193,21 @@ func (a *App) ensureValidCampaignDraft() {
 				break
 			}
 		}
+		for _, n := range aliveTargets {
+			if n.TruceYears == 0 && (n.IsDirectNeighbor || n.FrontierProvince != "") {
+				a.camp.TargetID = n.ID
+				break
+			}
+		}
 	}
-	if a.camp.Objective == "" {
+	validObjs := []string{"raid", "conquer_border", "besiege_capital", "naval_raid"}
+	if !slices.Contains(validObjs, a.camp.Objective) {
 		a.camp.Objective = "raid"
 	}
-	if a.camp.Troops <= 0 || a.camp.Troops > p.HomeTroops {
-		a.camp.Troops = defaultTroopsChoice(p.HomeTroops)
-	}
-	if a.camp.Fleet < 0 || a.camp.Fleet > p.HomeFleet {
-		a.camp.Fleet = 0
-	}
 	tgt := a.nationByID(a.camp.TargetID)
+	if a.camp.Objective == "naval_raid" && (tgt == nil || !p.IsCoastal || !tgt.IsCoastal) {
+		a.camp.Objective = "raid"
+	}
 	if tgt != nil && !tgt.IsDirectNeighbor && len(tgt.TransitOptions) > 0 {
 		validTransit := false
 		for _, tr := range tgt.TransitOptions {
@@ -172,19 +218,48 @@ func (a *App) ensureValidCampaignDraft() {
 		}
 		if !validTransit {
 			a.camp.TransitID = tgt.TransitOptions[0].TransitID
+			for _, tr := range tgt.TransitOptions {
+				if tr.WillAllow {
+					a.camp.TransitID = tr.TransitID
+					break
+				}
+			}
 		}
 	} else {
 		a.camp.TransitID = ""
 	}
+
+	bySea, _, _ := a.campaignRouteInfo(tgt, a.camp.Objective, a.camp.TransitID)
+	maxTroops := p.HomeTroops
+	if bySea {
+		perShip := max(1, p.SoldiersPerShip)
+		maxTroops = min(p.HomeTroops, p.HomeFleet*perShip)
+	}
+	if maxTroops < 1000 {
+		a.camp.Troops = 0
+	} else if a.camp.Troops < 1000 || a.camp.Troops > maxTroops {
+		a.camp.Troops = defaultTroopsChoice(maxTroops)
+	}
+
+	if bySea && a.camp.Troops >= 1000 {
+		need := a.shipsNeededFor(a.camp.Troops)
+		if a.camp.Fleet < need || a.camp.Fleet > p.HomeFleet {
+			a.camp.Fleet = min(p.HomeFleet, need)
+		}
+	} else if a.camp.Fleet < 0 || a.camp.Fleet > p.HomeFleet {
+		a.camp.Fleet = 0
+	} else if !bySea {
+		a.camp.Fleet = 0
+	}
 }
 
-func defaultTroopsChoice(home int) int {
-	if home < 200 {
+func defaultTroopsChoice(limit int) int {
+	if limit < 1000 {
 		return 0
 	}
-	half := (home / 2 / 100) * 100
-	if half < 200 {
-		return home
+	half := (limit / 2 / 500) * 500
+	if half < 1000 {
+		return limit
 	}
 	return half
 }
@@ -210,7 +285,7 @@ func (a *App) ListSaveFiles() []string {
 func (a *App) LoadSaveFile(path string) error {
 	sess, err := web.NewGameSession(a.SaveDir, "maps", path, a.Session.DefaultSeed)
 	if err != nil {
-		a.lastInfoBanner = fmt.Sprintf("Could not load %s: %v", filepath.Base(path), err)
+		a.lastInfoBanner = fmt.Sprintf("Error: Could not load %s: %v", filepath.Base(path), err)
 		return err
 	}
 	sess.CanSaveFile = true
@@ -222,6 +297,7 @@ func (a *App) LoadSaveFile(path string) error {
 	a.overlay = ""
 	a.saveFilename = ""
 	a.lastInfoBanner = ""
+	a.dirty = false
 	a.Refresh()
 	return nil
 }
@@ -240,10 +316,12 @@ func (a *App) ClickMap(ownerID string) bool {
 	}
 	if a.state.Phase == "council" && a.state.Player != nil {
 		if ownerID == a.state.Player.ID {
+			a.clearStaleFeedback()
 			a.overlay = "overview"
 			return true
 		}
 		if n := a.nationByID(ownerID); n != nil && n.Alive {
+			a.clearStaleFeedback()
 			a.overlay = ""
 			a.door = "envoys"
 			a.envoyID = ownerID
@@ -254,18 +332,31 @@ func (a *App) ClickMap(ownerID string) bool {
 	return false
 }
 
+func (a *App) clearStaleFeedback() {
+	a.state.Feedback = nil
+	a.Session.Feedback = nil
+	a.lastInfoBanner = ""
+}
+
 // Dispatch processes a native widget command or menu action and updates App state.
 func (a *App) Dispatch(action, arg, arg2 string) {
 	a.lastInfoBanner = ""
-	if action != "diplomacy" && action != "new_game_confirm" {
+	// Clear armed confirmation unless the user is clicking the same armed confirmation again.
+	if action != "diplomacy" && action != "military" && action != "religion" {
 		a.armedAction = ""
 	}
 
 	switch action {
 	// --- Menu / Navigation ---
 	case "back":
+		a.clearStaleFeedback()
 		a.handleBack()
 	case "overlay":
+		a.clearStaleFeedback()
+		if arg == "save" && a.state.Phase == "prompt" {
+			a.lastInfoBanner = "Cannot save in the middle of a campaigning year; finish the current decision first."
+			return
+		}
 		if a.overlay == arg {
 			a.overlay = ""
 		} else {
@@ -275,18 +366,33 @@ func (a *App) Dispatch(action, arg, arg2 string) {
 			}
 		}
 	case "door":
+		a.clearStaleFeedback()
 		a.overlay = ""
 		a.door = arg
-		a.sub = arg2
+		a.sub = normalizeDoorPage(arg, arg2)
 		if a.door == "envoys" && arg2 != "" {
 			if n := a.nationByID(arg2); n != nil && !n.IsPlayer {
 				a.envoyID = arg2
 				a.sub = "audience"
 			}
+		} else if a.door != "envoys" {
+			a.envoyID = ""
 		}
+	case "march_against":
+		a.clearStaleFeedback()
+		a.overlay = ""
+		a.door = "marshal"
+		a.sub = "campaigns"
+		a.envoyID = ""
+		a.camp.TargetID = arg
+		a.camp.TransitID = ""
+		a.camp.ForcePassage = false
+		a.ensureValidCampaignDraft()
 	case "sub":
+		a.clearStaleFeedback()
 		a.sub = arg
 	case "envoy_select":
+		a.clearStaleFeedback()
 		a.envoyID = arg
 		a.sub = "audience"
 		a.thirdPartyID = ""
@@ -294,8 +400,10 @@ func (a *App) Dispatch(action, arg, arg2 string) {
 		a.thirdPartyID = arg
 	case "toggle_brief_all":
 		a.briefAll = !a.briefAll
-	case "summary_tab":
-		a.summaryTab = arg
+	case "summary_battle_pic":
+		if v, err := strconv.Atoi(arg); err == nil && v >= 0 {
+			a.battlePicIdx = v
+		}
 	case "return_title":
 		a.Session.Close()
 		a.door = ""
@@ -303,6 +411,7 @@ func (a *App) Dispatch(action, arg, arg2 string) {
 		a.envoyID = ""
 		a.overlay = ""
 		a.saveFilename = ""
+		a.dirty = false
 		a.Refresh()
 
 	// --- Title & Setup ---
@@ -327,6 +436,7 @@ func (a *App) Dispatch(action, arg, arg2 string) {
 		a.door = ""
 		a.sub = ""
 		a.saveFilename = ""
+		a.dirty = true
 		a.syncAfterState()
 	case "load_save":
 		_ = a.LoadSaveFile(arg)
@@ -338,12 +448,16 @@ func (a *App) Dispatch(action, arg, arg2 string) {
 		a.state = a.Session.SaveGame(a.saveFilename)
 		a.syncAfterState()
 		if a.state.Feedback != nil && a.state.Feedback.OK {
+			a.dirty = false
 			a.overlay = ""
 		}
 
 	// --- Domestic & Steward ---
 	case "policy":
 		a.state = a.Session.SetDomesticPolicy(arg, arg2)
+		if a.state.Feedback != nil && a.state.Feedback.OK {
+			a.dirty = true
+		}
 		a.syncAfterState()
 	case "domestic":
 		if arg2 != "" {
@@ -351,30 +465,67 @@ func (a *App) Dispatch(action, arg, arg2 string) {
 		} else {
 			a.state = a.Session.DomesticAction(arg)
 		}
+		if a.state.Feedback != nil && a.state.Feedback.OK {
+			a.dirty = true
+		}
 		a.syncAfterState()
 	case "buy_grain":
 		if v, err := strconv.ParseFloat(arg, 64); err == nil {
 			a.state = a.Session.BuyGrain(v)
+			if a.state.Feedback != nil && a.state.Feedback.OK {
+				a.dirty = true
+			}
 			a.syncAfterState()
 		}
 	case "sell_grain":
 		if v, err := strconv.ParseFloat(arg, 64); err == nil {
 			a.state = a.Session.SellGrain(v)
+			if a.state.Feedback != nil && a.state.Feedback.OK {
+				a.dirty = true
+			}
 			a.syncAfterState()
 		}
 
 	// --- Scholars ---
 	case "tech_focus":
 		a.state = a.Session.SetTech(arg, "")
+		if a.state.Feedback != nil && a.state.Feedback.OK {
+			a.dirty = true
+		}
 		a.syncAfterState()
 	case "tech_patronage":
 		a.state = a.Session.SetTech("", arg)
+		if a.state.Feedback != nil && a.state.Feedback.OK {
+			a.dirty = true
+		}
 		a.syncAfterState()
 
 	// --- Military & Campaigns ---
 	case "military":
+		if arg == "recall_campaign" || arg == "reform" {
+			key := arg + ":" + arg2
+			if a.armedAction != key {
+				a.armedAction = key
+				if arg == "recall_campaign" {
+					a.lastInfoBanner = "Click 'Confirm Recall' again to abandon this campaign and bring the army home."
+				} else {
+					a.lastInfoBanner = "Click 'Confirm Military Reform' again to begin the multi-year reform (cannot be undone)."
+				}
+				return
+			}
+		}
+		a.armedAction = ""
 		amt, _ := strconv.Atoi(arg2)
-		a.state = a.Session.MilitaryAction(arg, amt, arg2)
+		strVal := arg2
+		if arg == "raise_militia" {
+			// Session.MilitaryAction treats non-empty strVal as objective; pass "" so the engine
+			// resolves the active invasion objective automatically.
+			strVal = ""
+		}
+		a.state = a.Session.MilitaryAction(arg, amt, strVal)
+		if a.state.Feedback != nil && a.state.Feedback.OK {
+			a.dirty = true
+		}
 		a.syncAfterState()
 	case "camp_target":
 		a.camp.TargetID = arg
@@ -383,11 +534,14 @@ func (a *App) Dispatch(action, arg, arg2 string) {
 		a.ensureValidCampaignDraft()
 	case "camp_transit":
 		a.camp.TransitID = arg
+		a.ensureValidCampaignDraft()
 	case "camp_objective":
 		a.camp.Objective = arg
+		a.ensureValidCampaignDraft()
 	case "camp_troops":
 		if v, err := strconv.Atoi(arg); err == nil {
 			a.camp.Troops = v
+			a.ensureValidCampaignDraft()
 		}
 	case "camp_fleet":
 		if v, err := strconv.Atoi(arg); err == nil {
@@ -407,23 +561,36 @@ func (a *App) Dispatch(action, arg, arg2 string) {
 			a.camp.TransitID,
 			a.camp.ForcePassage,
 		)
+		if a.state.Feedback != nil && a.state.Feedback.OK {
+			a.dirty = true
+		}
 		a.syncAfterState()
 
 	// --- Diplomacy, Prisoners, Covert ---
 	case "diplomacy":
-		if arg2 == "declare_war" {
-			key := "war:" + arg
+		if arg2 == "declare_war" || arg2 == "cancel_trade" {
+			key := arg2 + ":" + arg
 			if a.armedAction != key {
 				a.armedAction = key
-				a.lastInfoBanner = "Click 'Confirm Declaration of War' again to commit the realm to open war."
+				if arg2 == "declare_war" {
+					a.lastInfoBanner = "Click 'CONFIRM DECLARATION OF WAR' again to commit the realm to open war."
+				} else {
+					a.lastInfoBanner = "Click 'CONFIRM END TRADE PACT' again to halt trade convoys and cool relations."
+				}
 				return
 			}
-			a.armedAction = ""
 		}
+		a.armedAction = ""
 		a.state = a.Session.DiplomacyAction(arg, arg2)
+		if a.state.Feedback != nil && a.state.Feedback.OK {
+			a.dirty = true
+		}
 		a.syncAfterState()
 	case "prisoner_exchange":
 		a.state = a.Session.PrisonerExchange(arg, arg2)
+		if a.state.Feedback != nil && a.state.Feedback.OK {
+			a.dirty = true
+		}
 		a.syncAfterState()
 	case "covert":
 		tp := a.thirdPartyID
@@ -431,26 +598,44 @@ func (a *App) Dispatch(action, arg, arg2 string) {
 			tp = ""
 		}
 		a.state = a.Session.CovertAction(arg, arg2, tp)
+		if a.state.Feedback != nil && a.state.Feedback.OK {
+			a.dirty = true
+		}
 		a.syncAfterState()
 
 	// --- Temple & Religion ---
 	case "religion":
+		if arg == "adopt" {
+			key := "adopt:" + arg2
+			if a.armedAction != key {
+				a.armedAction = key
+				a.lastInfoBanner = "Click 'CONFIRM ADOPT STATE FAITH' again — changing the state religion causes major upheaval."
+				return
+			}
+		}
+		a.armedAction = ""
 		accept := arg2 == "accept"
 		a.state = a.Session.ReligionAction(arg, arg2, accept)
+		if a.state.Feedback != nil && a.state.Feedback.OK {
+			a.dirty = true
+		}
 		a.syncAfterState()
 
 	// --- Turn Flow ---
 	case "end_year":
 		a.overlay = ""
-		a.summaryTab = "story"
+		a.battlePicIdx = 0
+		a.dirty = true
 		a.state = a.Session.EndYear()
 		a.syncAfterState()
 	case "field_camp":
 		a.overlay = ""
-		a.summaryTab = "story"
+		a.battlePicIdx = 0
+		a.dirty = true
 		a.state = a.Session.FieldCampChoice(arg)
 		a.syncAfterState()
 	case "prompt_bool":
+		a.dirty = true
 		a.state = a.Session.RespondPrompt(arg == "true", 0, "")
 		a.syncAfterState()
 	case "prompt_militia_input":
@@ -460,20 +645,44 @@ func (a *App) Dispatch(action, arg, arg2 string) {
 		if arg == "input" {
 			amt, _ = strconv.Atoi(strings.TrimSpace(a.militiaInput))
 		}
+		a.dirty = true
 		a.state = a.Session.RespondPrompt(amt >= 200, amt, "")
 		a.syncAfterState()
 	case "prompt_tactic":
+		a.dirty = true
 		a.state = a.Session.RespondPrompt(false, 0, arg)
 		a.syncAfterState()
 	case "continue_summary":
 		a.overlay = ""
+		a.battlePicIdx = 0
 		a.state = a.Session.ContinueAfterSummary()
 		a.syncAfterState()
 	case "endless_mode":
 		a.overlay = ""
+		a.dirty = true
 		a.state = a.Session.EnableEndlessMode()
 		a.syncAfterState()
 	}
+}
+
+func normalizeDoorPage(door, page string) string {
+	switch door {
+	case "marshal":
+		if page == "field" || page == "campaign" {
+			return "campaigns"
+		}
+		if page == "muster" || page == "mounted" {
+			return "forces"
+		}
+		if page == "militia" {
+			return "readiness"
+		}
+	case "steward":
+		if page == "works_projects" {
+			return "works"
+		}
+	}
+	return page
 }
 
 func (a *App) handleBack() {

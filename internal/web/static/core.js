@@ -208,6 +208,7 @@ window.K = (() => {
     const prev = state.ui;
     state.ui = data;
     state.armed = null;
+    state.counsel = null; // Any order or new year may change troop counts, treaties, or enemy strength.
     if (data.catalogs) state.catalogs = data.catalogs;
     if (data.phase === "title") state.games = data.games || [];
 
@@ -529,7 +530,13 @@ window.K = (() => {
     if (state.ui) state.ui.feedback = null;
     render();
   };
-  actions.closeOverlay = () => { state.overlay = null; state.overlayParent = null; state.armed = null; render(); };
+  actions.closeOverlay = () => {
+    state.overlay = null;
+    state.overlayParent = null;
+    state.armed = null;
+    if (state.ui) state.ui.feedback = null;
+    render();
+  };
   actions.door = (d) => {
     state.door = d.a || null;
     state.sub = d.b || null;

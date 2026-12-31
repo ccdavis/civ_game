@@ -1772,3 +1772,15 @@ func TestMarchingThroughNowhereIsRefused(t *testing.T) {
 		t.Fatal("no plan came to the point of choosing a road")
 	}
 }
+
+func TestLaunchPlayerCampaignRejectsInvalidObjective(t *testing.T) {
+	w, err := CreateNewWorld("orestia", "roman", 42, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "conquer_province", "conquer_capital", "naval_blockade", "bogus"} {
+		if ok, msg := LaunchPlayerCampaign(w, "kratos", bad, 2000, 0, false, "", false); ok {
+			t.Fatalf("expected LaunchPlayerCampaign to reject invalid objective %q, got ok=true (%s)", bad, msg)
+		}
+	}
+}

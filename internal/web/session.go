@@ -1314,9 +1314,11 @@ func buildPlayerSnapshot(w *game.WorldState, p *game.Nation) *PlayerSnapshot {
 
 	locLabel := fmt.Sprintf("In Capital (%s)", p.Capital)
 	if p.RulerLocation == "returning" {
-		locLabel = "Returning to Capital (Deputy Governing)"
+		locLabel = fmt.Sprintf("Returning to Capital (%s Governing)", p.Deputy.Titled())
+	} else if rulerCamp != nil {
+		locLabel = fmt.Sprintf("On Campaign against %s (%s Governing %s)", rulerCamp.DefenderName, p.Deputy.Titled(), p.Capital)
 	} else if p.RulerLocation != "capital" {
-		locLabel = fmt.Sprintf("On Campaign [%s] (Deputy Governing %s)", p.RulerLocation, p.Capital)
+		locLabel = fmt.Sprintf("On Campaign (%s Governing %s)", p.Deputy.Titled(), p.Capital)
 	}
 
 	reformID, reformName := "", ""
