@@ -3,7 +3,7 @@ unit KChron;
 
 interface
 
-uses KFixed, KCore, KStrPool, KTypes, KData, KModels, KRelig, KEcon, KWorks, KMil1;
+uses KFixed, KCore, KStrPool, KTypes, KData, KModels, KRelig, KEcon, KWorks, KMil1, KSound;
 
 type
   TYearStart = record
@@ -15,6 +15,8 @@ type
     Troops: TTroops;
     Provinces: Byte;
     Prestige: TFixed;
+    CollapseStage: TCollapseStage;
+    TechSum: Word;
   end;
 
 procedure CaptureYearStart(p: PNation; var snap: TYearStart);
@@ -34,6 +36,8 @@ begin
   snap.Troops := p^.StandingTroops;
   snap.Provinces := p^.Provinces;
   snap.Prestige := p^.Prestige;
+  snap.CollapseStage := p^.Greer.CollapseStage;
+  snap.TechSum := p^.Tech.Agronomy + p^.Tech.Mechanics + p^.Tech.Civic + p^.Tech.Philosophy;
 end;
 
 function StageLabel(st: TCollapseStage): string;
@@ -216,7 +220,28 @@ var
   i: Integer;
   dTreas, dGrain, dPop, dCap, dStab: TFixed;
   dTroops: TTroops;
+  curTech: Word;
+  pWon, pLost: Boolean;
 begin
+  pWon := False; pLost := False;
+  for i := 0 to Integer(sum.BattleCount) - 1 do
+  begin
+    if (sum.Battles[i].Attacker = p^.Id) or (sum.Battles[i].Defender = p^.Id) then
+    begin
+      if ((sum.Battles[i].Attacker = p^.Id) and (brWinnerAtk in sum.Battles[i].Flags)) or
+         ((sum.Battles[i].Defender = p^.Id) and (not (brWinnerAtk in sum.Battles[i].Flags))) then
+        pWon := True
+      else
+        pLost := True;
+    end;
+  end;
+  curTech := p^.Tech.Agronomy + p^.Tech.Mechanics + p^.Tech.Civic + p^.Tech.Philosophy;
+  if pWon then SfxVictory
+  else if pLost then SfxDefeat
+  else if (p^.Greer.CollapseStage > before.CollapseStage) or (not p^.IsAlive) then SfxCalamity
+  else if curTech > before.TechSum then SfxBreakthrough
+  else SfxNewYear;
+
   WriteLn;
   WriteLn(RepCh('=', 78));
   WriteLn(PS('  YEAR '), sum.Year, PS(' CHRONICLE -- '), UpperStr(NationName(p^.Id)));
@@ -295,6 +320,7 @@ var
   shortNm: string;
 begin
   p := w^.Nations[w^.Core.PlayerId];
+  if p^.IsAlive then SfxVictory else SfxDefeat;
   WriteLn;
   WriteLn(RepCh('=', 78));
   WriteLn(PS('  THE CHRONICLE CONCLUDES -- YEAR '), w^.Core.Year);

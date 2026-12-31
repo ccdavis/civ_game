@@ -4,7 +4,7 @@ unit KCliMil;
 interface
 
 uses KFixed, KCore, KStrPool, KTypes, KData, KProse, KModels, KEcon,
-     KMil1, KMil2, KMil3, KPol, KArtMap, KCliBase;
+     KMil1, KMil2, KMil3, KPol, KArtMap, KCliBase, KGfx, KSound;
 
 procedure MenuMilitary(w: PWorld; p: PNation);
 procedure MenuDiplomacy(w: PWorld; p: PNation);
@@ -369,6 +369,11 @@ end;
 
 function CbVisitPrompt(const ev: TBattleEvent; camp: PCampaign): Boolean;
 begin
+  SfxBattle;
+  if GfxAvailable then
+    GfxShowArt(GFX_SC_CAMP, 'URGENT FIELD DISPATCH',
+               NationShort(ev.Attacker) + ' vs ' + NationShort(ev.Defender),
+               'Ride out to take tactical command?');
   WriteLn(PS('  URGENT DISPATCH: '), ev.Desc);
   if gVerbose then
     PWL('  If you ride out to take command, your general directs Round 1 and you choose'#10 +
@@ -383,6 +388,11 @@ end;
 
 function CbTransit(atk, tgt: TNationId; troops: TTroops; canGoAround: Boolean): Boolean;
 begin
+  SfxEnvoy;
+  if GfxAvailable then
+    GfxShowArt(GFX_SC_MARCH, 'FOREIGN PASSAGE REQUEST',
+               NationShort(atk) + ' marching on ' + NationShort(tgt),
+               FmtComma(troops) + ' troops at the frontier');
   Hr('*', 78);
   WriteLn(PS('  *** FOREIGN PASSAGE REQUEST: '), NationName(atk), ' (', FmtComma(troops),
           PS(' troops) asks passage to invade '), NationName(tgt), ' ***');
@@ -400,6 +410,10 @@ var
   raw: string;
   v: LongInt;
 begin
+  SfxBattle;
+  if GfxAvailable then
+    GfxShowArt(GFX_SC_MUSTER, 'EMERGENCY HOME MILITIA', cap.Summary,
+               'Citizens arm for the defense of the realm');
   Hr('*', 78);
   WriteLn(PS('  *** EMERGENCY HOME MILITIA CALL-UP ('), cap.Summary, ') ***');
   if gVerbose then
@@ -414,6 +428,10 @@ end;
 
 function CbEnvoy(const pr: TEnvoyProposal): Boolean;
 begin
+  SfxEnvoy;
+  if GfxAvailable then
+    GfxShowArt(GFX_SC_ENVOYS, UpperStr(pr.Title), NationName(pr.FromNat),
+               'Foreign envoys await your reply');
   Hr('*', 78);
   WriteLn('  *** ', UpperStr(pr.Title), ' ***');
   WriteLn('  ', pr.Text);

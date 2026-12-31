@@ -1,0 +1,888 @@
+{$I KDefs.inc}
+unit KGuiDoor;
+
+{ Persistent 320x200 graphical screens for the 5 Council Doors (Steward,
+  Scholars, Marshal, Envoys, Temple) plus Briefing, Ledger, Chronicle & Art. }
+
+interface
+
+uses KFixed, KCore, KStrPool, KTypes, KData, KProse, KProvs, KModels,
+     KRelig, KEcon, KWorks, KMil1, KMil2, KMil3, KPol, KGfx, KSound, KGuiCore;
+
+procedure GuiDoorSteward(w: PWorld; p: PNation);
+procedure GuiDoorScholars(w: PWorld; p: PNation);
+procedure GuiDoorMarshal(w: PWorld; p: PNation);
+procedure GuiDoorEnvoys(w: PWorld; p: PNation; directTgt: TNationId);
+procedure GuiDoorTemple(w: PWorld; p: PNation);
+
+procedure GuiShowBriefing(w: PWorld; p: PNation);
+procedure GuiShowLedger(w: PWorld; p: PNation);
+procedure GuiShowChronicle(w: PWorld; p: PNation);
+procedure GuiShowArtGallery(w: PWorld; p: PNation);
+
+implementation
+
+procedure ShowStatusMsg(var lastOk: Boolean; var lastMsg: string; ok: Boolean; const msg: string);
+begin
+  lastOk := ok;
+  lastMsg := msg;
+  if ok then SfxClick;
+end;
+
+{ ---- Door 1: The Steward (Domestic Policy, Public Works, Captives) ---- }
+
+procedure GuiDoorWorks(w: PWorld; p: PNation);
+var
+  ch: Char;
+  q: TWorkQuote;
+  pts, coin, timb: TFixed;
+  msg, lastMsg: string;
+  lastOk: Boolean;
+  k: TWorkKind;
+begin
+  lastMsg := ''; lastOk := True;
+  repeat
+    GuiDrawScene(GuiCityArtId(p), w, p);
+    QuoteRepairs(p, w, pts, coin, timb);
+    GfxText57(4, 119, 'PUBLIC WORKS  |  Capital: ' + FmtFx1(p^.Greer.Capital) +
+              '  Maint: ' + FmtFx1(p^.Greer.LastMaintenance), 14);
+    GfxText57(4, 128, 'Roads:' + FmtFx0(p^.Greer.Works[wkRoads]) +
+              ' Canals:' + FmtFx0(p^.Greer.Works[wkCanals]) +
+              ' Aqued:' + FmtFx0(p^.Greer.Works[wkAqueducts]) +
+              ' Harb:' + FmtFx0(p^.Greer.Works[wkHarbors]), 15);
+    GfxText57(4, 138, '[1] Stance: ' + CapStanceName(p^.Policy.CapitalStance), 11);
+    GfxText57(160, 138, '[2] Focus: ' + WorksFocusName(p^.Policy.WorksFocus), 11);
+    GfxText57(4, 148, '[3] Commission Major Public Work (1/yr)', 15);
+    GfxText57(4, 158, '[4] Fund Repairs (' + FmtFx0(coin) + 'c -> -' + FmtFx1(pts) + ' maint)', 15);
+    if Length(lastMsg) > 0 then GuiToast(lastOk, lastMsg);
+    GuiFootBar('[1-4] Order   [0/Esc] Back to Steward');
+
+    ch := GuiReadChoice;
+    if (ch = '0') or (ch = #27) or (ch = 'q') then Break
+    else if ch = '1' then
+    begin
+      p^.Policy.CapitalStance := TCapitalStance((Ord(p^.Policy.CapitalStance) + 1) mod 3);
+      ShowStatusMsg(lastOk, lastMsg, True, 'Stance -> ' + CapStanceName(p^.Policy.CapitalStance));
+    end
+    else if ch = '2' then
+    begin
+      p^.Policy.WorksFocus := TWorksFocus((Ord(p^.Policy.WorksFocus) + 1) mod 5);
+      ShowStatusMsg(lastOk, lastMsg, True, 'Focus -> ' + WorksFocusName(p^.Policy.WorksFocus));
+    end
+    else if ch = '3' then
+    begin
+      GuiPaneClear;
+      GfxText57(4, 119, 'COMMISSION MAJOR PUBLIC WORK (1/yr):', 14);
+      for k := wkRoads to wkHarbors do
+      begin
+        QuoteCommissionWork(p, w, k, q);
+        GfxText57(4, 130 + Ord(k) * 10, '[' + FmtInt(Ord(k) + 1) + '] ' +
+                  PadR(WorkKindName(k), 10) + ' ' + Copy(q.CostText, 1, 34), 15);
+      end;
+      GuiFootBar('[1-4] Build Work   [Esc] Cancel');
+      ch := GuiReadChoice;
+      if (ch >= '1') and (ch <= '4') then
+        ShowStatusMsg(lastOk, lastMsg, CommissionPublicWork(p, w, TWorkKind(Ord(ch) - Ord('1')), msg), msg);
+    end
+    else if ch = '4' then
+      ShowStatusMsg(lastOk, lastMsg, PayForRepairs(p, w, msg), msg);
+  until False;
+end;
+
+procedure GuiDoorCaptives(w: PWorld; p: PNation);
+var
+  ch: Char;
+  hMil, eMil: TTroops;
+  hCiv, eCiv, fTot, fEl, fRest, freedK, leftK: TFixed;
+  lastMsg: string;
+  lastOk: Boolean;
+begin
+  lastMsg := ''; lastOk := True;
+  repeat
+    HeldPrisonerCounts(p, hMil, hCiv);
+    EligiblePrisonerCounts(p, eMil, eCiv);
+    ForeignSlaveCounts(p, fTot, fEl, fRest);
+    GuiDrawScene(GuiCityArtId(p), w, p);
+    GfxText57(4, 119, 'CAPTIVES & SLAVERY  |  Policy: ' + CaptivePolName(p^.Policy.CaptivePolicy), 14);
+    GfxText57(4, 128, 'Held: ' + FmtComma(hMil) + ' mil, ' + FmtFx1(hCiv) + 'k civ (Elig ' +
+              FmtComma(eMil) + '/' + FmtFx1(eCiv) + 'k)', 15);
+    GfxText57(4, 137, 'Foreign Slaves: ' + FmtFx1(fTot) + 'k (Restive ' + FmtFx1(fRest) +
+              'k, Elig ' + FmtFx1(fEl) + 'k)', 7);
+    GfxText57(4, 148, '[1] Cycle Policy      [3] Free Elig. Prisoners', 11);
+    GfxText57(4, 158, '[2] Enslave Held      [4] Manumit Elig. Slaves', 11);
+    if Length(lastMsg) > 0 then GuiToast(lastOk, lastMsg);
+    GuiFootBar('[1-4] Action   [0/Esc] Back to Steward');
+
+    ch := GuiReadChoice;
+    if (ch = '0') or (ch = #27) or (ch = 'q') then Break
+    else if ch = '1' then
+    begin
+      p^.Policy.CaptivePolicy := TCaptivePol((Ord(p^.Policy.CaptivePolicy) + 1) mod 4);
+      ShowStatusMsg(lastOk, lastMsg, True, 'Policy -> ' + CaptivePolName(p^.Policy.CaptivePolicy));
+    end
+    else if ch = '2' then
+    begin
+      EnslaveHeldPrisoners(w, p^.Id, hMil, hCiv);
+      ShowStatusMsg(lastOk, lastMsg, True, 'Enslaved ' + FmtComma(hMil) + ' mil & ' + FmtFx1(hCiv) + 'k civ.');
+    end
+    else if ch = '3' then
+    begin
+      FreeEligiblePrisoners(w, p^.Id, eMil, eCiv, freedK);
+      ShowStatusMsg(lastOk, lastMsg, True, 'Freed ' + FmtFx1(freedK) + 'k eligible prisoners.');
+    end
+    else if ch = '4' then
+    begin
+      ManumitForeignSlaves(w, p^.Id, FX_HALF, freedK, leftK);
+      ShowStatusMsg(lastOk, lastMsg, True, 'Manumitted ' + FmtFx1(freedK) + 'k foreign slaves.');
+    end;
+  until False;
+end;
+
+procedure GuiDoorSteward(w: PWorld; p: PNation);
+var
+  ch: Char;
+  msg, lastMsg: string;
+  lastOk: Boolean;
+  amt: TFixed;
+begin
+  lastMsg := ''; lastOk := True;
+  repeat
+    GuiDrawScene(GuiCityArtId(p), w, p);
+    GfxText57(4, 119, 'THE STEWARD -- Domestic Policy & Granaries', 14);
+    GfxText57(4, 129, '[1] Tax: ' + PadR(TaxName(p^.Policy.TaxLevel), 12) +
+              ' [6] Grain (' + FmtFx2(GrainPrice(p, w)) + '/k)', 15);
+    GfxText57(4, 139, '[2] Land: ' + PadR(Copy(LandPolName(p^.Policy.LandPolicy), 1, 11), 11) +
+              ' [7] Build Granary (55c)', 15);
+    GfxText57(4, 149, '[3] Public Works      [8] Invest Agri (50c)', 11);
+    GfxText57(4, 159, '[4] Slv: ' + PadR(Copy(SlaveryName(p^.Policy.SlaveryPolicy), 1, 12), 12) +
+              ' [9] Civic Festival (35c)', 15);
+    GfxText57(4, 169, '[5] Coin: ' + PadR(Copy(CoinPolName(p^.Policy.CoinPolicy), 1, 11), 11) +
+              ' [C] War Captives', 15);
+    if Length(lastMsg) > 0 then GuiToast(lastOk, lastMsg);
+    GuiFootBar('[1-9/C] Cycle/Order   [0/Esc] Back to Hall');
+
+    ch := GuiReadChoice;
+    if (ch = '0') or (ch = #27) or (ch = 'q') then Break
+    else if ch = '1' then
+    begin
+      p^.Policy.TaxLevel := TTaxLevel((Ord(p^.Policy.TaxLevel) + 1) mod 4);
+      ShowStatusMsg(lastOk, lastMsg, True, 'Tax -> ' + TaxName(p^.Policy.TaxLevel));
+    end
+    else if ch = '2' then
+    begin
+      p^.Policy.LandPolicy := TLandPolicy((Ord(p^.Policy.LandPolicy) + 1) mod 5);
+      ShowStatusMsg(lastOk, lastMsg, True, 'Land -> ' + LandPolName(p^.Policy.LandPolicy));
+    end
+    else if ch = '3' then GuiDoorWorks(w, p)
+    else if ch = '4' then
+    begin
+      p^.Policy.SlaveryPolicy := TSlaveryPol((Ord(p^.Policy.SlaveryPolicy) + 1) mod 3);
+      ShowStatusMsg(lastOk, lastMsg, True, 'Slavery -> ' + SlaveryName(p^.Policy.SlaveryPolicy));
+    end
+    else if ch = '5' then
+    begin
+      p^.Policy.CoinPolicy := TCoinPolicy((Ord(p^.Policy.CoinPolicy) + 1) mod 3);
+      ShowStatusMsg(lastOk, lastMsg, True, 'Coinage -> ' + CoinPolName(p^.Policy.CoinPolicy));
+    end
+    else if ch = '6' then
+    begin
+      GfxFillRect(24, 148, 295, 184, GuiBarBgCol);
+      GfxDrawBox(24, 148, 295, 184, 14);
+      GfxText57Center(155, 'GRAIN TRADE (' + FmtFx0(p^.GrainStores) + '/' +
+                      FmtFx0(p^.GranaryCapacity) + 'k stored)', 14);
+      GfxText57Center(168, '[1] Buy Grain   [2] Sell Grain   [Esc] Back', 15);
+      ch := GuiReadChoice;
+      if ch = '1' then
+      begin
+        if GuiPromptFx('Buy how many thousand grain (e.g. 20)?', amt) then
+          ShowStatusMsg(lastOk, lastMsg, BuyGrain(p, w, amt, msg), msg);
+      end
+      else if ch = '2' then
+      begin
+        if GuiPromptFx('Sell how many thousand grain (e.g. 20)?', amt) then
+          ShowStatusMsg(lastOk, lastMsg, SellGrain(p, w, amt, msg), msg);
+      end;
+    end
+    else if ch = '7' then ShowStatusMsg(lastOk, lastMsg, BuildGranaries(p, w, msg), msg)
+    else if ch = '8' then ShowStatusMsg(lastOk, lastMsg, InvestInAgri(p, w, msg), msg)
+    else if ch = '9' then ShowStatusMsg(lastOk, lastMsg, HoldFestival(p, w, msg), msg)
+    else if ch = 'c' then GuiDoorCaptives(w, p);
+  until False;
+end;
+
+{ ---- Door 2: The Scholars (Technology & Patronage) ---- }
+
+procedure GuiDoorScholars(w: PWorld; p: PNation);
+var
+  ch: Char;
+  lastMsg: string;
+  lastOk: Boolean;
+begin
+  lastMsg := ''; lastOk := True;
+  repeat
+    GuiDrawScene(GFX_SC_SCHOLARS, w, p);
+    GfxText57(4, 119, 'THE SCHOLARS -- Invention & Patronage', 14);
+    GfxText57(4, 130, 'Agronomy   Lv.' + FmtInt(p^.Tech.Agronomy) + ' (' +
+              FmtFx0(p^.Tech.AgronomyProg) + '%)   Mechanics Lv.' +
+              FmtInt(p^.Tech.Mechanics) + ' (' + FmtFx0(p^.Tech.MechanicsProg) + '%)', 15);
+    GfxText57(4, 140, 'Civic      Lv.' + FmtInt(p^.Tech.Civic) + ' (' +
+              FmtFx0(p^.Tech.CivicProg) + '%)   Philosoph Lv.' +
+              FmtInt(p^.Tech.Philosophy) + ' (' + FmtFx0(p^.Tech.PhilosophyProg) + '%)', 15);
+    GfxText57(4, 154, '[1] Research Focus: ' + TechFocusName(p^.Tech.Focus), 11);
+    GfxText57(4, 164, '[2] Patronage:      ' + PatronName(p^.Policy.TechPatronage) +
+              ' (' + FmtFx0(PatronageCost(p)) + ' coin/yr)', 11);
+    if Length(lastMsg) > 0 then GuiToast(lastOk, lastMsg);
+    GuiFootBar('[1] Cycle Focus   [2] Cycle Patronage   [0/Esc] Hall');
+
+    ch := GuiReadChoice;
+    if (ch = '0') or (ch = #27) or (ch = 'q') then Break
+    else if ch = '1' then
+    begin
+      p^.Tech.Focus := TTechFocus((Ord(p^.Tech.Focus) + 1) mod 5);
+      ShowStatusMsg(lastOk, lastMsg, True, 'Focus -> ' + TechFocusName(p^.Tech.Focus));
+    end
+    else if ch = '2' then
+    begin
+      p^.Policy.TechPatronage := TTechPatron((Ord(p^.Policy.TechPatronage) + 1) mod 3);
+      ShowStatusMsg(lastOk, lastMsg, True, 'Patronage -> ' + PatronName(p^.Policy.TechPatronage));
+    end;
+  until False;
+end;
+
+{ ---- Door 3: The Marshal (Military, Fleet, Campaigns, Mounted, Reform) ---- }
+
+procedure GuiDoorMounted(w: PWorld; p: PNation);
+var
+  ch: Char;
+  v: LongInt;
+  coin, gr: TFixed;
+  msg, lastMsg: string;
+  lastOk: Boolean;
+begin
+  lastMsg := ''; lastOk := True;
+  repeat
+    QuoteFastCavCost(p, w, 500, coin, gr);
+    GuiDrawScene(GFX_SC_MARCH, w, p);
+    GfxText57(4, 119, 'MOUNTED ARMS -- Cavalry & War Chariots', 14);
+    GfxText57(4, 130, 'Fast Cavalry: ' + FmtComma(p^.FastCavalry) + ' / ' +
+              FmtComma(MaxFastCavalry(p, w)) + '  (500 = ' + FmtFx0(coin) + 'c, ' + FmtFx1(gr) + 'k)', 15);
+    GfxText57(4, 140, 'War Chariots: ' + FmtInt(p^.Chariots) + ' / ' + FmtInt(MaxChariots(p)), 15);
+    GfxText57(4, 152, '[1] Recruit Cavalry      [3] Build Chariots', 11);
+    GfxText57(4, 162, '[2] Disband Cavalry      [4] Retire Chariots', 11);
+    if Length(lastMsg) > 0 then GuiToast(lastOk, lastMsg);
+    GuiFootBar('[1-4] Order   [0/Esc] Back to Marshal');
+    ch := GuiReadChoice;
+    if (ch = '0') or (ch = #27) or (ch = 'q') then Break
+    else if ch = '1' then
+    begin
+      if GuiPromptNum('Recruit how many horsemen?', v) then
+        ShowStatusMsg(lastOk, lastMsg, RecruitFastCav(p, w, v, msg), msg);
+    end
+    else if ch = '2' then
+    begin
+      if GuiPromptNum('Disband how many horsemen?', v) then
+        ShowStatusMsg(lastOk, lastMsg, DisbandFastCav(p, w, v, msg), msg);
+    end
+    else if ch = '3' then
+    begin
+      if GuiPromptNum('Build how many war-chariots?', v) then
+        ShowStatusMsg(lastOk, lastMsg, BuildChariots(p, w, Integer(v), msg), msg);
+    end
+    else if ch = '4' then
+    begin
+      if GuiPromptNum('Retire how many war-chariots?', v) then
+        ShowStatusMsg(lastOk, lastMsg, DisbandChariots(p, w, Integer(v), msg), msg);
+    end;
+  until False;
+end;
+
+function GuiPickTargetNation(w: PWorld; p: PNation; const title: string;
+                             var tgt: TNationId): Boolean;
+var
+  tgts: array[TNationIdx] of TNationId;
+  cnt, i: Integer;
+  st: string;
+  ch: Char;
+begin
+  GuiPickTargetNation := False;
+  tgt := NAT_NONE;
+  cnt := 0;
+  GuiPaneClear;
+  GfxText57(4, 119, title, 14);
+  for i := 0 to NATION_COUNT - 1 do
+    if (i <> p^.Id) and w^.Nations[i]^.IsAlive then
+    begin
+      tgts[cnt] := TNationId(i);
+      st := '';
+      if w^.AtWar(p^.Id, TNationId(i)) then st := st + ' WAR';
+      if w^.IsAllied(p^.Id, TNationId(i)) then st := st + ' ALLY';
+      if w^.HasTrade(p^.Id, TNationId(i)) then st := st + ' TRD';
+      GfxText57(4, 129 + cnt * 9, '[' + FmtInt(cnt + 1) + '] ' +
+                PadR(NationShort(TNationId(i)), 12) + ' Rel:' +
+                PadL(FmtSigned(w^.Core.Relations[p^.Id, i]), 4) +
+                ' Arm:' + PadL(FmtComma(w^.Nations[i]^.StandingTroops), 6) + st, 15);
+      Inc(cnt);
+    end;
+  GuiFootBar('[1-' + FmtInt(cnt) + '] Select Realm   [Esc] Cancel');
+  ch := GuiReadChoice;
+  if (ch >= '1') and (Ord(ch) - Ord('1') < cnt) then
+  begin
+    tgt := tgts[Ord(ch) - Ord('1')];
+    GuiPickTargetNation := True;
+  end;
+end;
+
+procedure GuiLaunchCampaign(w: PWorld; p: PNation; var lastOk: Boolean; var lastMsg: string);
+var
+  tgt: TNationId;
+  ch: Char;
+  obj: TObjective;
+  troops, availT, fv: LongInt;
+  availF, fleet: TFleetCount;
+  rulerGoes, forcePass, isFr: Boolean;
+  route: TRouteInfo;
+  cns: TCounsel;
+  msg: string;
+  used: Integer;
+begin
+  GuiDrawScene(GFX_SC_MARCH, w, p);
+  if not GuiPickTargetNation(w, p, 'LAUNCH CAMPAIGN -- Select Target:', tgt) then Exit;
+
+  GuiPaneClear;
+  GfxText57(4, 119, 'OBJECTIVE AGAINST ' + UpperStr(NationShort(tgt)) + ':', 14);
+  GfxText57(4, 132, '[1] Raid Frontier      [3] Besiege Capital', 15);
+  GfxText57(4, 144, '[2] Conquer Border     [4] Subjugate Realm', 15);
+  GuiFootBar('[1-4] Objective   [Esc] Cancel');
+  ch := GuiReadChoice;
+  if (ch < '1') or (ch > '4') then Exit;
+  obj := TObjective(Ord(ch) - Ord('1'));
+
+  availT := HomeTroops(w, p^.Id);
+  availF := HomeFleet(w, p^.Id);
+  if not GuiPromptNum('Commit troops (home: ' + FmtComma(availT) + '):', troops) then Exit;
+
+  CampaignRoute(w, p^.Id, tgt, obj, NAT_NONE, route, isFr);
+  fleet := 0;
+  if GoesBySea(route, obj) then
+  begin
+    if GuiPromptNum('Warships (need ' + FmtInt(ShipsNeeded(troops)) + ', have ' +
+                    FmtInt(availF) + '):', fv) and (fv >= 0) then
+      fleet := TFleetCount(fv)
+    else
+      fleet := TFleetCount(MinI(availF, ShipsNeeded(troops)));
+  end;
+  rulerGoes := GuiConfirm('Lead this host personally as Ruler?');
+
+  CampaignCounsel(w, tgt, obj, NAT_NONE, troops, fleet, rulerGoes, cns);
+  GuiPaneClear;
+  GfxText57(4, 119, 'MARSHAL COUNSEL [' + cns.Verdict + ']:', 14);
+  GfxWrapText(4, 130, GUI_COLS, 4, cns.Text, 15, used);
+  GuiFootBar('[Y] Launch Host   [N/Esc] Cancel');
+  if GuiReadChoice <> 'y' then Exit;
+  forcePass := False;
+  ShowStatusMsg(lastOk, lastMsg,
+                LaunchPlayerCampaign(w, tgt, obj, troops, fleet, rulerGoes, NAT_NONE, forcePass, msg),
+                msg);
+end;
+
+procedure GuiDoorMarshal(w: PWorld; p: PNation);
+var
+  ch: Char;
+  v, availT: LongInt;
+  i, cnt: Integer;
+  cp: Byte;
+  nm, tr, msg, lastMsg: string;
+  lastOk: Boolean;
+  blk: TNavalBlockadeInfo;
+  campIdx: array[0..4] of Integer;
+begin
+  lastMsg := ''; lastOk := True;
+  repeat
+    availT := HomeTroops(w, p^.Id);
+    GetNavalBlockadeInfo(p, w, blk);
+    GuiDrawScene(GFX_SC_MUSTER, w, p);
+    GfxText57(4, 119, 'THE MARSHAL  |  ' + DocName(p^.Doctrine) + ' (' +
+              ServiceTermName(p^.ServiceTerm) + ')', 14);
+    GfxText57(4, 128, 'Troops:' + FmtComma(p^.StandingTroops) + ' (Home ' + FmtComma(availT) +
+              ') Trn:' + FmtFx0(p^.ArmyTraining) + ' Fl:' + FmtInt(p^.Fleet) +
+              ' Frt:' + FmtFx0(p^.Fortifications), 15);
+    if blk.Severity >= FxPct(15) then
+      GfxText57(4, 137, 'BLOCKADED by ' + NationShort(blk.Blockader) + '! [B] Break Blockade', 12)
+    else
+      GfxText57(4, 137, 'Gen: ' + p^.General.Off.Name + ' (Sk ' +
+                FmtInt(p^.General.Off.Competence) + ', Loy ' +
+                FmtFx0(p^.General.Off.Loyalty) + ')', 7);
+    GfxText57(4, 147, '[1] Recruit  [4] Drill/Fort [7] Officers [M] Mount', 11);
+    GfxText57(4, 157, '[2] Disband  [5] Campaign   [8] Recall', 11);
+    GfxText57(4, 167, '[3] Warships [6] Reform     [9] Term', 11);
+    if Length(lastMsg) > 0 then GuiToast(lastOk, lastMsg);
+    GuiFootBar('[1-9/M/B] Military Order   [0/Esc] Back to Hall');
+
+    ch := GuiReadChoice;
+    if (ch = '0') or (ch = #27) or (ch = 'q') then Break
+    else if ch = '1' then
+    begin
+      if GuiPromptNum('Recruit how many troops?', v) then
+        ShowStatusMsg(lastOk, lastMsg, RecruitTroops(p, v, msg), msg);
+    end
+    else if ch = '2' then
+    begin
+      if GuiPromptNum('Disband how many troops?', v) then
+        ShowStatusMsg(lastOk, lastMsg, DisbandTroops(p, w, v, msg), msg);
+    end
+    else if ch = '3' then
+    begin
+      if GuiPromptNum('Build how many warships (14c each)?', v) then
+        ShowStatusMsg(lastOk, lastMsg, BuildWarships(p, Integer(v), w, msg), msg);
+    end
+    else if ch = '4' then
+    begin
+      GfxFillRect(24, 148, 295, 184, GuiBarBgCol);
+      GfxDrawBox(24, 148, 295, 184, 14);
+      GfxText57Center(156, '[1] Drill Army (35c)   [2] Fortify (55c)', 15);
+      GfxText57Center(170, '[Esc] Cancel', 11);
+      ch := GuiReadChoice;
+      if ch = '1' then ShowStatusMsg(lastOk, lastMsg, DrillArmy(p, w, msg), msg)
+      else if ch = '2' then ShowStatusMsg(lastOk, lastMsg, StrengthenForts(p, w, msg), msg);
+    end
+    else if ch = '5' then GuiLaunchCampaign(w, p, lastOk, lastMsg)
+    else if ch = '6' then
+    begin
+      GuiPaneClear;
+      GfxText57(4, 119, 'REFORM TOWARD DOCTRINE (1-7):', 14);
+      for i := 0 to DOCTRINE_COUNT - 1 do
+        GfxText57(4 + (i div 4) * 158, 130 + (i mod 4) * 11,
+                  '[' + FmtInt(i + 1) + '] ' + Copy(DocName(TDoctrineId(i)), 1, 16) +
+                  ' ' + FmtFx0(DocSpecs[i].ReformCost) + 'c', 15);
+      GuiFootBar('[1-7] Begin Reform   [Esc] Cancel');
+      ch := GuiReadChoice;
+      if (ch >= '1') and (ch <= '7') then
+        ShowStatusMsg(lastOk, lastMsg, StartMilReform(p, TDoctrineId(Ord(ch) - Ord('1')), msg), msg);
+    end
+    else if ch = '7' then
+    begin
+      GuiPaneClear;
+      GfxText57(4, 119, 'OFFICERS & COMMAND:', 14);
+      GfxText57(4, 131, '[1] Appoint General (45c)   [3] Honor General (40c)', 15);
+      GfxText57(4, 143, '[2] Appoint Deputy  (45c)   [4] Honor Deputy  (40c)', 15);
+      GuiFootBar('[1-4] Officer Order   [Esc] Cancel');
+      ch := GuiReadChoice;
+      if (ch = '1') or (ch = '2') then
+      begin
+        GuiPaneClear;
+        GfxText57(4, 119, 'SELECT CANDIDATE (1-5):', 14);
+        for i := 0 to 4 do
+        begin
+          if ch = '1' then GetCandidateGeneral(i, nm, tr, cp)
+          else GetCandidateDeputy(i, nm, tr, cp);
+          GfxText57(4, 130 + i * 10, '[' + FmtInt(i + 1) + '] ' + nm +
+                    ' (' + tr + ', Sk ' + FmtInt(cp) + ')', 15);
+        end;
+        GuiFootBar('[1-5] Appoint   [Esc] Cancel');
+        if ch = '1' then
+        begin
+          ch := GuiReadChoice;
+          if (ch >= '1') and (ch <= '5') then
+            ShowStatusMsg(lastOk, lastMsg, AppointGeneral(p, Ord(ch) - Ord('1'), msg), msg);
+        end
+        else
+        begin
+          ch := GuiReadChoice;
+          if (ch >= '1') and (ch <= '5') then
+            ShowStatusMsg(lastOk, lastMsg, AppointDeputy(p, Ord(ch) - Ord('1'), msg), msg);
+        end;
+      end
+      else if ch = '3' then ShowStatusMsg(lastOk, lastMsg, RewardOfficer(p, w, True, msg), msg)
+      else if ch = '4' then ShowStatusMsg(lastOk, lastMsg, RewardOfficer(p, w, False, msg), msg);
+    end
+    else if ch = '8' then
+    begin
+      GuiPaneClear;
+      GfxText57(4, 119, 'RECALL ACTIVE CAMPAIGN:', 14);
+      cnt := 0;
+      for i := 0 to Integer(w^.CampCount) - 1 do
+        if (cnt < 5) and (w^.Campaigns[i] <> nil) and (w^.Campaigns[i]^.Attacker = p^.Id) then
+        begin
+          campIdx[cnt] := i;
+          GfxText57(4, 130 + cnt * 10, '[' + FmtInt(cnt + 1) + '] vs ' +
+                    NationShort(w^.Campaigns[i]^.Defender) + ' (' +
+                    FmtComma(w^.Campaigns[i]^.Troops) + ' trp)', 15);
+          Inc(cnt);
+        end;
+      if cnt = 0 then ShowStatusMsg(lastOk, lastMsg, False, 'No active campaigns to recall.')
+      else
+      begin
+        GuiFootBar('[1-' + FmtInt(cnt) + '] Recall Campaign   [Esc] Cancel');
+        ch := GuiReadChoice;
+        if (ch >= '1') and (Ord(ch) - Ord('1') < cnt) then
+        begin
+          RecallCampaign(w, w^.Campaigns[campIdx[Ord(ch) - Ord('1')]]);
+          ShowStatusMsg(lastOk, lastMsg, True, 'Campaign recalled.');
+        end;
+      end;
+    end
+    else if ch = '9' then
+    begin
+      if p^.ServiceTerm = stShortTerm then
+        ShowStatusMsg(lastOk, lastMsg, SetServiceTerm(p, w, stCareer, msg), msg)
+      else
+        ShowStatusMsg(lastOk, lastMsg, SetServiceTerm(p, w, stShortTerm, msg), msg);
+    end
+    else if ch = 'm' then GuiDoorMounted(w, p)
+    else if ch = 'b' then ShowStatusMsg(lastOk, lastMsg, BreakNavalBlockade(p, w, msg), msg);
+  until False;
+end;
+
+{ ---- Door 4: The Envoys (Diplomacy, Covert Ops, Prisoner Exchange) ---- }
+
+procedure GuiCovertOps(w: PWorld; p: PNation; tgt: TNationId;
+                       var lastOk: Boolean; var lastMsg: string);
+var
+  op: TCovertOp;
+  availMsg: string;
+  odds: TCovertOdds;
+  res: TCovertResult;
+  ch: Char;
+  third: TNationId;
+  i: Integer;
+  rng: TRNG;
+begin
+  GuiPaneClear;
+  GfxText57(4, 119, 'COVERT OPS vs ' + UpperStr(NationShort(tgt)) + ':', 14);
+  for op := copSabForts to copStrikeTemples do
+  begin
+    if CovertOpAvailable(w, p^.Id, tgt, op, availMsg) then
+    begin
+      EstimateCovertOdds(w, p^.Id, tgt, op, odds);
+      availMsg := FmtFx0(FxMulI(odds.SuccessChance, 100)) + '%';
+    end
+    else availMsg := 'N/A';
+    GfxText57(4 + (Ord(op) div 4) * 158, 130 + (Ord(op) mod 4) * 11,
+              '[' + FmtInt(Ord(op) + 1) + '] ' + Copy(CovertName(op), 1, 14) +
+              ' ' + availMsg, 15);
+  end;
+  GuiFootBar('[1-8] Launch Operation   [Esc] Cancel');
+  ch := GuiReadChoice;
+  if (ch < '1') or (ch > '8') then Exit;
+  op := TCovertOp(Ord(ch) - Ord('1'));
+  third := NAT_NONE;
+  if op = copUndermineAlly then
+    for i := 0 to NATION_COUNT - 1 do
+      if (i <> p^.Id) and (i <> tgt) and w^.Nations[i]^.IsAlive and
+         (not w^.AtWar(tgt, TNationId(i))) then begin third := TNationId(i); Break; end;
+  ActionRNG(w, 73 + Ord(op), rng);
+  RunCovertOp(w, p^.Id, tgt, op, third, rng, res);
+  ShowStatusMsg(lastOk, lastMsg, cvSucceeded in res.Flags, res.Msg);
+end;
+
+procedure GuiDoorEnvoys(w: PWorld; p: PNation; directTgt: TNationId);
+var
+  tgt: TNationId;
+  ch: Char;
+  msg, lastMsg, st: string;
+  lastOk: Boolean;
+  idem: TFixed;
+  rng: TRNG;
+begin
+  lastMsg := ''; lastOk := True;
+  tgt := directTgt;
+  repeat
+    GuiDrawScene(GFX_SC_ENVOYS, w, p);
+    if tgt = NAT_NONE then
+    begin
+      if not GuiPickTargetNation(w, p, 'THE ENVOYS -- Choose Foreign Realm:', tgt) then Break;
+    end;
+    repeat
+      GuiDrawScene(GFX_SC_ENVOYS, w, p);
+      st := 'Rel:' + FmtSigned(w^.Core.Relations[p^.Id, tgt]);
+      if w^.AtWar(p^.Id, tgt) then st := st + ' [WAR]';
+      if w^.IsAllied(p^.Id, tgt) then st := st + ' [ALLY]';
+      if w^.HasTrade(p^.Id, tgt) then st := st + ' [TRADE]';
+      GfxText57(4, 119, 'ENVOYS TO ' + UpperStr(NationShort(tgt)) + '  ' + st, 14);
+      GfxText57(4, 131, '[1] Send Gift (45c)     [5] Declare War', 15);
+      GfxText57(4, 141, '[2] Propose Trade       [6] Break Trade/Ally', 15);
+      GfxText57(4, 151, '[3] Propose Alliance    [7] Covert Operations', 11);
+      GfxText57(4, 161, '[4] Propose Peace       [8] Prisoner Exchange', 11);
+      if Length(lastMsg) > 0 then GuiToast(lastOk, lastMsg);
+      GuiFootBar('[1-8] Diplomatic Order   [0/Esc] Choose Realm');
+
+      ch := GuiReadChoice;
+      if (ch = '0') or (ch = #27) or (ch = 'q') then Break;
+      ActionRNG(w, 41 + tgt, rng);
+      if ch = '1' then ShowStatusMsg(lastOk, lastMsg, DiplomacyAction(w, tgt, 1, 0, rng, msg), msg)
+      else if ch = '2' then ShowStatusMsg(lastOk, lastMsg, DiplomacyAction(w, tgt, 2, 0, rng, msg), msg)
+      else if ch = '3' then ShowStatusMsg(lastOk, lastMsg, DiplomacyAction(w, tgt, 3, 0, rng, msg), msg)
+      else if ch = '4' then
+      begin
+        if not GuiPromptFx('Indemnity offered (0 = white peace):', idem) then idem := 0;
+        ShowStatusMsg(lastOk, lastMsg, DiplomacyAction(w, tgt, 4, idem, rng, msg), msg);
+      end
+      else if ch = '5' then ShowStatusMsg(lastOk, lastMsg, DiplomacyAction(w, tgt, 5, 0, rng, msg), msg)
+      else if ch = '6' then
+      begin
+        if w^.IsAllied(p^.Id, tgt) then
+          ShowStatusMsg(lastOk, lastMsg, DiplomacyAction(w, tgt, 7, 0, rng, msg), msg)
+        else
+          ShowStatusMsg(lastOk, lastMsg, DiplomacyAction(w, tgt, 6, 0, rng, msg), msg);
+      end
+      else if ch = '7' then GuiCovertOps(w, p, tgt, lastOk, lastMsg)
+      else if ch = '8' then
+      begin
+        GfxFillRect(20, 146, 299, 184, GuiBarBgCol);
+        GfxDrawBox(20, 146, 299, 184, 14);
+        GfxText57Center(153, 'PRISONER EXCHANGE', 14);
+        GfxText57Center(166, '[1] Swap  [2] Buy Ours  [3] Sell Theirs', 15);
+        ch := GuiReadChoice;
+        if (ch >= '1') and (ch <= '3') then
+          ShowStatusMsg(lastOk, lastMsg,
+                        PrisonerExchangeAction(w, tgt, TExchMode(Ord(ch) - Ord('1')), msg), msg);
+      end;
+    until False;
+    if directTgt <> NAT_NONE then Break;
+    tgt := NAT_NONE;
+    lastMsg := '';
+  until False;
+end;
+
+{ ---- Door 5: The Temple (Religion & Priesthood) ---- }
+
+procedure GuiDoorTemple(w: PWorld; p: PNation);
+var
+  ch: Char;
+  msg, lastMsg: string;
+  lastOk: Boolean;
+  i: Integer;
+  rng: TRNG;
+begin
+  lastMsg := ''; lastOk := True;
+  repeat
+    GuiDrawScene(GuiCityArtId(p), w, p);
+    GfxText57(4, 119, 'THE TEMPLE  |  ' + RelShort(p^.Religion.StateRel) + ' (' +
+              FmtFx0(FxMulI(p^.StateFaithShare, 100)) + '%)', 14);
+    GfxText57(4, 128, 'Inf:' + FmtFx0(p^.Religion.Influence) +
+              ' Sat:' + FmtFx0(p^.Religion.Satisfaction) +
+              ' Net:' + FmtFx0(p^.Religion.Network) +
+              ' Gt:' + FmtInt(p^.Religion.GreatTemples) +
+              ' Pol:' + ReligPolName(p^.Religion.Policy), 15);
+    if tfHasPending in p^.Religion.Flags then
+      GfxText57(4, 137, 'PETITION: ' + Copy(p^.Religion.Pending.Title, 1, 40), 14)
+    else
+      GfxText57(4, 137, Copy(FormatFaithSummary(p^.Religion), 1, 51), 7);
+    GfxText57(4, 147, '[1] Cycle Policy     [5] Missionaries (40c)', 11);
+    GfxText57(4, 157, '[2] Donate (40c)     [6] Answer Petition', 11);
+    GfxText57(4, 167, '[3] GrtTemple (85c)  [7] Adopt Faith  [4] Rites', 11);
+    if Length(lastMsg) > 0 then GuiToast(lastOk, lastMsg);
+    GuiFootBar('[1-7] Religious Order   [0/Esc] Back to Hall');
+
+    ch := GuiReadChoice;
+    if (ch = '0') or (ch = #27) or (ch = 'q') then Break
+    else if ch = '1' then
+      ShowStatusMsg(lastOk, lastMsg,
+                    SetReligiousPolicy(p, TReligPolicy((Ord(p^.Religion.Policy) + 1) mod 3), msg), msg)
+    else if ch = '2' then ShowStatusMsg(lastOk, lastMsg, DonateToTemples(p, w, msg), msg)
+    else if ch = '3' then ShowStatusMsg(lastOk, lastMsg, SponsorTempleProject(p, w, msg), msg)
+    else if ch = '4' then ShowStatusMsg(lastOk, lastMsg, HoldSacredRites(p, w, msg), msg)
+    else if ch = '5' then
+    begin
+      rng.Seed(w^.Core.RNGSeed xor LongInt(w^.Core.Year) * 997);
+      ShowStatusMsg(lastOk, lastMsg, MissionaryEffort(p, w, rng, msg), msg);
+    end
+    else if ch = '6' then
+    begin
+      if not (tfHasPending in p^.Religion.Flags) then
+        ShowStatusMsg(lastOk, lastMsg, False, 'No pending priesthood petition.')
+      else
+      begin
+        GuiPageBegin('PRIESTHOOD PETITION', w, p);
+        GuiPageLn(p^.Religion.Pending.Title, 14);
+        GuiPageLn('', 7);
+        GuiPageWrap(p^.Religion.Pending.Desc, 15);
+        ShowStatusMsg(lastOk, lastMsg, AnswerRelRequest(p, w, GuiConfirm('Accept priesthood petition?'), msg), msg);
+      end;
+    end
+    else if ch = '7' then
+    begin
+      GuiPaneClear;
+      GfxText57(4, 119, 'ADOPT STATE FAITH (1-7):', 14);
+      for i := 0 to RELIGION_COUNT - 1 do
+        GfxText57(4 + (i div 4) * 158, 130 + (i mod 4) * 11,
+                  '[' + FmtInt(i + 1) + '] ' + Copy(RelShort(TReligionId(i)), 1, 14) + ' ' +
+                  FmtFx0(FxMulI(p^.Religion.FaithShares[i], 100)) + '%', 15);
+      GuiFootBar('[1-7] Adopt Faith   [Esc] Cancel');
+      ch := GuiReadChoice;
+      if (ch >= '1') and (ch <= '7') then
+        ShowStatusMsg(lastOk, lastMsg, AdoptStateReligion(p, w, TReligionId(Ord(ch) - Ord('1')), msg), msg);
+    end;
+  until False;
+end;
+
+{ ---- Full-Page Readers: Briefing, Ledger, Chronicle, Art Gallery ---- }
+
+procedure GuiShowBriefing(w: PWorld; p: PNation);
+var
+  bd: TGreerBreakdown;
+  gb: TGrainBalance;
+  blk: TNavalBlockadeInfo;
+  any: Boolean;
+begin
+  EstimateGreerBreakdown(p, w, FX_ONE, -FX_ONE, bd);
+  EstimateGrainBalance(p, w, FX_ONE, -FX_ONE, gb);
+  GetNavalBlockadeInfo(p, w, blk);
+  any := False;
+  GuiPageBegin('SPRING BRIEFING -- ' + UpperStr(p^.DeputyTitled), w, p);
+  if bd.Surplus < 0 then
+  begin
+    GuiPageWrap('* URGENT: Public works maintenance exceeds output (' +
+                FmtFx1(bd.Production) + ' vs ' + FmtFx1(bd.Maintenance) + '). [Steward->Works]', 12);
+    any := True;
+  end
+  else if bd.Surplus < FxMulFrac(bd.Maintenance, 6, 100) then
+  begin
+    GuiPageWrap('* Civic surplus is thin (' + FmtSignedFx1(bd.Surplus) +
+                '). Consider retrenching or funding repairs.', 14);
+    any := True;
+  end;
+  if (p^.GrainStores < FxI(30)) or (gb.Net < -FxI(8)) then
+  begin
+    GuiPageWrap('* URGENT: Granaries at ' + FmtFx0(p^.GrainStores) + 'k (net ' +
+                FmtSignedFx1(gb.Net) + 'k/yr). Buy grain or invest in farms.', 12);
+    any := True;
+  end;
+  if p^.Treasury < FxI(40) then
+  begin
+    GuiPageWrap('* Treasury running low (' + FmtFx0(p^.Treasury) + ' ' + NationCurrency(p^.Id) + ').', 14);
+    any := True;
+  end;
+  if p^.Stability < FxI(48) then
+  begin
+    GuiPageWrap('* URGENT: Stability is fragile (' + FmtFx0(p^.Stability) + '/100). Hold festivals.', 12);
+    any := True;
+  end;
+  if p^.SlaveUnrest >= FxI(55) then
+  begin
+    GuiPageWrap('* Servile unrest is rising (' + FmtFx0(p^.SlaveUnrest) + '/100). Curb slavery.', 14);
+    any := True;
+  end;
+  if w^.AnyWar(p^.Id) then
+  begin
+    GuiPageWrap('* The realm is AT WAR! Review garrisons, fleet, and campaigns in Marshal.', 12);
+    any := True;
+  end;
+  if blk.Severity >= FxPct(15) then
+  begin
+    GuiPageWrap('* URGENT: ' + NationShort(blk.Blockader) + ' blockades our ports (' +
+                FmtFx0(FxMulI(blk.Severity, 100)) + '%).', 12);
+    any := True;
+  end;
+  if tfHasPending in p^.Religion.Flags then
+  begin
+    GuiPageWrap('* Priesthood petition awaits: ' + p^.Religion.Pending.Title + ' [Temple]', 14);
+    any := True;
+  end;
+  if not any then
+    GuiPageWrap('* The realm stands in fair order; granaries, coin, works, and borders are steady.', 10);
+  GuiPageEnd('[Any key] Return to Council Hall');
+end;
+
+procedure GuiShowLedger(w: PWorld; p: PNation);
+var
+  bd: TGreerBreakdown;
+  gb: TGrainBalance;
+  i: TNationIdx;
+  n: PNation;
+begin
+  EstimateGreerBreakdown(p, w, FX_ONE, -FX_ONE, bd);
+  EstimateGrainBalance(p, w, FX_ONE, -FX_ONE, gb);
+  GuiPageBegin('REALM & ECONOMIC LEDGER -- Year ' + FmtInt(w^.Core.Year), w, p);
+  GuiPageLn('CIVIC OUTPUT vs MAINTENANCE:', 14);
+  GuiPageLn('  Output: ' + FmtFx1(bd.Production) + ' (Agr ' + FmtFx1(bd.OutAgrarian) +
+            ' Crf ' + FmtFx1(bd.OutCraft) + ' Wrk ' + FmtFx1(bd.OutCapital) +
+            ' Trd ' + FmtFx1(bd.OutTrade) + ')', 15);
+  GuiPageLn('  Maint:  ' + FmtFx1(bd.Maintenance) + ' (Wrk ' + FmtFx1(bd.MaintBase) +
+            ' Cmp ' + FmtFx1(bd.MaintComplexity) + ' Mil ' + FmtFx1(bd.MaintMilitary) + ')', 15);
+  GuiPageLn('  Net:    ' + FmtSignedFx1(bd.Surplus) + ' | Depletion +' + FmtFx1(bd.DepletionPct) + '%', 11);
+  GuiPageLn('GRAIN & ECOLOGY:', 14);
+  GuiPageLn('  Harv ' + FmtFx1(gb.Harvest) + 'k + Sea/Trd ' + FmtSignedFx1(gb.TradeInflow) +
+            'k - Need ' + FmtFx1(gb.TotalNeed) + 'k = ' + FmtSignedFx1(gb.Net) + 'k/yr', 15);
+  GuiPageLn('  Soil:' + FmtFx0(p^.Greer.SoilFertility) + ' For:' + FmtFx0(p^.Greer.Forests) +
+            ' Min:' + FmtFx0(p^.Greer.MineReserves) + ' SlvUnr:' + FmtFx0(p^.SlaveUnrest) +
+            ' Prst:' + FmtFx0(p^.Prestige), 7);
+  GuiPageLn('WORLD COMPARISON:', 14);
+  GuiPageLn('  Realm        Pr  Pop    Coin  Army   Fl  Cap  Rel', 11);
+  for i := 0 to NATION_COUNT - 1 do
+  begin
+    n := w^.Nations[i];
+    if n^.IsAlive then
+      GuiPageLn('  ' + PadR(NationShort(n^.Id), 12) + ' ' + PadL(FmtInt(n^.Provinces), 2) +
+                ' ' + PadL(FmtPopK(n^.TotalPop), 6) + ' ' + PadL(FmtFx0(n^.Treasury), 5) +
+                ' ' + PadL(FmtComma(n^.StandingTroops), 6) + ' ' + PadL(FmtInt(n^.Fleet), 3) +
+                ' ' + PadL(FmtFx0(n^.Greer.Capital), 4) + ' ' +
+                PadL(FmtSigned(w^.Core.Relations[p^.Id, i]), 4), 15)
+    else
+      GuiPageLn('  ' + PadR(NationShort(n^.Id), 12) + ' [CONQUERED]', 8);
+  end;
+  GuiPageEnd('[Any key] Return');
+end;
+
+procedure GuiShowChronicle(w: PWorld; p: PNation);
+var
+  nd: PNoteNode;
+  skip, idx: Integer;
+begin
+  GuiPageBegin('CHRONICLE OF KALYRIA (' + FmtInt(w^.Chronicle.Count) + ' entries)', w, p);
+  skip := MaxI(0, Integer(w^.Chronicle.Count) - 36);
+  nd := w^.Chronicle.Head;
+  idx := 0;
+  while nd <> nil do
+  begin
+    if idx >= skip then GuiPageWrap('* ' + nd^.Text, 15);
+    nd := nd^.Next;
+    Inc(idx);
+  end;
+  GuiPageEnd('[Any key] Return');
+end;
+
+procedure GuiShowArtGallery(w: PWorld; p: PNation);
+var
+  idx: Integer;
+  ch: Char;
+  ext: Boolean;
+  artId: Word;
+  ttl: string;
+begin
+  idx := 0;
+  gGuiLastArt := GUI_ART_NONE;
+  repeat
+    case idx of
+      0: begin artId := GuiCityArtId(p); ttl := UpperStr(NationCapital(p^.Id)) + ' Panorama'; end;
+      1: begin artId := GFX_SC_MUSTER;   ttl := 'The Royal Army Muster'; end;
+      2: begin artId := GFX_SC_MARCH;    ttl := 'Host on the March'; end;
+      3: begin artId := GFX_SC_ENVOYS;   ttl := 'Foreign Envoys in Council'; end;
+      4: begin artId := GFX_SC_SCHOLARS; ttl := 'Scholars at Study'; end;
+      5: begin artId := GFX_SC_CAMP;     ttl := 'The Field Command Camp'; end;
+    else begin artId := GFX_TITLE;       ttl := 'Kalyria: Title Banner'; end;
+    end;
+    if artId = GFX_TITLE then
+    begin
+      GfxClear(0);
+      GfxDrawArt(GFX_TITLE, 4);
+      gGuiLastArt := GUI_ART_NONE;
+      GuiPaneClear;
+    end
+    else
+      GuiDrawScene(artId, w, p);
+    GfxText88Center(136, Copy(ttl, 1, 36), 14);
+    GfxText57Center(154, 'Scene ' + FmtInt(idx + 1) + ' of 7', 11);
+    GuiFootBar('[<-/->] Next Scene   [Esc/Space] Back to Hall');
+    ch := GfxReadKey(ext);
+    if ext then
+    begin
+      if ch = #75 then idx := (idx + 6) mod 7
+      else if ch = #77 then idx := (idx + 1) mod 7;
+    end
+    else if (ch = #27) or (ch = ' ') or (ch = 'q') or (ch = '0') then Break
+    else idx := (idx + 1) mod 7;
+  until False;
+end;
+
+end.

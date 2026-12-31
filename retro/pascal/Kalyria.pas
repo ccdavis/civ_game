@@ -9,7 +9,8 @@ uses
     {$IFDEF OVERLAY}Overlay,{$ENDIF}
   {$ENDIF}
   Dos, KFixed, KCore, KStrPool, KTypes, KData, KProse, KProvs, KModels, KRelig, KEcon, KWorks,
-  KMil1, KMil2, KMil3, KPol, KAI, KSim, KSave, KChron, KArtMap, KCliBase, KCliMil;
+  KMil1, KMil2, KMil3, KPol, KAI, KSim, KSave, KChron, KGfx, KSound, KArtMap, KCliBase, KCliMil,
+  KGuiCore, KGuiDoor, KGuiPlay;
 
 {$IFNDEF FPC}
   {$IFDEF OVERLAY}
@@ -27,9 +28,14 @@ uses
     {$O KSim}
     {$O KSave}
     {$O KChron}
+    {$O KGfx}
+    {$O KSound}
     {$O KArtMap}
     {$O KCliBase}
     {$O KCliMil}
+    {$O KGuiCore}
+    {$O KGuiDoor}
+    {$O KGuiPlay}
   {$ENDIF}
 {$ENDIF}
 
@@ -40,6 +46,115 @@ var
   gFixedSeed: LongInt;
   gHasSeed: Boolean;
   gLoadPath: string;
+  gGfxArgSet: Boolean;
+  gSndArgSet: Boolean;
+  gRunGfxTest: Boolean;
+  gDumpVram: Boolean;
+  gPlayScript: string;
+
+function StdinIsTTY: Boolean;
+var
+  r: Registers;
+begin
+  {$IFDEF FPC}
+  StdinIsTTY := False;
+  {$ELSE}
+  r.AX := $4400;
+  r.BX := 0;
+  Intr($21, r);
+  StdinIsTTY := ((r.Flags and FCarry) = 0) and ((r.DX and $0080) <> 0);
+  {$ENDIF}
+end;
+
+procedure HardwareSetupMenu;
+var
+  detG, detS: Byte;
+  raw: string;
+  v: LongInt;
+begin
+  detG := DetectBestGfx;
+  detS := DetectBestSound;
+  Hr('=', 78);
+  WriteLn(PS('  KALYRIA HARDWARE SETUP (1981-1985 IBM PC / PCjr / Tandy / EGA)'));
+  Hr('-', 78);
+  WriteLn(PS('  Detected Display: '), GfxModeName(detG));
+  if not gGfxReady then
+    WriteLn(PS('  (Note: KALYRIA.GFX not found - defaulting to Text Only)'));
+  WriteLn(PS('  [0] Text Only (MDA / Monochrome / Fast)'));
+  WriteLn(PS('  [1] CGA 16-Color (160x100 Tweaked)    [4] Tandy/PCjr 16-Color (160x200)'));
+  WriteLn(PS('  [2] CGA 4-Color  (320x200 Mode 04h)   [5] EGA/VGA 16-Color (320x200)'));
+  WriteLn(PS('  [3] Tandy/PCjr 16-Color (320x200)'));
+  raw := LowerStr(Ask(PS('Display mode (0-5, Enter=auto): ')));
+  if Length(raw) = 0 then
+  begin
+    if gGfxReady then gGfxMode := detG else gGfxMode := GFX_NONE;
+  end
+  else if ParseLong(raw, v) and (v >= 0) and (v <= 5) then
+  begin
+    if (v > 0) and (not gGfxReady) then gGfxMode := GFX_NONE
+    else gGfxMode := Byte(v);
+  end
+  else
+  begin
+    if gGfxReady then gGfxMode := detG else gGfxMode := GFX_NONE;
+  end;
+
+  WriteLn;
+  WriteLn(PS('  Detected Sound: '), SndModeName(detS));
+  WriteLn(PS('  [0] Silent   [1] IBM PC Speaker   [2] PCjr / Tandy 1000 (3-Voice PSG)'));
+  raw := LowerStr(Ask(PS('Sound mode (0-2, Enter=auto): ')));
+  if Length(raw) = 0 then gSndMode := detS
+  else if ParseLong(raw, v) and (v >= 0) and (v <= 2) then gSndMode := Byte(v)
+  else gSndMode := detS;
+end;
+
+procedure RunGfxSmokeTest;
+var
+  w: PWorld;
+  ev: TBattleEvent;
+  tag: string[8];
+begin
+  gGfxNoWait := True;
+  case gGfxMode of
+    GFX_CGA16:    tag := 'CG16';
+    GFX_CGA4:     tag := 'CGA4';
+    GFX_TANDY320: tag := 'T320';
+    GFX_TANDY160: tag := 'T160';
+    GFX_EGA320:   tag := 'EGA3';
+  else tag := 'NONE';
+  end;
+  w := CreateNewWorld(NAT_THALASSOS, DOC_ATHENIAN, 3, 50);
+  { Simulate a couple conquered provinces and an active campaign for dynamic map check }
+  w^.Core.ProvinceOwners[6] := NAT_THALASSOS;
+  w^.Core.ProvinceOwners[14] := NAT_ARDASHA;
+  if GfxAvailable then
+  begin
+    if gDumpVram then gGfxDumpFile := tag + '_TIT.BIN';
+    GfxShowArt(GFX_TITLE, 'KALYRIA: THE LONG DESCENT',
+               'A Chronicle of Classical States', 'and Their Long Descent');
+    if gDumpVram then gGfxDumpFile := tag + '_MAP.BIN';
+    GfxShowMap(w);
+    if gDumpVram then gGfxDumpFile := tag + '_CTY.BIN';
+    GfxShowCity(w, w^.Nations[NAT_THALASSOS]);
+    FillChar(ev, SizeOf(ev), 0);
+    ev.Attacker := NAT_THALASSOS;
+    ev.Defender := NAT_ORESTIA;
+    ev.AtkTroops := 4200;
+    ev.DfnTroops := 3800;
+    ev.Terrain := terSiege;
+    ev.Weather := weaNormal;
+    if gDumpVram then gGfxDumpFile := tag + '_BAT.BIN';
+    GfxShowBattle(ev);
+    GfxShowArt(GFX_SC_ENVOYS, 'FOREIGN ENVOYS', 'Republic of Thalassos', 'Smoke Test');
+  end;
+  SfxTitle;
+  SfxBattle;
+  SfxVictory;
+  SndSilence;
+  w^.FreeAll;
+  Dispose(w);
+  WriteLn('GFXTEST_OK mode=', GfxModeName(gGfxMode), ' snd=', SndModeName(gSndMode));
+end;
 
 procedure TrackMem;
 begin
@@ -55,6 +170,8 @@ begin
   WriteLn(PS('  [2] Load Saved Chronicle'));
   WriteLn(PS('  [3] View Reference Map of Kalyria'));
   WriteLn(PS('  [v] Text Detail: '), TextModeLabel, PS(' (toggle Brief / Verbose)'));
+  WriteLn(PS('  [g] Graphics:    '), GfxModeName(gGfxMode));
+  WriteLn(PS('  [s] Sound:       '), SndModeName(gSndMode));
   WriteLn(PS('  [q] Quit'));
   WriteLn;
 end;
@@ -157,6 +274,9 @@ begin
   WriteLn;
   WriteLn(PS('You now rule '), NationName(chosenNat), PS(' under the '), DocName(chosenDoc),
           PS(' tradition!'));
+  SfxNewYear;
+  if GfxAvailable then
+    GfxShowCity(gWorld, gWorld^.Nations[chosenNat]);
   SetupNewGame := True;
 end;
 
@@ -190,7 +310,10 @@ begin
     WriteLn(PS('  [1] Stay with Army & Advance Year   [4] Reference Map   [7] Save / Load'));
     WriteLn(PS('  [2] Ride Home to Capital            [5] Realm Ledger    [t] Title Screen'));
     WriteLn(PS('  [3] Recall Campaign & March Home    [6] Chronicle       [q] Quit'));
-    WriteLn(PS('  [s] Set Supply Stance (Normal / Forage / Tight)'));
+    if GfxAvailable then
+      WriteLn(PS('  [s] Supply Stance   [a] View Field Camp'))
+    else
+      WriteLn(PS('  [s] Set Supply Stance (Normal / Forage / Tight)'));
     ch := LowerStr(Ask(PS('Camp choice: ')));
     if (ch = '1') or (ch = '') or (ch = '0') then begin FieldCampMenu := 'advance'; Exit; end
     else if ch = '2' then
@@ -211,6 +334,10 @@ begin
       pick := PickIdx(PS('  [1] Normal Depot  [2] Forage Countryside  [3] Tight Rations: '), 3);
       if pick >= 0 then PrintRes(SetCampSupplyMode(w, c^.Id, TSupplyMode(pick), msg), msg);
     end
+    else if (ch = 'a') and GfxAvailable then
+      GfxShowArt(GFX_SC_CAMP, 'THE FIELD CAMP',
+                 FmtComma(c^.Troops) + ' troops vs ' + NationShort(c^.Defender),
+                 'Supply ' + FmtFx0(c^.SupplyLevel) + '% | Progress ' + FmtFx0(c^.Progress) + '%')
     else if ch = '4' then PrintASCIIMap(w)
     else if ch = '5' then ShowLedger(w, p)
     else if ch = '6' then ShowChronicle(w)
@@ -240,6 +367,8 @@ begin
     WriteLn(PS('  [9] Read the Chronicle'));
     WriteLn(PS('  [b] Hear the Spring Briefing Again'));
     WriteLn(PS('  [c] Look Out Over the City'));
+    if GfxAvailable then
+      WriteLn(PS('  [a] Scenes & Art Gallery'));
     WriteLn(PS('  [v] Text Detail: '), TextModeLabel);
     WriteLn(PS('  [0] End Year & Play Out Consequences'));
     WriteLn(PS('  [t] Title Screen   [q] Quit Game'));
@@ -259,6 +388,7 @@ begin
     else if ch = '9' then ShowChronicle(w)
     else if ch = 'b' then PrintBriefing(w, p)
     else if ch = 'c' then PrintCityView(w, p)
+    else if ch = 'a' then ShowArtGallery(w, p)
     else if ch = 'v' then
     begin
       gVerbose := not gVerbose;
@@ -335,6 +465,31 @@ begin
   until False;
 end;
 
+procedure ParseGfxVal(const val: string);
+begin
+  gGfxArgSet := True;
+  if (val = 'none') or (val = 'mda') or (val = 'text') or (val = '0') then gGfxMode := GFX_NONE
+  else if (val = 'cga16') or (val = '1') then gGfxMode := GFX_CGA16
+  else if (val = 'cga4') or (val = 'cga') or (val = '2') then gGfxMode := GFX_CGA4
+  else if (val = 'tandy') or (val = 'tandy320') or (val = 'pcjr') or (val = '3') then
+    gGfxMode := GFX_TANDY320
+  else if (val = 'tandy160') or (val = 'pcjr160') or (val = '4') then gGfxMode := GFX_TANDY160
+  else if (val = 'ega') or (val = 'ega320') or (val = 'vga') or (val = '5') then
+    gGfxMode := GFX_EGA320
+  else gGfxMode := DetectBestGfx;
+end;
+
+procedure ParseSndVal(const val: string);
+begin
+  gSndArgSet := True;
+  if (val = 'none') or (val = 'off') or (val = '0') then gSndMode := SND_NONE
+  else if (val = 'spk') or (val = 'speaker') or (val = 'pc') or (val = '1') then
+    gSndMode := SND_SPEAKER
+  else if (val = 'tandy') or (val = 'pcjr') or (val = 'psg') or (val = '2') then
+    gSndMode := SND_TANDY
+  else gSndMode := DetectBestSound;
+end;
+
 procedure ParseArgs;
 var
   i: Integer;
@@ -345,6 +500,11 @@ begin
   gHasSeed := False;
   gShowMem := False;
   gLoadPath := '';
+  gGfxArgSet := False;
+  gSndArgSet := False;
+  gRunGfxTest := False;
+  gDumpVram := False;
+  gPlayScript := '';
   i := 1;
   while i <= ParamCount do
   begin
@@ -370,7 +530,34 @@ begin
     else if (arg = '--brief') or (arg = '-brief') or (arg = '--short') or (arg = '-short') then
       gVerbose := False
     else if (arg = '--verbose') or (arg = '-verbose') then
-      gVerbose := True;
+      gVerbose := True
+    else if (arg = '--nogfx') or (arg = '-nogfx') then
+      ParseGfxVal('none')
+    else if (arg = '--nosnd') or (arg = '-nosnd') then
+      ParseSndVal('none')
+    else if Copy(arg, 1, 6) = '--gfx=' then
+      ParseGfxVal(Copy(arg, 7, 32))
+    else if (arg = '--gfx') or (arg = '-gfx') then
+    begin
+      Inc(i);
+      if i <= ParamCount then ParseGfxVal(LowerStr(ParamStr(i)));
+    end
+    else if Copy(arg, 1, 6) = '--snd=' then
+      ParseSndVal(Copy(arg, 7, 32))
+    else if (arg = '--snd') or (arg = '-snd') then
+    begin
+      Inc(i);
+      if i <= ParamCount then ParseSndVal(LowerStr(ParamStr(i)));
+    end
+    else if (arg = '--gfxtest') or (arg = '-gfxtest') then
+      gRunGfxTest := True
+    else if (arg = '--dumpvram') or (arg = '-dumpvram') then
+      gDumpVram := True
+    else if (arg = '--gfxplay') or (arg = '-gfxplay') then
+    begin
+      Inc(i);
+      if i <= ParamCount then gPlayScript := ParamStr(i);
+    end;
     Inc(i);
   end;
 end;
@@ -404,6 +591,53 @@ begin
   end;
   {$ENDIF}
 
+  GfxOpen(ParamStr(0));
+  if not gGfxReady then gGfxMode := GFX_NONE;
+
+  if gRunGfxTest then
+  begin
+    if not gGfxArgSet then
+    begin
+      if gGfxReady then gGfxMode := DetectBestGfx else gGfxMode := GFX_NONE;
+    end;
+    if not gSndArgSet then gSndMode := DetectBestSound;
+    RunGfxSmokeTest;
+    GfxClose;
+    SndSilence;
+    {$IFNDEF FPC}PoolDone;{$ENDIF}
+    Halt(0);
+  end;
+
+  if (Length(gLoadPath) = 0) and (Length(gPlayScript) = 0) and
+     StdinIsTTY and (not gGfxArgSet) and (not gSndArgSet) then
+    HardwareSetupMenu;
+
+  if Length(gPlayScript) > 0 then
+  begin
+    if not gGfxArgSet then
+    begin
+      if gGfxReady then gGfxMode := DetectBestGfx else gGfxMode := GFX_NONE;
+    end;
+    GfxOpenPlayScript(gPlayScript);
+  end;
+
+  if GfxUiActive then
+  begin
+    if GuiAppLoop(gHasSeed, gFixedSeed, gLoadPath) then
+    begin
+      GfxClosePlayScript;
+      GfxClose;
+      SndSilence;
+      {$IFNDEF FPC}
+      PoolDone;
+      if gShowMem then
+        WriteLn('TP7 MEM start=', gStartMem, ' minAvail=', gMinMemAvail,
+                ' peakHeap=', gStartMem - gMinMemAvail);
+      {$ENDIF}
+      Halt(0);
+    end;
+  end;
+
   if Length(gLoadPath) > 0 then
   begin
     w2 := LoadWorldBin(gLoadPath, err);
@@ -416,6 +650,7 @@ begin
       if MainLoop = 'quit' then
       begin
         gWorld^.FreeAll; Dispose(gWorld); gWorld := nil;
+        GfxClose; SndSilence;
         {$IFNDEF FPC}PoolDone;{$ENDIF}
         if gShowMem then
           WriteLn('TP7 MEM start=', gStartMem, ' minAvail=', gMinMemAvail,
@@ -424,6 +659,11 @@ begin
       end;
     end;
   end;
+
+  SfxTitle;
+  if GfxAvailable then
+    GfxShowArt(GFX_TITLE, 'KALYRIA: THE LONG DESCENT',
+               'A Chronicle of Classical States', 'and Their Long Descent');
 
   Hr('=', 78);
   WriteLn(PS('  KALYRIA: CHRONICLES OF THE LONG DESCENT (Turbo Pascal 7.0 16-bit)'));
@@ -462,10 +702,34 @@ begin
       PrintRes(True, PS('Text detail switched to ') + TextModeLabel + '.');
       PrintTitleMenu;
     end
+    else if choice = 'g' then
+    begin
+      if not gGfxReady then
+        PrintRes(False, PS('KALYRIA.GFX not found; graphics unavailable.'))
+      else
+      begin
+        gGfxMode := (gGfxMode + 1) mod 6;
+        if GfxUiActive then
+        begin
+          if GuiAppLoop(gHasSeed, gFixedSeed, '') then Break;
+        end;
+        PrintRes(True, PS('Graphics switched to ') + GfxModeName(gGfxMode) + '.');
+      end;
+      PrintTitleMenu;
+    end
+    else if choice = 's' then
+    begin
+      gSndMode := (gSndMode + 1) mod 3;
+      PrintRes(True, PS('Sound switched to ') + SndModeName(gSndMode) + '.');
+      SfxClick;
+      PrintTitleMenu;
+    end
     else if choice = 'q' then Break;
   until False;
 
   if gWorld <> nil then begin gWorld^.FreeAll; Dispose(gWorld); gWorld := nil; end;
+  GfxClose;
+  SndSilence;
   {$IFNDEF FPC}
   PoolDone;
   if gShowMem then

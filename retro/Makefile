@@ -271,6 +271,9 @@ bc31-check: bc31
 
 PAS_SRC := $(wildcard pascal/*.pas) $(wildcard pascal/*.inc) pascal/mkpstr.py pascal/build_tp7.py
 
+tp7-gfx:
+	cd .. && go run ./retro/tools/mkgfx -out retro/pascal/KALYRIA.GFX -inc retro/pascal/KMapGeo.inc
+
 tp7: $(PAS_SRC)
 	@test -f $(B)/tp7comp/tp/TP/BIN/TPC.EXE || { echo "tp7: extract Turbo Pascal 7.0 under retro/$(B)/tp7comp/tp/TP/"; exit 1; }
 	uv run --no-project python pascal/build_tp7.py tp7

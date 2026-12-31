@@ -3,11 +3,12 @@ unit KArtMap;
 
 interface
 
-uses KFixed, KCore, KStrPool, KTypes, KData, KProvs;
+uses KFixed, KCore, KStrPool, KTypes, KData, KProvs, KGfx, KSound;
 
 procedure PrintASCIIMap(w: PWorld);
 procedure PrintCityView(w: PWorld; p: PNation);
 procedure PrintBattleScene(const ev: TBattleEvent);
+procedure ShowArtGallery(w: PWorld; p: PNation);
 
 implementation
 
@@ -64,7 +65,10 @@ var
   warS, provS: string;
   c: PCampaign;
 begin
-  PrintBaseMap;
+  if GfxAvailable then
+    GfxShowMap(w);
+  if (not GfxAvailable) or (w = nil) then
+    PrintBaseMap;
   if w = nil then Exit;
 
   WriteLn;
@@ -127,6 +131,8 @@ end;
 
 procedure PrintCityView(w: PWorld; p: PNation);
 begin
+  if GfxAvailable then
+    GfxShowCity(w, p);
   WriteLn;
   WriteLn(RepCh('-', 78));
   WriteLn(PS('  VIEW OVER '), UpperStr(NationCapital(p^.Id)), ' (', WeatherName(p^.LastWeather), ')');
@@ -157,6 +163,9 @@ end;
 
 procedure PrintBattleScene(const ev: TBattleEvent);
 begin
+  SfxBattle;
+  if GfxAvailable then
+    GfxShowBattle(ev);
   WriteLn(PS('  [FIELD SCENE] '), NationShort(ev.Attacker), ' (', FmtComma(ev.AtkTroops),
           PS(') faces '), NationShort(ev.Defender), ' (', FmtComma(ev.DfnTroops + ev.DfnMilitia),
           PS(') on '), TerrainName(ev.Terrain), PS(' ground under '), WeatherName(ev.Weather),
@@ -175,6 +184,50 @@ begin
     terSiege:
       PWL('  Mantlets, rams, and earth mounds press toward the ashlar towers and crenelated walls.');
   end;
+end;
+
+procedure ShowArtGallery(w: PWorld; p: PNation);
+var
+  s: string;
+begin
+  if not GfxAvailable then
+  begin
+    WriteLn(PS('  Graphics are disabled (Text Only mode). Enable graphics on the Title Screen.'));
+    Exit;
+  end;
+  repeat
+    WriteLn;
+    WriteLn(PS('  SCENES & ART GALLERY ('), GfxModeName(gGfxMode), ')');
+    WriteLn(PS('  [1] Dynamic Continent Map   [5] Foreign Envoys'));
+    WriteLn(PS('  [2] Capital City Panorama   [6] Scholars at Study'));
+    WriteLn(PS('  [3] Royal Army Muster       [7] Field Command Camp'));
+    WriteLn(PS('  [4] Host on the March       [8] Title Banner   [0] Back'));
+    Write(PS('View scene (0-8): '));
+    if Eof(Input) then Exit;
+    {$I-} ReadLn(s); {$I+}
+    s := LowerStr(TrimStr(s));
+    if (s = '0') or (s = '') or (s = 'q') then Break
+    else if s = '1' then GfxShowMap(w)
+    else if (s = '2') and (p <> nil) then GfxShowCity(w, p)
+    else if s = '3' then
+      GfxShowArt(GFX_SC_MUSTER, 'THE ROYAL MUSTER', NationName(p^.Id),
+                 FmtComma(p^.StandingTroops) + ' soldiers under arms')
+    else if s = '4' then
+      GfxShowArt(GFX_SC_MARCH, 'HOST ON THE MARCH', NationName(p^.Id),
+                 'Columns moving along the royal roads')
+    else if s = '5' then
+      GfxShowArt(GFX_SC_ENVOYS, 'FOREIGN ENVOYS', 'Council Chamber of ' + NationCapital(p^.Id),
+                 'Heralds bearing treaties and demands')
+    else if s = '6' then
+      GfxShowArt(GFX_SC_SCHOLARS, 'SCHOLARS AT STUDY', 'Focus: ' + TechFocusName(p^.Tech.Focus),
+                 'Patronage: ' + PatronName(p^.Policy.TechPatronage))
+    else if s = '7' then
+      GfxShowArt(GFX_SC_CAMP, 'THE FIELD CAMP', 'General ' + p^.General.Off.Name,
+                 'Watchfires on the frontier')
+    else if s = '8' then
+      GfxShowArt(GFX_TITLE, 'KALYRIA: THE LONG DESCENT',
+                 'A Chronicle of Classical States', 'and Their Long Descent');
+  until False;
 end;
 
 end.

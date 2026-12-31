@@ -37,6 +37,16 @@ def build(variant: str):
         if os.path.exists(p):
             os.remove(p)
 
+    gfx_src = os.path.join(ROOT, "pascal", "KALYRIA.GFX")
+    inc_src = os.path.join(ROOT, "pascal", "KMapGeo.inc")
+    if not (os.path.exists(gfx_src) and os.path.exists(inc_src)):
+        subprocess.run(
+            ["go", "run", "./retro/tools/mkgfx", "-out", gfx_src, "-inc", inc_src],
+            cwd=os.path.dirname(ROOT),
+            check=True,
+        )
+    shutil.copy2(gfx_src, os.path.join(out, "KALYRIA.GFX"))
+
     subprocess.run(
         ["uv", "run", "--no-project", "python", os.path.join(ROOT, "pascal", "mkpstr.py"),
          os.path.join(ROOT, "pascal"), src, os.path.join(out, "KALYPAS.STR")],
@@ -62,10 +72,16 @@ def build(variant: str):
     exe_p = os.path.join(out, "KALYRIA.EXE")
     ovr_p = os.path.join(out, "KALYRIA.OVR")
     str_p = os.path.join(out, "KALYPAS.STR")
+    gfx_p = os.path.join(out, "KALYRIA.GFX")
     exe_sz = os.path.getsize(exe_p) if os.path.exists(exe_p) else 0
     ovr_sz = os.path.getsize(ovr_p) if os.path.exists(ovr_p) else 0
     str_sz = os.path.getsize(str_p) if os.path.exists(str_p) else 0
-    print(f"=== {variant} === EXE={exe_sz} ({exe_sz/1024:.1f} KB) OVR={ovr_sz} ({ovr_sz/1024:.1f} KB) STR={str_sz} ({str_sz/1024:.1f} KB)")
+    gfx_sz = os.path.getsize(gfx_p) if os.path.exists(gfx_p) else 0
+    print(
+        f"=== {variant} === EXE={exe_sz} ({exe_sz/1024:.1f} KB) "
+        f"OVR={ovr_sz} ({ovr_sz/1024:.1f} KB) STR={str_sz} ({str_sz/1024:.1f} KB) "
+        f"GFX={gfx_sz} ({gfx_sz/1024:.1f} KB)"
+    )
     if b1_err:
         print("  B1 errors:", b1_err)
     print("  TPC:", b2_sum)
