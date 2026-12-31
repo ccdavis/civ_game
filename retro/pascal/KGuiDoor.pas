@@ -439,8 +439,9 @@ begin
     availT := HomeTroops(w, p^.Id);
     GetNavalBlockadeInfo(p, w, blk);
     GuiDrawScene(GFX_SC_MUSTER, w, p);
-    GfxText57(4, 118, 'THE MARSHAL | ' + DocName(p^.Doctrine) + ' (' +
-              ServiceTermName(p^.ServiceTerm) + ')', 14);
+    if p^.ServiceTerm = stShortTerm then nm := '4yr' else nm := 'Career';
+    GfxText57(4, 118, Copy('MARSHAL: ' + Copy(DocName(p^.Doctrine), 1, 32) +
+              ' [' + nm + ']', 1, GUI_COLS), 14);
     GfxText57(4, 127, 'Troops:' + FmtComma(p^.StandingTroops) + ' (Home ' + FmtComma(availT) +
               ') Trn:' + FmtFx0(p^.ArmyTraining) + ' Fl:' + FmtInt(p^.Fleet) +
               ' Frt:' + FmtFx0(p^.Fortifications), 15);
@@ -676,8 +677,8 @@ begin
       else if ch = '3' then ShowStatusMsg(lastOk, lastMsg, DiplomacyAction(w, tgt, 3, 0, rng, msg), msg)
       else if ch = '4' then
       begin
-        if not GuiPromptFx('Indemnity offered (0 = white peace):', idem) then idem := 0;
-        ShowStatusMsg(lastOk, lastMsg, DiplomacyAction(w, tgt, 4, idem, rng, msg), msg);
+        if GuiPromptFx('Indemnity offered (0 = white peace):', idem) then
+          ShowStatusMsg(lastOk, lastMsg, DiplomacyAction(w, tgt, 4, idem, rng, msg), msg);
       end
       else if ch = '5' then ShowStatusMsg(lastOk, lastMsg, DiplomacyAction(w, tgt, 5, 0, rng, msg), msg)
       else if ch = '6' then
@@ -693,7 +694,7 @@ begin
         GfxFillRect(14, 146, 305, 185, GuiBarBgCol);
         GfxDrawBox(14, 146, 305, 185, 14);
         GfxText57Center(151, 'PRISONER EXCHANGE', 14);
-        GuiMenuInit(sub, 1, 0);
+        GuiMenuInit(sub, 3, 0);
         GuiMenuAdd(sub, 20, 166, 76, '1', '[1] Swap', 15);
         GuiMenuAdd(sub, 102, 166, 94, '2', '[2] Buy Ours', 15);
         GuiMenuAdd(sub, 202, 166, 98, '3', '[3] Sell Theirs', 15);

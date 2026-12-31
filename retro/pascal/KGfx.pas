@@ -177,12 +177,12 @@ end;
 function GfxModeName(m: Byte): string;
 begin
   case m of
-    GFX_NONE:     GfxModeName := 'Text Only (MDA / Monochrome)';
-    GFX_CGA16:    GfxModeName := 'CGA 16-Color (160x100 Tweaked)';
-    GFX_CGA4:     GfxModeName := 'CGA 4-Color (320x200 Mode 04h)';
-    GFX_TANDY320: GfxModeName := 'Tandy/PCjr 16-Color (320x200)';
-    GFX_TANDY160: GfxModeName := 'Tandy/PCjr 16-Color (160x200)';
-    GFX_EGA320:   GfxModeName := 'EGA/VGA 16-Color (320x200)';
+    GFX_NONE:     GfxModeName := 'Text Only (MDA / Mono)';
+    GFX_CGA16:    GfxModeName := 'CGA 160x100 16-Color';
+    GFX_CGA4:     GfxModeName := 'CGA 320x200 4-Color';
+    GFX_TANDY320: GfxModeName := 'Tandy/PCjr 320x200 16-Col';
+    GFX_TANDY160: GfxModeName := 'Tandy/PCjr 160x200 16-Col';
+    GFX_EGA320:   GfxModeName := 'EGA/VGA 320x200 16-Col';
   else
     GfxModeName := 'Text Only';
   end;
@@ -1190,7 +1190,7 @@ begin
   if (w <> 320) or (gGfxDir[idx].Flags <> 0) then Exit;
   pairs := w shr 1; { 160 packed pixel pairs per scanline }
   useBuf := (gImgBuf <> nil) and (h <= 160);
-  if useBuf then GfxShowBusy(True);
+  if useBuf and (yStart >= 10) then GfxShowBusy(True);
   IoSeek(gGfxDir[idx].Off);
   for y := 0 to h - 1 do
   begin
@@ -1221,7 +1221,7 @@ begin
   if useBuf then
   begin
     VenetianBlit(yStart, h);
-    GfxShowBusy(False);
+    if yStart >= 10 then GfxShowBusy(False);
   end;
 end;
 
@@ -1246,7 +1246,7 @@ begin
     Exit;
   end;
   useBuf := (gImgBuf <> nil) and (h <= 160);
-  if useBuf then GfxShowBusy(True);
+  if useBuf and (yStart >= 10) then GfxShowBusy(True);
   IoSeek(gGfxDir[idx].Off);
   for y := 0 to h - 1 do
   begin
@@ -1287,7 +1287,7 @@ begin
   if useBuf then
   begin
     VenetianBlit(yStart, h);
-    GfxShowBusy(False);
+    if yStart >= 10 then GfxShowBusy(False);
   end;
 end;
 

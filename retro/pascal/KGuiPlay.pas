@@ -54,7 +54,6 @@ begin
       GfxWrapText(4, 141, GUI_COLS, 4, ev.Desc, 7, used);
   end;
   GuiFootBar('[Any key] Continue to Battle');
-  GfxEndFrame;
   if GuiReadChoice = #0 then ;
 end;
 
@@ -328,7 +327,12 @@ begin
     if Length(extra) > 0 then extra := extra + ' | ';
     extra := extra + 'Cav lost: ' + FmtComma(res.AtkCavLoss) + '/' + FmtComma(res.DfnCavLoss);
   end;
-  if (Length(extra) > 0) and (y <= 156) then
+  if (res.AtkChariotLoss > 0) or (res.DfnChariotLoss > 0) then
+  begin
+    if Length(extra) > 0 then extra := extra + ' | ';
+    extra := extra + 'Chr: ' + FmtInt(res.AtkChariotLoss) + '/' + FmtInt(res.DfnChariotLoss);
+  end;
+  if (Length(extra) > 0) and (y <= 154) then
   begin
     Inc(y, 3);
     GfxText57(15, y, Copy(extra, 1, 48), 7);

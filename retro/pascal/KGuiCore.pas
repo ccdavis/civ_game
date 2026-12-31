@@ -228,6 +228,7 @@ procedure GuiMenuDrawItem(const m: TGuiMenu; idx: Integer; hi: Boolean);
 var
   it: TGuiMenuItem;
   bg, fg: Byte;
+  maxCh: Integer;
 begin
   if (idx < 0) or (idx >= m.Count) then Exit;
   it := m.Items[idx];
@@ -246,10 +247,16 @@ begin
   begin
     if hi then GfxDrawBox(it.X - 2, it.Y - 1, it.X + it.W - 1, it.Y + 7, 15)
     else GfxDrawBox(it.X - 2, it.Y - 1, it.X + it.W - 1, it.Y + 7, 14);
-    GfxText57(it.X + 3, it.Y, it.Text, fg);
+    maxCh := (it.W - 6) div 6;
+    if maxCh < 1 then maxCh := 1;
+    GfxText57(it.X + 3, it.Y, Copy(it.Text, 1, maxCh), fg);
   end
   else
-    GfxText57(it.X, it.Y, it.Text, fg);
+  begin
+    maxCh := (it.W - 1) div 6;
+    if maxCh < 1 then maxCh := 1;
+    GfxText57(it.X, it.Y, Copy(it.Text, 1, maxCh), fg);
+  end;
 end;
 
 procedure GuiMenuDrawAll(const m: TGuiMenu);
@@ -547,9 +554,13 @@ var
 begin
   GuiFootBar('[Space/Enter] Next Page    [Esc] Close');
   ch := GuiReadChoice;
+  if ch = #27 then
+  begin
+    gGuiPageRow := -99;
+    Exit;
+  end;
   GuiFullClear;
   gGuiPageRow := 0;
-  if ch = #27 then gGuiPageRow := -99;
 end;
 
 procedure GuiPageBegin(const title: string; w: PWorld; p: PNation);
@@ -773,8 +784,8 @@ begin
   GuiMenuInit(m, 2, sel);
   GuiMenuAdd(m, 12, 136, 148, '1', '[1] Begin New Chronicle', 15);
   GuiMenuAdd(m, 12, 146, 148, '3', '[3] Reference Map', 15);
-  GuiMenuAdd(m, 12, 156, 196, 'g', '[G] ' + Copy(GfxModeName(gGfxMode), 1, 27), 11);
-  GuiMenuAdd(m, 12, 166, 196, 's', '[S] ' + Copy(SndModeName(gSndMode), 1, 25), 11);
+  GuiMenuAdd(m, 12, 156, 200, 'g', '[G] ' + Copy(GfxModeName(gGfxMode), 1, 29), 11);
+  GuiMenuAdd(m, 12, 166, 200, 's', '[S] ' + Copy(SndModeName(gSndMode), 1, 29), 11);
   GuiMenuAdd(m, 168, 136, 142, '2', '[2] Load Chronicle', 15);
   GuiMenuAdd(m, 168, 146, 142, 'v', '[V] Text: ' + TextModeLabel, 11);
   GuiMenuAdd(m, 224, 166, 86, 'q', '[Q] Quit', 12);

@@ -55,7 +55,7 @@ begin
   case m of
     SND_NONE:    SndModeName := 'Silent (No Sound)';
     SND_SPEAKER: SndModeName := 'IBM PC Speaker (1-Voice)';
-    SND_TANDY:   SndModeName := 'PCjr / Tandy 1000 (3-Voice PSG)';
+    SND_TANDY:   SndModeName := 'PCjr/Tandy 3-Voice PSG';
   else
     SndModeName := 'Silent';
   end;
