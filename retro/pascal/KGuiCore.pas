@@ -56,6 +56,7 @@ procedure GuiMenuAdd(var m: TGuiMenu; x, y, w: Integer; key: Char;
 procedure GuiMenuAddBtn(var m: TGuiMenu; x, y, w: Integer; key: Char;
                         const txt: string; fg: Byte);
 procedure GuiMenuDrawItem(const m: TGuiMenu; idx: Integer; hi: Boolean);
+procedure GuiMenuDrawAll(const m: TGuiMenu);
 function GuiMenuRun(var m: TGuiMenu; const extraKeys: string): Char;
 
 function GuiReadChoice: Char;
@@ -149,13 +150,19 @@ end;
 
 procedure GuiDrawScene(artId: Word; w: PWorld; p: PNation);
 begin
-  GuiTopBar(w, p);
   if gGuiLastArt <> artId then
   begin
+    GfxBeginFrame;
+    GuiTopBar(w, p);
     GfxDrawArt(artId, 10);
     gGuiLastArt := artId;
+    GuiPaneClear;
+  end
+  else
+  begin
+    GuiTopBar(w, p);
+    GuiPaneClear;
   end;
-  GuiPaneClear;
 end;
 
 procedure GuiToast(ok: Boolean; const msg: string);
@@ -174,6 +181,7 @@ var
   ext: Boolean;
   ch: Char;
 begin
+  GfxEndFrame;
   ch := GfxReadKey(ext);
   if ext then GuiReadChoice := #0
   else if (ch >= 'A') and (ch <= 'Z') then GuiReadChoice := Chr(Ord(ch) + 32)
@@ -240,16 +248,25 @@ begin
     GfxText57(it.X, it.Y, it.Text, fg);
 end;
 
+procedure GuiMenuDrawAll(const m: TGuiMenu);
+var
+  i: Integer;
+begin
+  if m.Count <= 0 then Exit;
+  for i := 0 to m.Count - 1 do
+    GuiMenuDrawItem(m, i, i = m.Sel);
+end;
+
 function GuiMenuRun(var m: TGuiMenu; const extraKeys: string): Char;
 var
   i, oldSel, step: Integer;
   ch: Char;
   ext: Boolean;
 begin
-  if m.Count <= 0 then begin GuiMenuRun := #27; Exit; end;
+  if m.Count <= 0 then begin GfxEndFrame; GuiMenuRun := #27; Exit; end;
   if (m.Sel < 0) or (m.Sel >= m.Count) then m.Sel := 0;
-  for i := 0 to m.Count - 1 do
-    GuiMenuDrawItem(m, i, i = m.Sel);
+  GuiMenuDrawAll(m);
+  GfxEndFrame;
   repeat
     ch := GfxReadKey(ext);
     if ext then
@@ -372,6 +389,7 @@ begin
   GfxFillRect(14, 150, 305, 185, GuiBarBgCol);
   GfxDrawBox(14, 150, 305, 185, 14);
   GfxText57Center(155, Copy(prompt, 1, 46), 14);
+  GuiFootBar('[Arrows/Y/N] Choose  [Enter] Confirm');
   GuiMenuInit(m, 2, 0);
   GuiMenuAdd(m, 84, 169, 64, 'y', '[Y] Yes', 15);
   GuiMenuAdd(m, 174, 169, 60, 'n', '[N] No', 15);
@@ -394,6 +412,7 @@ end;
 
 procedure GuiPageBegin(const title: string; w: PWorld; p: PNation);
 begin
+  GfxBeginFrame;
   gGuiPageTitle := Copy(title, 1, 52);
   if (w <> nil) and (p <> nil) then GuiTopBar(w, p)
   else GuiTitleBar(gGuiPageTitle);
@@ -466,7 +485,7 @@ function GuiShowMap(w: PWorld; var envoyNat: TNationId): Char;
 var
   sel: TNationId;
   ch: Char;
-  ext, flashOn: Boolean;
+  ext, flashOn, firstDraw: Boolean;
   i, x: Integer;
   n: PNation;
   info, st: string;
@@ -476,9 +495,12 @@ begin
   envoyNat := NAT_NONE;
   GuiShowMap := 'h';
   gGuiLastArt := GUI_ART_NONE;
+  firstDraw := True;
   if w <> nil then sel := w^.Core.PlayerId else sel := NAT_THALASSOS;
   repeat
-    GfxDrawMap(w, 0, sel);
+    GfxBeginFrame;
+    GfxDrawMap(w, 0, sel, not firstDraw);
+    firstDraw := False;
     GfxFillRect(0, 160, 319, 199, 0);
     GfxHLine(0, 319, 160, 14);
     x := 6;
@@ -538,6 +560,8 @@ begin
       GuiFootBar('[Arrows/1-7] Browse Realms   [Esc/Enter] Back');
     end;
 
+    { Flip completed EGA back-page before starting capital pulse }
+    GfxEndFrame;
     { Flash player capital dot smoothly while waiting for a key }
     flashOn := True;
     lastTick := MemL[$0040:$006C];
@@ -597,6 +621,7 @@ var
   m: TGuiMenu;
 begin
   gGuiLastArt := GUI_ART_NONE;
+  GfxBeginFrame;
   GfxClear(0);
   GfxDrawArt(GFX_TITLE, 2);
   GfxDrawBox(2, 117, 317, 187, 6);
@@ -639,12 +664,15 @@ begin
   { Step 1: Browse the 7 civilizations with live City Panoramas }
   repeat
     InitSingleNation(selNat, tmpN);
-    GuiTitleBar('CHOOSE CIVILIZATION (' + FmtInt(selNat + 1) + '/7): ' + UpperStr(NationShort(selNat)));
     if gGuiLastArt <> GFX_CITY_GOOD + Word(selNat) then
     begin
+      GfxBeginFrame;
+      GuiTitleBar('CHOOSE CIVILIZATION (' + FmtInt(selNat + 1) + '/7): ' + UpperStr(NationShort(selNat)));
       GfxDrawArt(GFX_CITY_GOOD + Word(selNat), 10);
       gGuiLastArt := GFX_CITY_GOOD + Word(selNat);
-    end;
+    end
+    else
+      GuiTitleBar('CHOOSE CIVILIZATION (' + FmtInt(selNat + 1) + '/7): ' + UpperStr(NationShort(selNat)));
     GuiPaneClear;
     GfxText57(4, 119, NationName(selNat) + ' -- ' + NationCapital(selNat), 14);
     GfxText57(4, 128, 'Prov:' + FmtInt(tmpN^.Provinces) + '  Pop:' + FmtPopK(tmpN^.TotalPop) +
@@ -653,6 +681,7 @@ begin
               ' (' + NationCurrency(selNat) + ')', 11);
     GfxWrapText(4, 148, GUI_COLS, 4, NationSocietyDesc(selNat), 7, used);
     GuiFootBar('[<-/-> 1-7] Browse  [M] Map  [Enter] Pick  [Esc] Back');
+    GfxEndFrame;
 
     ch := GfxReadKey(ext);
     if ext then
@@ -676,13 +705,17 @@ begin
   { Step 2: Choose Military Doctrine }
   gGuiLastArt := GUI_ART_NONE;
   repeat
-    GuiTitleBar('MILITARY DOCTRINE FOR ' + UpperStr(NationShort(selNat)) +
-                ' (' + FmtInt(selDoc + 1) + '/7)');
     if gGuiLastArt <> GFX_SC_MUSTER then
     begin
+      GfxBeginFrame;
+      GuiTitleBar('MILITARY DOCTRINE FOR ' + UpperStr(NationShort(selNat)) +
+                  ' (' + FmtInt(selDoc + 1) + '/7)');
       GfxDrawArt(GFX_SC_MUSTER, 10);
       gGuiLastArt := GFX_SC_MUSTER;
-    end;
+    end
+    else
+      GuiTitleBar('MILITARY DOCTRINE FOR ' + UpperStr(NationShort(selNat)) +
+                  ' (' + FmtInt(selDoc + 1) + '/7)');
     GuiPaneClear;
     if selDoc = natDoc then
       GfxText57(4, 119, DocName(selDoc) + '  [NATIVE TRADITION]', 14)
@@ -692,6 +725,7 @@ begin
     GfxWrapText(4, 139, GUI_COLS, 2, '+ ' + DocStrengths(selDoc), 10, used);
     GfxWrapText(4, 157, GUI_COLS, 2, '- ' + DocWeaknesses(selDoc), 12, used);
     GuiFootBar('[<-/-> 1-7] Browse  [Enter] Begin Rule  [Esc] Back');
+    GfxEndFrame;
 
     ch := GfxReadKey(ext);
     if ext then
@@ -760,6 +794,7 @@ begin
     Inc(cnt);
     FindNext(sr);
   end;
+  GfxBeginFrame;
   GuiTitleBar('LOAD SAVED CHRONICLE');
   GuiFullClear;
   if cnt = 0 then

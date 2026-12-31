@@ -58,6 +58,9 @@ procedure GfxClear(col: Byte);
 procedure GfxHLine(x0, x1, y: Integer; col: Byte);
 procedure GfxDrawBox(x0, y0, x1, y1: Integer; col: Byte);
 procedure GfxFillRect(x0, y0, x1, y1: Integer; col: Byte);
+procedure GfxShowBusy(on: Boolean);
+procedure GfxBeginFrame;
+procedure GfxEndFrame;
 procedure GfxText57(x, y: Integer; const s: string; fg: Byte);
 procedure GfxText57Center(y: Integer; const s: string; fg: Byte);
 procedure GfxText88(x, y: Integer; const s: string; fg: Byte);
@@ -65,7 +68,7 @@ procedure GfxText88Center(y: Integer; const s: string; fg: Byte);
 procedure GfxWrapText(x, y, maxCols, maxLines: Integer; const s: string;
                       fg: Byte; var linesUsed: Integer);
 procedure GfxDrawArt(id: Word; yStart: Integer);
-procedure GfxDrawMap(w: PWorld; yStart: Integer; hlNat: TNationId);
+procedure GfxDrawMap(w: PWorld; yStart: Integer; hlNat: TNationId; fast: Boolean);
 procedure GfxDrawCapDot(nat: TNationId; yStart: Integer; col, rimCol: Byte);
 function GfxKeyPressed: Boolean;
 function GfxReadKey(var isExt: Boolean): Char;
@@ -103,6 +106,9 @@ const
   );
 
 type
+  TImgBuf = array[0..25599] of Byte;
+  PImgBuf = ^TImgBuf;
+
   TGfxDirEntry = record
     Id: Word;
     W, H: Word;
@@ -126,6 +132,10 @@ var
   gProvCol: array[0..36] of Byte;
   gPlayFile: Text;
   gPlayActive: Boolean;
+  gEgaVisPage: Byte;
+  gEgaDrawOff: Word;
+  gInFrame: Boolean;
+  gImgBuf: PImgBuf;
 
 function DetectBestGfx: Byte;
 var
@@ -308,6 +318,8 @@ begin
       begin
         SetBiosMode($09);
         FillChar(Mem[$B800:0], 32768, 0);
+        if (gImgBuf = nil) and (MaxAvail >= SizeOf(TImgBuf)) then
+          GetMem(gImgBuf, SizeOf(TImgBuf));
       end;
     GFX_TANDY160:
       begin
@@ -317,8 +329,11 @@ begin
     GFX_EGA320:
       begin
         SetBiosMode($0D);
+        gEgaVisPage := 0;
+        gEgaDrawOff := 0;
+        gInFrame := False;
         PortW[$3C4] := $0F02;
-        FillChar(Mem[$A000:0], 8000, 0);
+        FillChar(Mem[$A000:0], 16384, 0);
       end;
     GFX_CGA16:
       begin
@@ -344,6 +359,8 @@ begin
         r.AH := $0B; r.BH := 1; r.BL := 0; Intr($10, r);
         Port[$3D9] := $10; { Intense palette 0 }
         FillChar(Mem[$B800:0], 16384, 0);
+        if (gImgBuf = nil) and (MaxAvail >= SizeOf(TImgBuf)) then
+          GetMem(gImgBuf, SizeOf(TImgBuf));
       end;
   end;
   gInGfx := True;
@@ -352,6 +369,14 @@ end;
 procedure GfxLeave;
 begin
   if not gInGfx then Exit;
+  if gImgBuf <> nil then
+  begin
+    FreeMem(gImgBuf, SizeOf(TImgBuf));
+    gImgBuf := nil;
+  end;
+  gInFrame := False;
+  gEgaVisPage := 0;
+  gEgaDrawOff := 0;
   if (gSavedMode = 7) or (gSavedMode = 2) or (gSavedMode = 3) then
     SetBiosMode(gSavedMode)
   else
@@ -392,7 +417,7 @@ begin
         for pl := 0 to 3 do
         begin
           PortW[$3CE] := (Word(pl) shl 8) or $04; { Read Map Select }
-          BlockWrite(f, Mem[$A000:0], 8000);
+          BlockWrite(f, Mem[$A000 : Word(gEgaVisPage) shl 13], 8000);
         end;
         PortW[$3CE] := $0004;
       end;
@@ -429,7 +454,7 @@ begin
       end;
     GFX_EGA320:
       begin
-        off := Word(y) * 40 + Word(x shr 3);
+        off := gEgaDrawOff + Word(y) * 40 + Word(x shr 3);
         mask := $80 shr (x and 7);
         PortW[$3CE] := (Word(mask) shl 8) or $08; { Bit Mask }
         PortW[$3CE] := $0205;                     { Write Mode 2 }
@@ -516,7 +541,7 @@ begin
           end;
           p0[bx] := b0; p1[bx] := b1; p2[bx] := b2; p3[bx] := b3;
         end;
-        off := Word(y) * 40;
+        off := gEgaDrawOff + Word(y) * 40;
         PortW[$3C4] := $0102; Move(p0[0], Mem[$A000:off], 40);
         PortW[$3C4] := $0202; Move(p1[0], Mem[$A000:off], 40);
         PortW[$3C4] := $0402; Move(p2[0], Mem[$A000:off], 40);
@@ -615,7 +640,7 @@ begin
       PortW[$3CE] := $FF08;
       for y := y0 to y1 do
       begin
-        off := Word(y) * 40 + Word(bx0);
+        off := gEgaDrawOff + Word(y) * 40 + Word(bx0);
         FillChar(Mem[$A000:off], Word(cnt), $FF);
       end;
       PortW[$3CE] := $0001;
@@ -672,6 +697,99 @@ end;
 procedure GfxFillRect(x0, y0, x1, y1: Integer; col: Byte);
 begin
   FillRect(x0, y0, x1, y1, col);
+end;
+
+{ 7x7 amber hourglass wait badge in top-right corner of visible screen }
+const
+  HourglassBmp: array[0..6] of Byte = ($7F, $22, $14, $08, $14, $3E, $7F);
+
+procedure GfxShowBusy(on: Boolean);
+var
+  savedOff: Word;
+  bg, row, col, bits: Byte;
+begin
+  if not gInGfx then Exit;
+  savedOff := gEgaDrawOff;
+  if gGfxMode = GFX_EGA320 then
+    gEgaDrawOff := Word(gEgaVisPage) shl 13;
+  if gGfxMode = GFX_CGA4 then bg := 0 else bg := 1;
+  FillRect(309, 0, 318, 8, bg);
+  if on then
+  begin
+    for row := 0 to 6 do
+    begin
+      bits := HourglassBmp[row];
+      for col := 0 to 6 do
+        if (bits and ($40 shr col)) <> 0 then
+          PutPix(310 + col, 1 + row, 14);
+    end;
+  end;
+  gEgaDrawOff := savedOff;
+end;
+
+procedure WaitOneTick;
+var
+  t0, cur: LongInt;
+begin
+  t0 := MemL[$0040:$006C];
+  repeat
+    cur := MemL[$0040:$006C];
+  until (cur <> t0);
+end;
+
+procedure GfxBeginFrame;
+begin
+  if not gInGfx then Exit;
+  if gGfxMode = GFX_EGA320 then
+  begin
+    if gInFrame then Exit;
+    GfxShowBusy(True);
+    gEgaDrawOff := Word(1 - gEgaVisPage) shl 13;
+    gInFrame := True;
+  end;
+end;
+
+procedure GfxEndFrame;
+var
+  r: Registers;
+  guard: Word;
+begin
+  if not gInGfx then Exit;
+  if (gGfxMode = GFX_EGA320) and gInFrame then
+  begin
+    { Wait for vertical retrace for tear-free hardware page flip }
+    if (not gGfxNoWait) and (not gPlayActive) then
+    begin
+      guard := 0;
+      while ((Port[$3DA] and 8) <> 0) and (guard < 60000) do Inc(guard);
+      guard := 0;
+      while ((Port[$3DA] and 8) = 0) and (guard < 60000) do Inc(guard);
+    end;
+    gEgaVisPage := 1 - gEgaVisPage;
+    r.AH := $05;
+    r.AL := gEgaVisPage;
+    Intr($10, r);
+    gEgaDrawOff := Word(gEgaVisPage) shl 13;
+    gInFrame := False;
+  end;
+end;
+
+procedure VenetianBlit(yStart: Integer; h: Word);
+var
+  pass, y: Word;
+begin
+  for pass := 0 to 3 do
+  begin
+    y := pass;
+    while y < h do
+    begin
+      Move(gImgBuf^[y * 160], gPairBuf[0], 160);
+      BlitPairScanline(yStart + Integer(y));
+      Inc(y, 4);
+    end;
+    if (pass < 3) and (not gGfxNoWait) and (not gPlayActive) then
+      WaitOneTick;
+  end;
 end;
 
 procedure DrawLine(x0, y0, x1, y1: Integer; col: Byte);
@@ -939,6 +1057,7 @@ var
   idx: Integer;
   w, h, y, pairs, pos, cnt, k: Word;
   cmd, v: Byte;
+  useBuf: Boolean;
 begin
   idx := FindEntry(id);
   if idx < 0 then Exit;
@@ -946,6 +1065,8 @@ begin
   h := gGfxDir[idx].H;
   if (w <> 320) or (gGfxDir[idx].Flags <> 0) then Exit;
   pairs := w shr 1; { 160 packed pixel pairs per scanline }
+  useBuf := (gImgBuf <> nil) and (h <= 160);
+  if useBuf then GfxShowBusy(True);
   IoSeek(gGfxDir[idx].Off);
   for y := 0 to h - 1 do
   begin
@@ -970,19 +1091,38 @@ begin
         Inc(pos, cnt);
       end;
     end;
-    BlitPairScanline(yStart + Integer(y));
+    if useBuf then Move(gPairBuf[0], gImgBuf^[y * 160], 160)
+    else BlitPairScanline(yStart + Integer(y));
+  end;
+  if useBuf then
+  begin
+    VenetianBlit(yStart, h);
+    GfxShowBusy(False);
   end;
 end;
 
-procedure DrawDynamicMapImage(yStart: Integer);
+procedure DrawDynamicMapImage(yStart: Integer; fast: Boolean);
 var
   idx: Integer;
   h, y, pos, cnt, k: Word;
   cmd, v, c1, c2: Byte;
+  useBuf: Boolean;
 begin
   idx := FindEntry(GFX_MAP);
   if idx < 0 then Exit;
   h := gGfxDir[idx].H;
+  if fast and (gImgBuf <> nil) and (h <= 160) then
+  begin
+    { Instant single-pass blit from cached RAM map buffer when changing highlighted realm }
+    for y := 0 to h - 1 do
+    begin
+      Move(gImgBuf^[y * 160], gPairBuf[0], 160);
+      BlitPairScanline(yStart + Integer(y));
+    end;
+    Exit;
+  end;
+  useBuf := (gImgBuf <> nil) and (h <= 160);
+  if useBuf then GfxShowBusy(True);
   IoSeek(gGfxDir[idx].Off);
   for y := 0 to h - 1 do
   begin
@@ -1017,7 +1157,13 @@ begin
       c2 := gLineBuf[(k shl 1) + 1];
       gPairBuf[k] := (c1 shl 4) or c2;
     end;
-    BlitPairScanline(yStart + Integer(y));
+    if useBuf then Move(gPairBuf[0], gImgBuf^[y * 160], 160)
+    else BlitPairScanline(yStart + Integer(y));
+  end;
+  if useBuf then
+  begin
+    VenetianBlit(yStart, h);
+    GfxShowBusy(False);
   end;
 end;
 
@@ -1042,35 +1188,38 @@ begin
       end;
 end;
 
-procedure GfxDrawMap(w: PWorld; yStart: Integer; hlNat: TNationId);
+procedure GfxDrawMap(w: PWorld; yStart: Integer; hlNat: TNationId; fast: Boolean);
 var
   i, cx, cy: Integer;
   own: TNationId;
   col: Byte;
   c: PCampaign;
 begin
-  for i := 0 to PROVINCE_COUNT - 1 do
+  if not fast then
   begin
-    if w <> nil then own := w^.Core.ProvinceOwners[i]
-    else own := ProvSpecs[i].InitialOwner;
-    if (own >= 0) and (own < NATION_COUNT) then
+    for i := 0 to PROVINCE_COUNT - 1 do
     begin
-      if (w <> nil) and (w^.Nations[own] <> nil) and (not w^.Nations[own]^.IsAlive) then
-        gProvCol[i] := 8
+      if w <> nil then own := w^.Core.ProvinceOwners[i]
+      else own := ProvSpecs[i].InitialOwner;
+      if (own >= 0) and (own < NATION_COUNT) then
+      begin
+        if (w <> nil) and (w^.Nations[own] <> nil) and (not w^.Nations[own]^.IsAlive) then
+          gProvCol[i] := 8
+        else
+          gProvCol[i] := MapNatCol[own];
+      end
       else
-        gProvCol[i] := MapNatCol[own];
-    end
-    else
-      gProvCol[i] := 8;
+        gProvCol[i] := 8;
+    end;
+    gProvCol[31] := 1;
+    gProvCol[32] := 0;
+    gProvCol[33] := 9;
+    gProvCol[34] := 3;
+    gProvCol[35] := 14;
+    gProvCol[36] := 8;
   end;
-  gProvCol[31] := 1;
-  gProvCol[32] := 0;
-  gProvCol[33] := 9;
-  gProvCol[34] := 3;
-  gProvCol[35] := 14;
-  gProvCol[36] := 8;
 
-  DrawDynamicMapImage(yStart);
+  DrawDynamicMapImage(yStart, fast);
 
   if (w <> nil) and (w^.CampCount > 0) then
   begin
@@ -1172,7 +1321,7 @@ begin
   if not GfxAvailable then Exit;
   if gGfxMode = GFX_CGA16 then yOff := 20 else yOff := 0;
   GfxEnter;
-  GfxDrawMap(w, yOff, NAT_NONE);
+  GfxDrawMap(w, yOff, NAT_NONE, False);
 
   { Bottom legend & year banner in rows 160..199 (skipped in 160x100 CGA) }
   if gGfxMode <> GFX_CGA16 then

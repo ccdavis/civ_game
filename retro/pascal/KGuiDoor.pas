@@ -11,12 +11,14 @@ uses KFixed, KCore, KStrPool, KTypes, KData, KProse, KProvs, KModels,
      KRelig, KEcon, KWorks, KMil1, KMil2, KMil3, KPol, KGfx, KSound, KGuiCore;
 
 procedure GuiDoorSteward(w: PWorld; p: PNation);
+procedure GuiDoorWorks(w: PWorld; p: PNation);
+procedure GuiDoorCaptives(w: PWorld; p: PNation);
 procedure GuiDoorScholars(w: PWorld; p: PNation);
 procedure GuiDoorMarshal(w: PWorld; p: PNation);
 procedure GuiDoorEnvoys(w: PWorld; p: PNation; directTgt: TNationId);
 procedure GuiDoorTemple(w: PWorld; p: PNation);
 
-procedure GuiShowBriefing(w: PWorld; p: PNation);
+function GuiShowBriefing(w: PWorld; p: PNation): Char;
 procedure GuiShowLedger(w: PWorld; p: PNation);
 procedure GuiShowChronicle(w: PWorld; p: PNation);
 procedure GuiShowArtGallery(w: PWorld; p: PNation);
@@ -787,72 +789,142 @@ begin
   until False;
 end;
 
-{ ---- Full-Page Readers: Briefing, Ledger, Chronicle, Art Gallery ---- }
+{ ---- Interactive Spring Briefing with Urgent Action Links (mirrors Web hall.js) ---- }
 
-procedure GuiShowBriefing(w: PWorld; p: PNation);
+const
+  ACT_NONE    = 0;
+  ACT_WORKS   = 1;
+  ACT_STEWARD = 2;
+  ACT_CAPTIVE = 3;
+  ACT_MARSHAL = 4;
+  ACT_TEMPLE  = 5;
+  ACT_HALL    = 6;
+  ACT_MAP     = 7;
+
+function GuiShowBriefing(w: PWorld; p: PNation): Char;
 var
   bd: TGreerBreakdown;
   gb: TGrainBalance;
   blk: TNavalBlockadeInfo;
-  any: Boolean;
+  m: TGuiMenu;
+  acts: array[0..MAX_MENU_ITEMS - 1] of Byte;
+  cnt, y, sel, picked: Integer;
+  ch: Char;
+
+  procedure AddAlert(act: Byte; const txt: string; col: Byte);
+  begin
+    if cnt >= 9 then Exit;
+    acts[cnt] := act;
+    GuiMenuAdd(m, 4, y, 312, Chr(Ord('1') + cnt),
+               '[' + FmtInt(cnt + 1) + '] ' + Copy(txt, 1, 47), col);
+    Inc(cnt);
+    Inc(y, 12);
+  end;
+
 begin
-  EstimateGreerBreakdown(p, w, FX_ONE, -FX_ONE, bd);
-  EstimateGrainBalance(p, w, FX_ONE, -FX_ONE, gb);
-  GetNavalBlockadeInfo(p, w, blk);
-  any := False;
-  GuiPageBegin('SPRING BRIEFING -- ' + UpperStr(p^.DeputyTitled), w, p);
-  if bd.Surplus < 0 then
-  begin
-    GuiPageWrap('* URGENT: Public works maintenance exceeds output (' +
-                FmtFx1(bd.Production) + ' vs ' + FmtFx1(bd.Maintenance) + '). [Steward->Works]', 12);
-    any := True;
-  end
-  else if bd.Surplus < FxMulFrac(bd.Maintenance, 6, 100) then
-  begin
-    GuiPageWrap('* Civic surplus is thin (' + FmtSignedFx1(bd.Surplus) +
-                '). Consider retrenching or funding repairs.', 14);
-    any := True;
-  end;
-  if (p^.GrainStores < FxI(30)) or (gb.Net < -FxI(8)) then
-  begin
-    GuiPageWrap('* URGENT: Granaries at ' + FmtFx0(p^.GrainStores) + 'k (net ' +
-                FmtSignedFx1(gb.Net) + 'k/yr). Buy grain or invest in farms.', 12);
-    any := True;
-  end;
-  if p^.Treasury < FxI(40) then
-  begin
-    GuiPageWrap('* Treasury running low (' + FmtFx0(p^.Treasury) + ' ' + NationCurrency(p^.Id) + ').', 14);
-    any := True;
-  end;
-  if p^.Stability < FxI(48) then
-  begin
-    GuiPageWrap('* URGENT: Stability is fragile (' + FmtFx0(p^.Stability) + '/100). Hold festivals.', 12);
-    any := True;
-  end;
-  if p^.SlaveUnrest >= FxI(55) then
-  begin
-    GuiPageWrap('* Servile unrest is rising (' + FmtFx0(p^.SlaveUnrest) + '/100). Curb slavery.', 14);
-    any := True;
-  end;
-  if w^.AnyWar(p^.Id) then
-  begin
-    GuiPageWrap('* The realm is AT WAR! Review garrisons, fleet, and campaigns in Marshal.', 12);
-    any := True;
-  end;
-  if blk.Severity >= FxPct(15) then
-  begin
-    GuiPageWrap('* URGENT: ' + NationShort(blk.Blockader) + ' blockades our ports (' +
-                FmtFx0(FxMulI(blk.Severity, 100)) + '%).', 12);
-    any := True;
-  end;
-  if tfHasPending in p^.Religion.Flags then
-  begin
-    GuiPageWrap('* Priesthood petition awaits: ' + p^.Religion.Pending.Title + ' [Temple]', 14);
-    any := True;
-  end;
-  if not any then
-    GuiPageWrap('* The realm stands in fair order; granaries, coin, works, and borders are steady.', 10);
-  GuiPageEnd('[Any key] Return to Council Hall');
+  { Returns 'h' (Council Hall) or 'm' (Live Map) }
+  GuiShowBriefing := 'h';
+  sel := 0;
+  repeat
+    EstimateGreerBreakdown(p, w, FX_ONE, -FX_ONE, bd);
+    EstimateGrainBalance(p, w, FX_ONE, -FX_ONE, gb);
+    GetNavalBlockadeInfo(p, w, blk);
+
+    GfxBeginFrame;
+    GuiTopBar(w, p);
+    GuiFullClear;
+    GfxText57(4, 13, 'SPRING BRIEFING, YEAR ' + FmtInt(w^.Core.Year) + ' -- ' +
+              Copy(p^.DeputyTitled, 1, 22), 14);
+    GfxHLine(4, 315, 22, 14);
+
+    GuiMenuInit(m, 1, sel);
+    cnt := 0;
+    y := 30;
+
+    if bd.Surplus < 0 then
+      AddAlert(ACT_WORKS, 'Maint crisis (' + FmtFx1(bd.Production) + '/' +
+               FmtFx1(bd.Maintenance) + ') -> Public Works', 12)
+    else if bd.Surplus < FxMulFrac(bd.Maintenance, 6, 100) then
+      AddAlert(ACT_WORKS, 'Civic surplus thin (' + FmtSignedFx1(bd.Surplus) +
+               ') -> Public Works', 14);
+
+    if (p^.GrainStores < FxI(30)) or (gb.Net < -FxI(8)) then
+      AddAlert(ACT_STEWARD, 'Granaries low (' + FmtFx0(p^.GrainStores) + 'k, ' +
+               FmtSignedFx1(gb.Net) + '/yr) -> Steward', 12)
+    else if (p^.GrainStores >= FxMulFrac(p^.GranaryCapacity, 88, 100)) and
+            (gb.Net >= FxI(15)) then
+      AddAlert(ACT_STEWARD, 'Granaries nearly full (' + FmtFx0(p^.GrainStores) +
+               'k) -> Sell Grain', 11);
+
+    if p^.Treasury < FxI(40) then
+      AddAlert(ACT_STEWARD, 'Treasury running low (' + FmtFx0(p^.Treasury) +
+               'c) -> Steward', 14);
+
+    if p^.Stability < FxI(48) then
+      AddAlert(ACT_STEWARD, 'Stability fragile (' + FmtFx0(p^.Stability) +
+               '/100) -> Hold Festival', 12);
+
+    if p^.SlaveUnrest >= FxI(55) then
+      AddAlert(ACT_CAPTIVE, 'Servile unrest rising (' + FmtFx0(p^.SlaveUnrest) +
+               '/100) -> Captives', 14);
+
+    if w^.AnyWar(p^.Id) then
+      AddAlert(ACT_MARSHAL, 'The realm is AT WAR! -> See Marshal', 12);
+
+    if blk.Severity >= FxPct(15) then
+      AddAlert(ACT_MARSHAL, 'Blockaded by ' + NationShort(blk.Blockader) +
+               ' (' + FmtFx0(FxMulI(blk.Severity, 100)) + '%) -> Sortie', 12);
+
+    if tfHasPending in p^.Religion.Flags then
+      AddAlert(ACT_TEMPLE, 'Petition: ' + Copy(p^.Religion.Pending.Title, 1, 22) +
+               ' -> Temple', 14);
+
+    if cnt = 0 then
+    begin
+      GfxText57(4, 34, '* The realm stands in fair order; granaries, coin,', 10);
+      GfxText57(4, 44, '  public works, and borders are steady this spring.', 10);
+      y := 64;
+    end
+    else
+      Inc(y, 6);
+
+    if y > 152 then y := 152;
+    acts[cnt] := ACT_HALL;
+    GuiMenuAdd(m, 4, y, 312, 'h', '[H] Enter the Council Hall', 10);
+    Inc(cnt);
+    acts[cnt] := ACT_MAP;
+    GuiMenuAdd(m, 4, y + 12, 312, 'm', '[M] View Live Map of Kalyria', 11);
+    Inc(cnt);
+
+    GuiFootBar('[Arrows] Select  [Enter] Go to Action  [H/Esc] Hall');
+    ch := GuiMenuRun(m, '0');
+    sel := m.Sel;
+
+    if (ch = #27) or (ch = 'h') or (ch = '0') then
+    begin
+      GuiShowBriefing := 'h';
+      Exit;
+    end
+    else if ch = 'm' then
+    begin
+      GuiShowBriefing := 'm';
+      Exit;
+    end
+    else if (ch >= '1') and (Ord(ch) - Ord('1') < cnt) then
+    begin
+      picked := Ord(ch) - Ord('1');
+      case acts[picked] of
+        ACT_WORKS:   GuiDoorWorks(w, p);
+        ACT_STEWARD: GuiDoorSteward(w, p);
+        ACT_CAPTIVE: GuiDoorCaptives(w, p);
+        ACT_MARSHAL: GuiDoorMarshal(w, p);
+        ACT_TEMPLE:  GuiDoorTemple(w, p);
+        ACT_HALL:    begin GuiShowBriefing := 'h'; Exit; end;
+        ACT_MAP:     begin GuiShowBriefing := 'm'; Exit; end;
+      end;
+      sel := 0; { Re-evaluate alerts after taking action! }
+    end;
+  until False;
 end;
 
 procedure GuiShowLedger(w: PWorld; p: PNation);
@@ -935,6 +1007,7 @@ begin
     end;
     if artId = GFX_TITLE then
     begin
+      GfxBeginFrame;
       GfxClear(0);
       GfxDrawArt(GFX_TITLE, 4);
       gGuiLastArt := GUI_ART_NONE;
@@ -945,6 +1018,7 @@ begin
     GfxText88Center(136, Copy(ttl, 1, 36), 14);
     GfxText57Center(154, 'Scene ' + FmtInt(idx + 1) + ' of 7', 11);
     GuiFootBar('[<-/->] Next Scene   [Esc/Space] Back to Hall');
+    GfxEndFrame;
     ch := GfxReadKey(ext);
     if ext then
     begin

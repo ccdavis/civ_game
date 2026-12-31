@@ -54,6 +54,7 @@ begin
       GfxWrapText(4, 141, GUI_COLS, 4, ev.Desc, 7, used);
   end;
   GuiFootBar('[Any key] Continue to Battle');
+  GfxEndFrame;
   if GuiReadChoice = #0 then ;
 end;
 
@@ -337,6 +338,7 @@ begin
   mapJump := False;
   sel := 0;
   repeat
+    GfxBeginFrame;
     GuiTopBar(w, p);
     GuiFullClear;
     GfxText57(4, 14, 'REALM MENU -- ' + UpperStr(NationName(p^.Id)), 14);
@@ -360,7 +362,10 @@ begin
     if ch = #27 then Exit
     else if ch = 'm' then begin mapJump := True; Exit; end
     else if ch = 'l' then GuiShowLedger(w, p)
-    else if ch = 'b' then GuiShowBriefing(w, p)
+    else if ch = 'b' then
+    begin
+      if GuiShowBriefing(w, p) = 'm' then begin mapJump := True; Exit; end;
+    end
     else if ch = 'c' then GuiShowChronicle(w, p)
     else if ch = 's' then
     begin
@@ -419,7 +424,7 @@ begin
   end;
 end;
 
-function GuiCouncilHall(w: PWorld; p: PNation; startOnMap: Boolean): string;
+function GuiCouncilHall(w: PWorld; p: PNation; startMode: Byte): string;
 var
   ch, mapAct: Char;
   hl, stNote, scNote, maNote, enNote, tmNote, subRes: string;
@@ -428,11 +433,18 @@ var
   m: TGuiMenu;
   sel: Integer;
   bd: TGreerBreakdown;
-  wantMap, mapJump: Boolean;
+  wantMap, wantBrief, mapJump: Boolean;
 begin
+  { startMode: 0 = Council Hall, 1 = Live Map (new game), 2 = Spring Briefing (after year end) }
   sel := 0;
-  wantMap := startOnMap;
+  wantMap := (startMode = 1);
+  wantBrief := (startMode = 2);
   repeat
+    if wantBrief then
+    begin
+      wantBrief := False;
+      if GuiShowBriefing(w, p) = 'm' then wantMap := True;
+    end;
     if wantMap then
     begin
       wantMap := False;
@@ -508,7 +520,7 @@ begin
     end
     else if ch = 'm' then wantMap := True
     else if ch = 'l' then GuiShowLedger(w, p)
-    else if ch = 'b' then GuiShowBriefing(w, p)
+    else if ch = 'b' then wantBrief := True
     else if ch = 'c' then GuiShowChronicle(w, p)
     else if ch = 'a' then GuiShowArtGallery(w, p)
     else if ch = 's' then
@@ -602,9 +614,9 @@ var
   opts: TSimOptions;
   sum: PYearSummary;
   depNotes: TNoteList;
-  showMapFirst: Boolean;
+  startMode: Byte;
 begin
-  showMapFirst := startOnMap;
+  if startOnMap then startMode := 1 else startMode := 0;
   repeat
     p := gWorld^.Nations[gWorld^.Core.PlayerId];
     if gWorld^.Core.GameOver then
@@ -624,12 +636,12 @@ begin
     end
     else
     begin
-      outcome := GuiCouncilHall(gWorld, p, showMapFirst);
-      showMapFirst := False;
+      outcome := GuiCouncilHall(gWorld, p, startMode);
+      startMode := 0;
     end;
 
     if (outcome = 'quit') or (outcome = 'title') then begin GuiMainLoop := outcome; Exit; end;
-    if outcome = 'reload' then begin showMapFirst := True; Continue; end;
+    if outcome = 'reload' then begin startMode := 1; Continue; end;
 
     CaptureYearStart(p, before);
     FillChar(opts, SizeOf(opts), 0);
@@ -648,6 +660,8 @@ begin
     GuiYearSummary(gWorld, gWorld^.Nations[gWorld^.Core.PlayerId], before, sum^);
     sum^.Done;
     Dispose(sum);
+    { Present the interactive Spring Briefing with urgent action links after each year }
+    startMode := 2;
   until False;
 end;
 
