@@ -222,13 +222,14 @@ func buildTitleImage() (*image.RGBA, error) {
 	return img, nil
 }
 
-// Map pixel semantic codes (0..30 = province IDs, 31..35 = terrain/chrome).
+// Map pixel semantic codes (0..30 = province IDs, 31..36 = terrain/chrome).
 const (
 	MAP_SEA    = 31
 	MAP_BORDER = 32
 	MAP_RIVER  = 33
 	MAP_GRID   = 34
 	MAP_FRAME  = 35
+	MAP_MTN    = 36
 )
 
 type mapGeo struct {
@@ -238,18 +239,166 @@ type mapGeo struct {
 	prvY [31]int
 }
 
-// buildDynamicMap builds a 320x160 province-ID raster directly from game.KalyriaProvinces polygons.
+type mPt struct{ x, y float64 }
+
+func mapDetNoise(seed, step, idx int) float64 {
+	val := math.Sin(float64(seed)*127.1+float64(step)*311.7+float64(idx)*74.7) * 43758.5453123
+	frac := val - math.Floor(val)
+	return frac*2.0 - 1.0
+}
+
+func mapSubdivide(pts []mPt, iterations int, roughness, maxDisp float64, seed int) []mPt {
+	curr := make([]mPt, len(pts))
+	copy(curr, pts)
+	for step := 0; step < iterations; step++ {
+		nxt := make([]mPt, 0, len(curr)*2)
+		n := len(curr)
+		decay := math.Pow(0.56, float64(step))
+		for i := 0; i < n; i++ {
+			p1 := curr[i]
+			p2 := curr[(i+1)%n]
+			nxt = append(nxt, p1)
+			dx := p2.x - p1.x
+			dy := p2.y - p1.y
+			segLen := math.Hypot(dx, dy)
+			if segLen < 3.0 {
+				continue
+			}
+			nx := -dy / segLen
+			ny := dx / segLen
+			tx := dx / segLen
+			ty := dy / segLen
+			amp := math.Min(maxDisp*decay, segLen*roughness)
+			nOff := mapDetNoise(seed, step, i*2) * amp
+			tOff := mapDetNoise(seed+19, step, i*2+1) * math.Min(amp*0.45, segLen*0.12)
+			nxt = append(nxt, mPt{0.5*(p1.x+p2.x) + nx*nOff + tx*tOff, 0.5*(p1.y+p2.y) + ny*nOff + ty*tOff})
+		}
+		curr = nxt
+	}
+	return curr
+}
+
+func evalCubic(p0, c1, c2, p3 [2]float64, steps int) [][2]float64 {
+	out := make([][2]float64, 0, steps+1)
+	for i := 0; i <= steps; i++ {
+		t := float64(i) / float64(steps)
+		u := 1.0 - t
+		x := u*u*u*p0[0] + 3*u*u*t*c1[0] + 3*u*t*t*c2[0] + t*t*t*p3[0]
+		y := u*u*u*p0[1] + 3*u*u*t*c1[1] + 3*u*t*t*c2[1] + t*t*t*p3[1]
+		out = append(out, [2]float64{x, y})
+	}
+	return out
+}
+
+// buildDynamicMap builds a 320x160 organic-coastline province-ID raster clipped to Kalyria's
+// canonical mainland, Thalassos archipelago, Qart-Melqart island, and barrier isles (matching
+// internal/game/mapview.go), with separated island channels, real rivers, and mountain ridges.
 func buildDynamicMap(w, h int) ([]byte, mapGeo) {
 	const (
-		minX, maxX = 135.0, 1085.0
-		minY, maxY = 105.0, 695.0
+		minX, maxX = 104.0, 1112.0
+		minY, maxY = 104.0, 684.0
 	)
-	pad := 6.0
+	pad := 5.0
 	scale := math.Min((float64(w)-pad*2)/(maxX-minX), (float64(h)-pad*2)/(maxY-minY))
 	ox := (float64(w)-(maxX-minX)*scale)/2.0 - minX*scale
 	oy := (float64(h)-(maxY-minY)*scale)/2.0 - minY*scale
 	toPx := func(x, y float64) (float64, float64) {
 		return ox + x*scale, oy + y*scale
+	}
+
+	// Canonical organic landmass control points from internal/game/mapview.go
+	mainlandCtrl := []mPt{
+		{344, 162}, {366, 132}, {404, 120}, {438, 132}, {460, 152}, {482, 128}, {522, 114}, {566, 112},
+		{604, 128}, {638, 138}, {672, 118}, {716, 112}, {758, 126}, {784, 152}, {804, 174}, {838, 164},
+		{884, 152}, {936, 164}, {984, 192}, {1036, 220}, {1082, 252}, {1098, 286}, {1072, 316}, {1038, 328},
+		{1012, 344}, {1048, 366}, {1086, 396}, {1104, 438}, {1088, 484}, {1054, 524}, {1008, 552}, {962, 562},
+		{922, 578}, {882, 594}, {838, 612}, {792, 626}, {754, 644}, {738, 635}, {724, 648}, {708, 634},
+		{694, 640}, {678, 633}, {662, 644}, {632, 626}, {590, 614}, {548, 612}, {516, 624}, {492, 640},
+		{470, 614}, {444, 612}, {418, 638}, {394, 608}, {378, 572}, {392, 538}, {374, 504}, {396, 474},
+		{424, 444}, {446, 412}, {422, 382}, {386, 368}, {348, 352}, {320, 328}, {316, 298}, {332, 278},
+		{352, 260}, {334, 232}, {348, 202}, {332, 180},
+	}
+	thalassosCtrl := []mPt{
+		{222, 268}, {254, 274}, {278, 296}, {282, 320}, {256, 334}, {274, 354}, {258, 380},
+		{238, 404}, {220, 418}, {202, 392}, {208, 364}, {184, 346}, {174, 318}, {192, 290},
+	}
+	ostrakonCtrl := []mPt{
+		{132, 224}, {158, 214}, {184, 222}, {190, 238}, {172, 250}, {154, 242}, {136, 248}, {124, 236},
+	}
+	qartCtrl := []mPt{
+		{174, 598}, {208, 578}, {248, 576}, {274, 594}, {264, 616}, {294, 608}, {322, 584}, {344, 590},
+		{340, 618}, {318, 646}, {282, 668}, {236, 674}, {192, 662}, {166, 638}, {162, 614},
+	}
+	minorIslandsCtrl := []struct {
+		pts  []mPt
+		mass byte // 1=thalassos, 2=qart, 3=mainland
+	}{
+		{[]mPt{{288, 256}, {302, 254}, {306, 264}, {292, 268}}, 1},
+		{[]mPt{{284, 356}, {298, 358}, {294, 370}, {280, 366}}, 1},
+		{[]mPt{{260, 398}, {274, 402}, {268, 414}, {256, 408}}, 1},
+		{[]mPt{{162, 358}, {176, 356}, {178, 368}, {164, 370}}, 1},
+		{[]mPt{{108, 246}, {118, 244}, {120, 252}, {110, 254}}, 1},
+		{[]mPt{{354, 604}, {370, 600}, {374, 612}, {358, 618}}, 2},
+		{[]mPt{{368, 632}, {386, 630}, {390, 642}, {372, 646}}, 2},
+		{[]mPt{{340, 656}, {360, 654}, {362, 666}, {344, 668}}, 2},
+		{[]mPt{{188, 560}, {204, 556}, {208, 566}, {192, 568}}, 2},
+		{[]mPt{{140, 594}, {154, 590}, {156, 602}, {142, 606}}, 2},
+		{[]mPt{{318, 146}, {332, 142}, {334, 152}, {320, 154}}, 3},
+		{[]mPt{{456, 112}, {472, 110}, {474, 118}, {458, 120}}, 3},
+		{[]mPt{{816, 146}, {828, 144}, {830, 152}, {818, 154}}, 3},
+		{[]mPt{{704, 654}, {718, 654}, {716, 661}, {702, 660}}, 3},
+		{[]mPt{{738, 652}, {750, 653}, {748, 659}, {736, 658}}, 3},
+		{[]mPt{{1058, 344}, {1074, 342}, {1076, 354}, {1060, 354}}, 3},
+	}
+
+	toPolyPx := func(pts []mPt) [][2]float64 {
+		out := make([][2]float64, len(pts))
+		for i, p := range pts {
+			px, py := toPx(p.x, p.y)
+			out[i] = [2]float64{px, py}
+		}
+		return out
+	}
+
+	// Build organic landmass mask: 0=sea, 1=thalassos, 2=qart, 3=mainland
+	landMask := make([]byte, w*h)
+	stampMask := func(poly [][2]float64, val byte) {
+		minPx, maxPx := float64(w), 0.0
+		minPy, maxPy := float64(h), 0.0
+		for _, v := range poly {
+			if v[0] < minPx {
+				minPx = v[0]
+			}
+			if v[0] > maxPx {
+				maxPx = v[0]
+			}
+			if v[1] < minPy {
+				minPy = v[1]
+			}
+			if v[1] > maxPy {
+				maxPy = v[1]
+			}
+		}
+		x0 := max(1, int(math.Floor(minPx)))
+		x1 := min(w-2, int(math.Ceil(maxPx)))
+		y0 := max(1, int(math.Floor(minPy)))
+		y1 := min(h-2, int(math.Ceil(maxPy)))
+		for y := y0; y <= y1; y++ {
+			fy := float64(y) + 0.5
+			for x := x0; x <= x1; x++ {
+				if pointInPolyF(float64(x)+0.5, fy, poly) {
+					landMask[y*w+x] = val
+				}
+			}
+		}
+	}
+
+	stampMask(toPolyPx(mapSubdivide(mainlandCtrl, 3, 0.16, 7.5, 23)), 3)
+	stampMask(toPolyPx(mapSubdivide(thalassosCtrl, 3, 0.18, 5.5, 41)), 1)
+	stampMask(toPolyPx(mapSubdivide(ostrakonCtrl, 3, 0.18, 4.0, 59)), 1)
+	stampMask(toPolyPx(mapSubdivide(qartCtrl, 3, 0.17, 5.5, 73)), 2)
+	for idx, mi := range minorIslandsCtrl {
+		stampMask(toPolyPx(mapSubdivide(mi.pts, 2, 0.18, 2.5, 101+idx*7)), mi.mass)
 	}
 
 	grid := make([]byte, w*h)
@@ -268,13 +417,19 @@ func buildDynamicMap(w, h int) ([]byte, mapGeo) {
 		}
 	}
 
-	nationIdx := map[string]int{
-		"thalassos": 0, "orestia": 1, "kratos": 2, "ardasha": 3,
-		"qart_melqart": 4, "veldria": 5, "solyma": 6,
+	provMass := func(owner string) byte {
+		switch owner {
+		case "thalassos":
+			return 1
+		case "qart_melqart":
+			return 2
+		default:
+			return 3
+		}
 	}
 
 	var geo mapGeo
-	// Rasterize each province polygon cleanly via point-in-polygon so IDs are 100% exact (no anti-alias bleed!)
+	// Clip each province polygon cleanly against its landmass organic coastline mask!
 	for pid, spec := range game.KalyriaProvinces {
 		poly := spec.ProvincePolygon()
 		if len(poly) < 3 {
@@ -306,13 +461,8 @@ func buildDynamicMap(w, h int) ([]byte, mapGeo) {
 		cy /= float64(len(pts))
 		geo.prvX[pid] = int(math.Round(cx))
 		geo.prvY[pid] = int(math.Round(cy))
-		if spec.IsCapital {
-			if ni, ok := nationIdx[spec.InitialOwner]; ok {
-				geo.capX[ni] = geo.prvX[pid]
-				geo.capY[ni] = geo.prvY[pid]
-			}
-		}
 
+		wantMass := provMass(spec.InitialOwner)
 		x0 := max(1, int(math.Floor(minPx)))
 		x1 := min(w-2, int(math.Ceil(maxPx)))
 		y0 := max(1, int(math.Floor(minPy)))
@@ -320,15 +470,59 @@ func buildDynamicMap(w, h int) ([]byte, mapGeo) {
 		for y := y0; y <= y1; y++ {
 			fy := float64(y) + 0.5
 			for x := x0; x <= x1; x++ {
-				fx := float64(x) + 0.5
-				if pointInPolyF(fx, fy, pts) {
+				if landMask[y*w+x] != wantMass {
+					continue
+				}
+				if pointInPolyF(float64(x)+0.5, fy, pts) {
 					grid[y*w+x] = byte(pid)
 				}
 			}
 		}
 	}
 
-	// Draw crisp 1-pixel coastline & inter-province borders where adjacent pixels differ.
+	// Fill any organic landmass pixel (e.g. minor barrier isle or curved headland slightly outside
+	// a province bounding polygon) with the nearest province on the same landmass!
+	for y := 1; y < h-1; y++ {
+		for x := 1; x < w-1; x++ {
+			lm := landMask[y*w+x]
+			if lm == 0 || grid[y*w+x] < 31 {
+				continue
+			}
+			bestD := 1e18
+			bestPid := byte(0)
+			for pid, spec := range game.KalyriaProvinces {
+				if provMass(spec.InitialOwner) != lm {
+					continue
+				}
+				dx := float64(x - geo.prvX[pid])
+				dy := float64(y - geo.prvY[pid])
+				d := dx*dx + dy*dy
+				if d < bestD {
+					bestD = d
+					bestPid = byte(pid)
+				}
+			}
+			grid[y*w+x] = bestPid
+		}
+	}
+
+	// Canonical capital coordinates from internal/game/mapview.go (on real coastal/river cities)
+	capCoords := [7][2]float64{
+		{254, 334}, // 0 Thalassos (Kyme-on-the-Sound)
+		{556, 330}, // 1 Orestia (Orestium)
+		{466, 534}, // 2 Kratos (Lakedor)
+		{886, 338}, // 3 Ardasha (Susa-Kalyr)
+		{264, 616}, // 4 Qart-Melqart (Qart-Hadasht)
+		{462, 186}, // 5 Veldria (Branford)
+		{690, 536}, // 6 Solyma (Heliopolis-Solyma)
+	}
+	for i, cc := range capCoords {
+		px, py := toPx(cc[0], cc[1])
+		geo.capX[i] = int(math.Round(px))
+		geo.capY[i] = int(math.Round(py))
+	}
+
+	// Draw crisp 1-pixel coastline & inter-province borders.
 	orig := make([]byte, len(grid))
 	copy(orig, grid)
 	for y := 1; y < h-1; y++ {
@@ -337,26 +531,60 @@ func buildDynamicMap(w, h int) ([]byte, mapGeo) {
 			if v >= 31 {
 				continue
 			}
-			// If right or bottom neighbor is a different province or sea, mark crisp border!
 			r := orig[y*w+x+1]
 			d := orig[(y+1)*w+x]
 			l := orig[y*w+x-1]
 			u := orig[(y-1)*w+x]
 			if r >= 31 || d >= 31 || l >= 31 || u >= 31 {
-				// Coastline: always crisp black border
 				grid[y*w+x] = MAP_BORDER
-			} else if r != v || d != v {
-				// Internal province border: thin 1px border
+			} else if (r != v || d != v) && ((x+y)&1) == 0 {
+				// Subtle stippled internal province borders so organic coastlines pop!
 				grid[y*w+x] = MAP_BORDER
 			}
 		}
 	}
 
-	// Draw the Great River Halyx + Bran River in MAP_RIVER (light blue) for geographic identity.
-	halyx := [][2]float64{{520, 170}, {525, 280}, {535, 390}, {580, 500}, {665, 595}, {715, 650}}
-	drawPolylineOnGrid(grid, w, h, halyx, toPx, MAP_RIVER)
-	twinR := [][2]float64{{430, 165}, {465, 225}, {525, 280}}
-	drawPolylineOnGrid(grid, w, h, twinR, toPx, MAP_RIVER)
+	// Draw canonical curved rivers from internal/game/mapview.go
+	// Great River Halyx + Delta branches
+	drawPolylineOnGrid(grid, w, h, evalCubic([2]float64{588, 152}, [2]float64{578, 182}, [2]float64{562, 204}, [2]float64{556, 232}, 20), toPx, MAP_RIVER)
+	drawPolylineOnGrid(grid, w, h, evalCubic([2]float64{556, 232}, [2]float64{548, 268}, [2]float64{564, 298}, [2]float64{558, 332}, 24), toPx, MAP_RIVER)
+	drawPolylineOnGrid(grid, w, h, evalCubic([2]float64{558, 332}, [2]float64{552, 368}, [2]float64{594, 402}, [2]float64{628, 438}, 24), toPx, MAP_RIVER)
+	drawPolylineOnGrid(grid, w, h, evalCubic([2]float64{628, 438}, [2]float64{660, 472}, [2]float64{682, 502}, [2]float64{692, 538}, 24), toPx, MAP_RIVER)
+	drawPolylineOnGrid(grid, w, h, evalCubic([2]float64{692, 538}, [2]float64{698, 564}, [2]float64{704, 580}, [2]float64{706, 592}, 14), toPx, MAP_RIVER)
+	// Halyx Delta mouths
+	drawPolylineOnGrid(grid, w, h, evalCubic([2]float64{706, 592}, [2]float64{690, 608}, [2]float64{674, 624}, [2]float64{662, 642}, 14), toPx, MAP_RIVER)
+	drawPolylineOnGrid(grid, w, h, evalCubic([2]float64{706, 592}, [2]float64{714, 610}, [2]float64{720, 628}, [2]float64{724, 646}, 14), toPx, MAP_RIVER)
+	drawPolylineOnGrid(grid, w, h, evalCubic([2]float64{706, 592}, [2]float64{724, 608}, [2]float64{740, 626}, [2]float64{752, 642}, 14), toPx, MAP_RIVER)
+	// Twin Rivers tributary & Bran River (Veldria)
+	drawPolylineOnGrid(grid, w, h, evalCubic([2]float64{492, 166}, [2]float64{508, 192}, [2]float64{530, 214}, [2]float64{556, 232}, 16), toPx, MAP_RIVER)
+	drawPolylineOnGrid(grid, w, h, evalCubic([2]float64{404, 214}, [2]float64{426, 202}, [2]float64{446, 196}, [2]float64{460, 152}, 16), toPx, MAP_RIVER)
+	// Eastern Susa-Kalyr River into the Estuary (Ardasha)
+	drawPolylineOnGrid(grid, w, h, evalCubic([2]float64{756, 226}, [2]float64{792, 266}, [2]float64{836, 310}, [2]float64{886, 336}, 24), toPx, MAP_RIVER)
+	drawPolylineOnGrid(grid, w, h, evalCubic([2]float64{886, 336}, [2]float64{932, 352}, [2]float64{974, 348}, [2]float64{1012, 344}, 20), toPx, MAP_RIVER)
+	// Kratos Highland River
+	drawPolylineOnGrid(grid, w, h, evalCubic([2]float64{476, 492}, [2]float64{470, 516}, [2]float64{462, 544}, [2]float64{444, 610}, 18), toPx, MAP_RIVER)
+
+	// Draw subtle 3-pixel cartographic mountain chevrons (^) over canonical mountain ranges
+	mtns := [][2]float64{
+		// Northern Copper Hills
+		{586, 150}, {622, 152}, {662, 150}, {702, 156}, {740, 168},
+		// Kratos Highland Ring & Iron Pass
+		{448, 460}, {484, 452}, {556, 456}, {418, 512}, {562, 512}, {546, 566}, {496, 594},
+		// Solyma Foothills & Qart ridge
+		{618, 468}, {728, 442}, {202, 626},
+	}
+	for _, m := range mtns {
+		px, py := toPx(m[0], m[1])
+		mx, my := int(math.Round(px)), int(math.Round(py))
+		pts := [][2]int{{mx, my - 1}, {mx - 1, my}, {mx + 1, my}, {mx - 2, my + 1}, {mx + 2, my + 1}}
+		for _, dp := range pts {
+			if dp[0] >= 1 && dp[0] < w-1 && dp[1] >= 1 && dp[1] < h-1 {
+				if grid[dp[1]*w+dp[0]] < 31 {
+					grid[dp[1]*w+dp[0]] = MAP_MTN
+				}
+			}
+		}
+	}
 
 	// 1-pixel border frame
 	for x := 0; x < w; x++ {
@@ -541,6 +769,8 @@ func mapToPreviewRGBA(pix []byte, w, h int, geo mapGeo) *image.RGBA {
 				c = 9 // Light Blue
 			case v == MAP_GRID:
 				c = 3 // Cyan
+			case v == MAP_MTN:
+				c = 8 // Dark Gray mountain peaks
 			default:
 				c = 14 // Yellow frame
 			}

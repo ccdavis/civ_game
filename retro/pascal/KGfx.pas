@@ -66,6 +66,8 @@ procedure GfxWrapText(x, y, maxCols, maxLines: Integer; const s: string;
                       fg: Byte; var linesUsed: Integer);
 procedure GfxDrawArt(id: Word; yStart: Integer);
 procedure GfxDrawMap(w: PWorld; yStart: Integer; hlNat: TNationId);
+procedure GfxDrawCapDot(nat: TNationId; yStart: Integer; col, rimCol: Byte);
+function GfxKeyPressed: Boolean;
 function GfxReadKey(var isExt: Boolean): Char;
 procedure GfxOpenPlayScript(const path: string);
 procedure GfxClosePlayScript;
@@ -121,7 +123,7 @@ var
   gIoPos, gIoLen: Word;
   gLineBuf: array[0..319] of Byte;
   gPairBuf: array[0..159] of Byte;
-  gProvCol: array[0..35] of Byte;
+  gProvCol: array[0..36] of Byte;
   gPlayFile: Text;
   gPlayActive: Boolean;
 
@@ -853,6 +855,20 @@ begin
   end;
 end;
 
+function GfxKeyPressed: Boolean;
+var
+  r: Registers;
+begin
+  if gPlayActive or gGfxNoWait then
+  begin
+    GfxKeyPressed := True;
+    Exit;
+  end;
+  r.AH := $01;
+  Intr($16, r);
+  GfxKeyPressed := (r.Flags and FZero) = 0;
+end;
+
 function GfxReadKey(var isExt: Boolean): Char;
 var
   r: Registers;
@@ -978,7 +994,7 @@ begin
       begin
         cnt := (cmd and $7F) + 2;
         v := IoByte;
-        if v <= 35 then v := gProvCol[v] else v := 0;
+        if v <= 36 then v := gProvCol[v] else v := 0;
         if pos + cnt > 320 then cnt := 320 - pos;
         FillChar(gLineBuf[pos], cnt, v);
         Inc(pos, cnt);
@@ -990,7 +1006,7 @@ begin
         for k := 0 to cnt - 1 do
         begin
           v := IoByte;
-          if v <= 35 then gLineBuf[pos + k] := gProvCol[v] else gLineBuf[pos + k] := 0;
+          if v <= 36 then gLineBuf[pos + k] := gProvCol[v] else gLineBuf[pos + k] := 0;
         end;
         Inc(pos, cnt);
       end;
@@ -1010,9 +1026,25 @@ begin
   DrawArtAt(id, yStart);
 end;
 
+procedure GfxDrawCapDot(nat: TNationId; yStart: Integer; col, rimCol: Byte);
+var
+  cx, cy, dx, dy: Integer;
+begin
+  if (nat < 0) or (nat >= NATION_COUNT) then Exit;
+  cx := MapCapX[nat];
+  cy := Integer(MapCapY[nat]) + yStart;
+  for dy := -2 to 2 do
+    for dx := -2 to 2 do
+      if dx * dx + dy * dy <= 5 then
+      begin
+        if dx * dx + dy * dy <= 2 then PutPix(cx + dx, cy + dy, col)
+        else PutPix(cx + dx, cy + dy, rimCol);
+      end;
+end;
+
 procedure GfxDrawMap(w: PWorld; yStart: Integer; hlNat: TNationId);
 var
-  i, cx, cy, dx, dy: Integer;
+  i, cx, cy: Integer;
   own: TNationId;
   col: Byte;
   c: PCampaign;
@@ -1036,6 +1068,7 @@ begin
   gProvCol[33] := 9;
   gProvCol[34] := 3;
   gProvCol[35] := 14;
+  gProvCol[36] := 8;
 
   DrawDynamicMapImage(yStart);
 
@@ -1059,13 +1092,7 @@ begin
     if (hlNat >= 0) and (i = hlNat) then
       DrawBox(cx - 5, cy - 5, cx + 5, cy + 5, 14);
     if (w <> nil) and (i = w^.Core.PlayerId) then col := 14 else col := 15;
-    for dy := -2 to 2 do
-      for dx := -2 to 2 do
-        if dx * dx + dy * dy <= 5 then
-        begin
-          if dx * dx + dy * dy <= 2 then PutPix(cx + dx, cy + dy, col)
-          else PutPix(cx + dx, cy + dy, 0);
-        end;
+    GfxDrawCapDot(TNationId(i), yStart, col, 0);
   end;
 end;
 

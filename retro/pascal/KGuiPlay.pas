@@ -1,8 +1,11 @@
 {$I KDefs.inc}
 unit KGuiPlay;
 
-{ Persistent 320x200 graphical game loop: Council Hall (mirroring Web hall.js),
-  Field Camp, Battle/Tactics/Envoy/Transit/Militia callbacks, Year-End & Endgame. }
+{ Persistent 320x200 graphical game loop:
+  - Starts on the Live Organic Map with flashing player capital dot
+  - Full-width Council Hall doors + upper-right [6] Menu button -> Realm Menu
+  - Arrow-key highlighting + Enter AND direct hotkeys on every screen
+  - Field Camp, Battle/Tactics/Envoy/Transit/Militia callbacks, Year-End & Endgame }
 
 interface
 
@@ -104,29 +107,28 @@ var
   p: PNation;
   ch: Char;
   v: LongInt;
+  m: TGuiMenu;
 begin
   p := gWorld^.Nations[gWorld^.Core.PlayerId];
   SfxBattle;
   GuiDrawScene(GFX_SC_MUSTER, gWorld, p);
-  GfxText57(4, 119, 'EMERGENCY HOME MILITIA CALL-UP', 12);
-  GfxText57(4, 130, Copy(cap.Summary, 1, GUI_COLS), 15);
-  GfxText57(4, 140, 'Active 1 yr; casualties reduce free citizens.', 7);
-  GfxText57(4, 154, '[Y] Raise Max (' + FmtComma(cap.MaxTroops) + ')   [N] None   [C] Custom', 14);
-  GuiFootBar('[Y] Max Militia   [N] None   [C] Enter Number');
-  repeat
-    ch := GuiReadChoice;
-    if ch = 'y' then begin GuiCbMilitia := cap.MaxTroops; Exit; end
-    else if (ch = 'n') or (ch = #27) or (ch = #13) then begin GuiCbMilitia := 0; Exit; end
-    else if ch = 'c' then
-    begin
-      if GuiPromptNum('Raise how many militia (200-' + FmtComma(cap.MaxTroops) + ')?', v) and
-         (v >= 200) then
-        GuiCbMilitia := MinL(v, cap.MaxTroops)
-      else
-        GuiCbMilitia := 0;
-      Exit;
-    end;
-  until False;
+  GfxText57(4, 118, 'EMERGENCY HOME MILITIA CALL-UP', 12);
+  GfxText57(4, 128, Copy(cap.Summary, 1, GUI_COLS), 15);
+  GfxText57(4, 138, 'Active 1 yr; casualties reduce free citizens.', 7);
+  GuiMenuInit(m, 1, 0);
+  GuiMenuAdd(m, 4, 150, 312, 'y', '[Y] Raise Maximum Militia (' + FmtComma(cap.MaxTroops) + ')', 14);
+  GuiMenuAdd(m, 4, 160, 312, 'c', '[C] Raise Custom Number of Citizens', 15);
+  GuiMenuAdd(m, 4, 170, 312, 'n', '[N] Keep Citizens at Home (None)', 11);
+  GuiFootBar('[Arrows/Y/C/N] Select  [Enter] Confirm');
+  ch := GuiMenuRun(m, 'q');
+  if ch = 'y' then GuiCbMilitia := cap.MaxTroops
+  else if ch = 'c' then
+  begin
+    if GuiPromptNum('Raise how many militia (200-' + FmtComma(cap.MaxTroops) + ')?', v) and
+       (v >= 200) then GuiCbMilitia := MinL(v, cap.MaxTroops)
+    else GuiCbMilitia := 0;
+  end
+  else GuiCbMilitia := 0;
 end;
 
 function GuiCbEnvoy(const pr: TEnvoyProposal): Boolean;
@@ -162,10 +164,11 @@ function GuiCbTacticChooser(const me, enemy: TBattleSide; roundNum: Integer;
 var
   p: PNation;
   list: array[0..7] of TTactic;
-  cnt, i: Integer;
+  cnt, i, recIdx: Integer;
   rec: TTactic;
   reason: string;
   ch: Char;
+  m: TGuiMenu;
 begin
   p := gWorld^.Nations[gWorld^.Core.PlayerId];
   GuiDrawScene(gCurBattleArt, gWorld, p);
@@ -190,24 +193,23 @@ begin
     list[3] := tacShieldWall; list[4] := tacFeignedRet; list[5] := tacWithdraw; cnt := 6;
     if CanUseChariotShock(me) then begin list[6] := tacChariotShock; cnt := 7; end;
   end;
+  recIdx := 0;
   for i := 0 to cnt - 1 do
-    GfxText57(4 + (i div 4) * 158, 146 + (i mod 4) * 10,
-              '[' + FmtInt(i + 1) + '] ' + ShortTactic(list[i]), 15);
-  GuiFootBar('[1-' + FmtInt(cnt) + '] Choose Tactic   [Enter] Recommended');
-  repeat
-    ch := GuiReadChoice;
-    if (ch = #13) or (ch = ' ') or (ch = #27) or (ch = 'q') then
-    begin
-      GuiCbTacticChooser := rec;
-      Exit;
-    end;
-    if (ch >= '1') and (Ord(ch) - Ord('1') < cnt) then
-    begin
-      SfxClick;
-      GuiCbTacticChooser := list[Ord(ch) - Ord('1')];
-      Exit;
-    end;
-  until False;
+    if list[i] = rec then recIdx := i;
+
+  GuiMenuInit(m, 2, recIdx);
+  for i := 0 to cnt - 1 do
+    GuiMenuAdd(m, 4 + (i div 4) * 158, 146 + (i mod 4) * 10, 152, Chr(Ord('1') + i),
+               '[' + FmtInt(i + 1) + '] ' + ShortTactic(list[i]), 15);
+  GuiFootBar('[Arrows/1-' + FmtInt(cnt) + '] Select  [Enter] Execute Tactic');
+  ch := GuiMenuRun(m, 'q');
+  if (ch >= '1') and (Ord(ch) - Ord('1') < cnt) then
+  begin
+    SfxClick;
+    GuiCbTacticChooser := list[Ord(ch) - Ord('1')];
+  end
+  else
+    GuiCbTacticChooser := rec;
 end;
 
 { ---- Graphical Year-End Summary & Endgame ---- }
@@ -323,7 +325,60 @@ begin
   else begin GuiPageEnd('[Any key] Return to Title'); GuiEndgame := False; end;
 end;
 
-{ ---- The Council Hall (Main Turn Screen, mirroring Web hall.js) ---- }
+{ ---- Expanded Realm Menu Screen (opened via [6] Menu button in Hall) ---- }
+
+function GuiRealmMenuScreen(w: PWorld; p: PNation; var mapJump: Boolean): string;
+var
+  m: TGuiMenu;
+  ch: Char;
+  sel: Integer;
+begin
+  GuiRealmMenuScreen := '';
+  mapJump := False;
+  sel := 0;
+  repeat
+    GuiTopBar(w, p);
+    GuiFullClear;
+    GfxText57(4, 14, 'REALM MENU -- ' + UpperStr(NationName(p^.Id)), 14);
+    GfxHLine(4, 315, 23, 14);
+
+    GuiMenuInit(m, 1, sel);
+    GuiMenuAdd(m, 12, 30, 296, 'm', '[M] Live Map of Kalyria (Territories & Envoys)', 15);
+    GuiMenuAdd(m, 12, 43, 296, 'l', '[L] Detailed Realm & Economic Ledger', 15);
+    GuiMenuAdd(m, 12, 56, 296, 'b', '[B] Full Spring Briefing from Deputy', 15);
+    GuiMenuAdd(m, 12, 69, 296, 'c', '[C] Read the Chronicle of Kalyria', 15);
+    GuiMenuAdd(m, 12, 82, 296, 's', '[S] Save / Load Chronicle', 11);
+    GuiMenuAdd(m, 12, 95, 296, 'a', '[A] Scenes & Art Gallery', 11);
+    GuiMenuAdd(m, 12, 108, 296, 'v', '[V] Text Detail: ' + TextModeLabel + ' (Toggle)', 11);
+    GuiMenuAdd(m, 12, 125, 296, '0', '[0] End Year & Play Out Consequences', 10);
+    GuiMenuAdd(m, 12, 142, 296, 't', '[T] Return to Title Screen', 14);
+    GuiMenuAdd(m, 12, 155, 296, 'q', '[Q] Quit Game', 12);
+
+    GuiFootBar('[Arrows] Move  [Enter] Select  [Esc] Back to Hall');
+    ch := GuiMenuRun(m, '');
+    sel := m.Sel;
+    if ch = #27 then Exit
+    else if ch = 'm' then begin mapJump := True; Exit; end
+    else if ch = 'l' then GuiShowLedger(w, p)
+    else if ch = 'b' then GuiShowBriefing(w, p)
+    else if ch = 'c' then GuiShowChronicle(w, p)
+    else if ch = 's' then
+    begin
+      if GuiSaveLoadModal(w) then begin GuiRealmMenuScreen := 'reload'; Exit; end;
+    end
+    else if ch = 'a' then GuiShowArtGallery(w, p)
+    else if ch = 'v' then begin gVerbose := not gVerbose; SfxClick; end
+    else if ch = '0' then begin GuiRealmMenuScreen := 'advance'; Exit; end
+    else if (ch = 't') or (ch = 'q') then
+    begin
+      if GuiConfirm('Save chronicle before leaving?') then GuiSaveMenu(w);
+      if ch = 't' then GuiRealmMenuScreen := 'title' else GuiRealmMenuScreen := 'quit';
+      Exit;
+    end;
+  until False;
+end;
+
+{ ---- The Council Hall (Full-width Doors + Upper-Right [6] Menu Button) ---- }
 
 procedure HallHeadline(w: PWorld; p: PNation; var msg: string; var col: Byte);
 var
@@ -334,7 +389,7 @@ begin
   EstimateGrainBalance(p, w, FX_ONE, -FX_ONE, gb);
   if bd.Surplus < 0 then
   begin
-    msg := '! Maint crisis (' + FmtFx1(bd.Production) + ' vs ' + FmtFx1(bd.Maintenance) + ') [1]->[3]';
+    msg := '! Maint crisis (' + FmtFx1(bd.Production) + ' vs ' + FmtFx1(bd.Maintenance) + ') [Steward]';
     col := 12;
   end
   else if (p^.GrainStores < FxI(30)) or (gb.Net < -FxI(8)) then
@@ -344,7 +399,7 @@ begin
   end
   else if w^.AnyWar(p^.Id) then
   begin
-    msg := '! The realm is AT WAR! Review Marshal [3] & Map [M]';
+    msg := '! Realm AT WAR! Review Marshal [3] & Live Map [M]';
     col := 12;
   end
   else if p^.Treasury < FxI(40) then
@@ -354,7 +409,7 @@ begin
   end
   else if tfHasPending in p^.Religion.Flags then
   begin
-    msg := '* Priesthood petition awaits in Temple [5]';
+    msg := '* Priesthood petition awaits in The Temple [5]';
     col := 14;
   end
   else
@@ -364,64 +419,103 @@ begin
   end;
 end;
 
-function GuiCouncilHall(w: PWorld; p: PNation): string;
+function GuiCouncilHall(w: PWorld; p: PNation; startOnMap: Boolean): string;
 var
-  ch: Char;
-  hl, stNote, scNote, maNote, enNote, tmNote: string;
+  ch, mapAct: Char;
+  hl, stNote, scNote, maNote, enNote, tmNote, subRes: string;
   hlCol: Byte;
   envoyNat: TNationId;
+  m: TGuiMenu;
+  sel: Integer;
+  bd: TGreerBreakdown;
+  wantMap, mapJump: Boolean;
 begin
+  sel := 0;
+  wantMap := startOnMap;
   repeat
+    if wantMap then
+    begin
+      wantMap := False;
+      mapAct := GuiShowMap(w, envoyNat);
+      if mapAct = '0' then begin GuiCouncilHall := 'advance'; Exit; end
+      else if (mapAct = 'e') and (envoyNat <> NAT_NONE) then
+      begin
+        GuiDoorEnvoys(w, p, envoyNat);
+        wantMap := True; { Return to map after visiting envoys from map }
+        Continue;
+      end;
+    end;
+
     GuiDrawScene(GuiCityArtId(p), w, p);
     HallHeadline(w, p, hl, hlCol);
+    EstimateGreerBreakdown(p, w, FX_ONE, -FX_ONE, bd);
 
     case p^.Policy.TaxLevel of
       taxLow: stNote := 'Low tax';
       taxModerate: stNote := 'Mod tax';
       taxHeavy: stNote := 'Heavy tax';
-    else stNote := 'Punit tax';
+    else stNote := 'Punitive';
     end;
-    if p^.Policy.CoinPolicy = coinSound then stNote := stNote + ',sound'
-    else stNote := stNote + ',debas';
-    if p^.Tech.Focus = tfNone then scNote := 'Paused'
-    else scNote := Copy(TechFocusName(p^.Tech.Focus), 1, 14);
-    maNote := FmtComma(p^.StandingTroops) + ' trp,' + FmtInt(p^.Fleet) + 'sh';
-    if w^.WarCount(p^.Id) > 0 then enNote := FmtInt(w^.WarCount(p^.Id)) + ' WAR'
-    else enNote := FmtInt(w^.TradeCount(p^.Id)) + ' trade';
-    if tfHasPending in p^.Religion.Flags then tmNote := 'PETITION!'
-    else tmNote := 'Sat ' + FmtFx0(p^.Religion.Satisfaction);
+    if p^.Policy.CoinPolicy = coinSound then stNote := stNote + ', sound coin'
+    else stNote := stNote + ', debased';
+    stNote := stNote + ' (' + FmtSignedFx1(bd.Surplus) + ')';
 
-    GfxText57(4, 118, 'SPRING, YEAR ' + FmtInt(w^.Core.Year) + ' -- ' +
-              Copy(p^.DeputyTitled, 1, 22) + ' reports:', 14);
-    GfxText57(4, 127, Copy(hl, 1, GUI_COLS), hlCol);
-    GfxHLine(4, 315, 136, 8);
-    GfxText57(4, 139, '[1] Steward  ' + PadR(stNote, 16) + ' [6] Ledger', 15);
-    GfxText57(4, 148, '[2] Scholars ' + PadR(scNote, 16) + ' [7] Chronicle', 15);
-    GfxText57(4, 157, '[3] Marshal  ' + PadR(maNote, 16) + ' [8] Save/Load', 15);
-    GfxText57(4, 166, '[4] Envoys   ' + PadR(enNote, 16) + ' [M] Live Map', 15);
-    GfxText57(4, 175, '[5] Temple   ' + PadR(tmNote, 16) + ' [B] Briefing', 15);
-    GuiFootBar('[0] End Year  [A] Art  [T] Title  [Q] Quit');
+    if p^.Tech.Focus = tfNone then scNote := 'Scholarship paused'
+    else scNote := 'Studying ' + TechFocusName(p^.Tech.Focus) + ' (' + PatronName(p^.Policy.TechPatronage) + ')';
 
-    ch := GuiReadChoice;
-    if (ch = '0') or (ch = #13) then begin GuiCouncilHall := 'advance'; Exit; end
+    maNote := FmtComma(p^.StandingTroops) + ' troops, ' + FmtInt(p^.Fleet) + ' ships';
+    if w^.CampCount > 0 then maNote := maNote + ' (Active)';
+
+    if w^.WarCount(p^.Id) > 0 then
+      enNote := 'At WAR (' + FmtInt(w^.WarCount(p^.Id)) + ') | ' + FmtInt(w^.TradeCount(p^.Id)) + ' trade'
+    else if w^.TradeCount(p^.Id) > 0 then
+      enNote := 'At peace (' + FmtInt(w^.TradeCount(p^.Id)) + ' trade pacts)'
+    else
+      enNote := 'At peace with all realms';
+
+    if tfHasPending in p^.Religion.Flags then tmNote := 'PETITION AWAITING REPLY!'
+    else tmNote := RelShort(p^.Religion.StateRel) + ' (Sat ' + FmtFx0(p^.Religion.Satisfaction) + ')';
+
+    GfxText57(4, 119, 'SPRING YR ' + FmtInt(w^.Core.Year) + ' -- ' +
+              Copy(p^.DeputyTitled, 1, 24), 14);
+    GfxText57(4, 129, Copy(hl, 1, GUI_COLS), hlCol);
+    GfxHLine(4, 315, 138, 8);
+
+    { Full-width 5 Council Doors + upper-right [6] Menu button }
+    GuiMenuInit(m, 1, sel);
+    GuiMenuAdd(m, 4, 141, 312, '1', '[1] Steward   ' + Copy(stNote, 1, 36), 15);
+    GuiMenuAdd(m, 4, 150, 312, '2', '[2] Scholars  ' + Copy(scNote, 1, 36), 15);
+    GuiMenuAdd(m, 4, 159, 312, '3', '[3] Marshal   ' + Copy(maNote, 1, 36), 15);
+    GuiMenuAdd(m, 4, 168, 312, '4', '[4] Envoys    ' + Copy(enNote, 1, 36), 15);
+    GuiMenuAdd(m, 4, 177, 312, '5', '[5] Temple    ' + Copy(tmNote, 1, 36), 15);
+    GuiMenuAddBtn(m, 256, 119, 60, '6', '[6] Menu', 14);
+
+    GuiFootBar('[Arrows/1-5] Door  [6] Menu  [M] Map  [0] End Year');
+    ch := GuiMenuRun(m, 'm0lbcastqv');
+    sel := m.Sel;
+
+    if ch = '0' then begin GuiCouncilHall := 'advance'; Exit; end
     else if ch = '1' then GuiDoorSteward(w, p)
     else if ch = '2' then GuiDoorScholars(w, p)
     else if ch = '3' then GuiDoorMarshal(w, p)
     else if ch = '4' then GuiDoorEnvoys(w, p, NAT_NONE)
     else if ch = '5' then GuiDoorTemple(w, p)
-    else if ch = '6' then GuiShowLedger(w, p)
-    else if ch = '7' then GuiShowChronicle(w, p)
-    else if ch = '8' then
+    else if (ch = '6') or (ch = #27) then
+    begin
+      subRes := GuiRealmMenuScreen(w, p, mapJump);
+      if Length(subRes) > 0 then begin GuiCouncilHall := subRes; Exit; end;
+      if mapJump then wantMap := True;
+    end
+    else if ch = 'm' then wantMap := True
+    else if ch = 'l' then GuiShowLedger(w, p)
+    else if ch = 'b' then GuiShowBriefing(w, p)
+    else if ch = 'c' then GuiShowChronicle(w, p)
+    else if ch = 'a' then GuiShowArtGallery(w, p)
+    else if ch = 's' then
     begin
       if GuiSaveLoadModal(w) then begin GuiCouncilHall := 'reload'; Exit; end;
     end
-    else if ch = 'm' then
-    begin
-      GuiShowMap(w, envoyNat);
-      if envoyNat <> NAT_NONE then GuiDoorEnvoys(w, p, envoyNat);
-    end
-    else if ch = 'b' then GuiShowBriefing(w, p)
-    else if ch = 'a' then GuiShowArtGallery(w, p)
+    else if ch = 'v' then begin gVerbose := not gVerbose; SfxClick; end
     else if (ch = 't') or (ch = 'q') then
     begin
       if GuiConfirm('Save chronicle before leaving?') then GuiSaveMenu(w);
@@ -440,6 +534,8 @@ var
   msg, lastMsg: string;
   lastOk: Boolean;
   envoyNat: TNationId;
+  m: TGuiMenu;
+  sel: Integer;
 begin
   c := w^.FindCampaignById(p^.RulerCampId);
   if c = nil then
@@ -449,21 +545,26 @@ begin
     GuiFieldCamp := 'advance';
     Exit;
   end;
-  lastMsg := ''; lastOk := True;
+  lastMsg := ''; lastOk := True; sel := 0;
   repeat
     GuiDrawScene(GFX_SC_CAMP, w, p);
-    GfxText57(4, 119, 'FIELD CAMP -- Campaign #' + FmtInt(c^.Id) + ' vs ' +
+    GfxText57(4, 118, 'FIELD CAMP -- Campaign #' + FmtInt(c^.Id) + ' vs ' +
               UpperStr(NationShort(c^.Defender)), 14);
-    GfxText57(4, 129, FmtComma(c^.Troops) + ' troops | ' + ObjectiveName(c^.Objective) +
+    GfxText57(4, 128, FmtComma(c^.Troops) + ' troops | ' + ObjectiveName(c^.Objective) +
               ' | Prog ' + FmtFx0(c^.Progress) + '% | Sup ' + FmtFx0(c^.SupplyLevel) + '%', 15);
-    GfxText57(4, 141, '[1] Stay & Advance Year   [4] Live Map', 11);
-    GfxText57(4, 151, '[2] Ride Home to Capital  [5] Ledger', 11);
-    GfxText57(4, 161, '[3] Recall Host Home      [6] Chronicle   [S] Supply', 11);
+    GuiMenuInit(m, 2, sel);
+    GuiMenuAdd(m, 4, 140, 154, '1', '[1] Stay & Advance Year', 11);
+    GuiMenuAdd(m, 4, 150, 154, '2', '[2] Ride Home to Capital', 11);
+    GuiMenuAdd(m, 4, 160, 154, '3', '[3] Recall Host Home', 11);
+    GuiMenuAdd(m, 164, 140, 150, '4', '[4] Live Map', 11);
+    GuiMenuAdd(m, 164, 150, 150, '5', '[5] Realm Ledger', 11);
+    GuiMenuAdd(m, 164, 160, 150, 's', '[S] Cycle Supply Mode', 11);
     if Length(lastMsg) > 0 then GuiToast(lastOk, lastMsg);
-    GuiFootBar('[1-6/S] Camp Order  [7] Save/Load  [T] Title  [Q] Quit');
+    GuiFootBar('[Arrows] Order  [6] Chron  [7] Save/Load  [T] Title  [Q]');
 
-    ch := GuiReadChoice;
-    if (ch = '1') or (ch = '0') or (ch = #13) then begin GuiFieldCamp := 'advance'; Exit; end
+    ch := GuiMenuRun(m, '0678tq');
+    sel := m.Sel;
+    if (ch = '1') or (ch = '0') then begin GuiFieldCamp := 'advance'; Exit; end
     else if ch = '2' then begin RulerComesHome(w, c); GuiFieldCamp := 'advance'; Exit; end
     else if ch = '3' then begin RecallCampaign(w, c); GuiFieldCamp := 'advance'; Exit; end
     else if ch = 's' then
@@ -472,7 +573,10 @@ begin
       begin lastOk := True; lastMsg := msg; SfxClick; end
       else begin lastOk := False; lastMsg := msg; end;
     end
-    else if ch = '4' then GuiShowMap(w, envoyNat)
+    else if ch = '4' then
+    begin
+      if GuiShowMap(w, envoyNat) = '0' then begin GuiFieldCamp := 'advance'; Exit; end;
+    end
     else if ch = '5' then GuiShowLedger(w, p)
     else if ch = '6' then GuiShowChronicle(w, p)
     else if (ch = '7') or (ch = '8') then
@@ -490,7 +594,7 @@ end;
 
 { ---- Main Graphical Game Loop & App Entry ---- }
 
-function GuiMainLoop: string;
+function GuiMainLoop(startOnMap: Boolean): string;
 var
   p: PNation;
   outcome: string;
@@ -498,7 +602,9 @@ var
   opts: TSimOptions;
   sum: PYearSummary;
   depNotes: TNoteList;
+  showMapFirst: Boolean;
 begin
+  showMapFirst := startOnMap;
   repeat
     p := gWorld^.Nations[gWorld^.Core.PlayerId];
     if gWorld^.Core.GameOver then
@@ -517,10 +623,13 @@ begin
       outcome := GuiFieldCamp(gWorld, p);
     end
     else
-      outcome := GuiCouncilHall(gWorld, p);
+    begin
+      outcome := GuiCouncilHall(gWorld, p, showMapFirst);
+      showMapFirst := False;
+    end;
 
     if (outcome = 'quit') or (outcome = 'title') then begin GuiMainLoop := outcome; Exit; end;
-    if outcome = 'reload' then Continue;
+    if outcome = 'reload' then begin showMapFirst := True; Continue; end;
 
     CaptureYearStart(p, before);
     FillChar(opts, SizeOf(opts), 0);
@@ -548,9 +657,11 @@ var
   w2: PWorld;
   err: string;
   dummyNat: TNationId;
+  titleSel: Integer;
 begin
   { Returns True if user quit cleanly; False if user switched to non-GUI video mode }
   GuiAppLoop := True;
+  titleSel := 0;
   GfxEnter;
   GuiResetArtCache;
 
@@ -560,7 +671,7 @@ begin
     if w2 <> nil then
     begin
       gWorld := w2;
-      if GuiMainLoop = 'quit' then begin GfxLeave; Exit; end;
+      if GuiMainLoop(True) = 'quit' then begin GfxLeave; Exit; end;
       if gWorld <> nil then begin gWorld^.FreeAll; Dispose(gWorld); gWorld := nil; end;
     end
     else
@@ -575,12 +686,12 @@ begin
 
   SfxTitle;
   repeat
-    ch := GuiTitleMenu;
-    if (ch = '1') or (ch = #13) then
+    ch := GuiTitleMenu(titleSel);
+    if ch = '1' then
     begin
       if GuiSetupNewGame(hasSeed, fixedSeed) then
       begin
-        if GuiMainLoop = 'quit' then Break;
+        if GuiMainLoop(True) = 'quit' then Break;
       end;
       if gWorld <> nil then begin gWorld^.FreeAll; Dispose(gWorld); gWorld := nil; end;
     end
@@ -588,11 +699,14 @@ begin
     begin
       if GuiLoadMenu then
       begin
-        if GuiMainLoop = 'quit' then Break;
+        if GuiMainLoop(True) = 'quit' then Break;
       end;
       if gWorld <> nil then begin gWorld^.FreeAll; Dispose(gWorld); gWorld := nil; end;
     end
-    else if ch = '3' then GuiShowMap(nil, dummyNat)
+    else if ch = '3' then
+    begin
+      if GuiShowMap(nil, dummyNat) = #0 then ;
+    end
     else if ch = 'v' then begin gVerbose := not gVerbose; SfxClick; end
     else if ch = 's' then begin gSndMode := (gSndMode + 1) mod 3; SfxClick; end
     else if ch = 'g' then

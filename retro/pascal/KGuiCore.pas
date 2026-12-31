@@ -11,10 +11,27 @@ uses Dos, KFixed, KCore, KStrPool, KTypes, KData, KProse, KProvs, KModels,
      KSave, KGfx, KSound, KCliBase;
 
 const
-  GUI_ART_NONE = 65535;
-  GUI_PANE_Y   = 118;
-  GUI_FOOT_Y   = 189;
-  GUI_COLS     = 51;
+  GUI_ART_NONE   = 65535;
+  GUI_PANE_Y     = 118;
+  GUI_FOOT_Y     = 189;
+  GUI_COLS       = 51;
+  MAX_MENU_ITEMS = 12;
+
+type
+  TGuiMenuItem = record
+    X, Y, W: Integer;
+    HotKey: Char;
+    Text: string[52];
+    FgCol: Byte;
+    Framed: Boolean;
+  end;
+
+  TGuiMenu = record
+    Count: Integer;
+    Sel: Integer;
+    Cols: Integer; { 1 = single list, 2 = 2-column grid (jump via Left/Right) }
+    Items: array[0..MAX_MENU_ITEMS - 1] of TGuiMenuItem;
+  end;
 
 var
   gGuiLastArt: Word;
@@ -32,6 +49,15 @@ procedure GuiFullClear;
 procedure GuiDrawScene(artId: Word; w: PWorld; p: PNation);
 procedure GuiToast(ok: Boolean; const msg: string);
 
+{ Arrow-key + shortcut highlight menu widget }
+procedure GuiMenuInit(var m: TGuiMenu; cols: Integer; initSel: Integer);
+procedure GuiMenuAdd(var m: TGuiMenu; x, y, w: Integer; key: Char;
+                     const txt: string; fg: Byte);
+procedure GuiMenuAddBtn(var m: TGuiMenu; x, y, w: Integer; key: Char;
+                        const txt: string; fg: Byte);
+procedure GuiMenuDrawItem(const m: TGuiMenu; idx: Integer; hi: Boolean);
+function GuiMenuRun(var m: TGuiMenu; const extraKeys: string): Char;
+
 function GuiReadChoice: Char;
 function GuiPromptStr(const prompt, defVal: string; var outS: string): Boolean;
 function GuiPromptNum(const prompt: string; var val: LongInt): Boolean;
@@ -43,8 +69,8 @@ procedure GuiPageLn(const s: string; col: Byte);
 procedure GuiPageWrap(const s: string; col: Byte);
 procedure GuiPageEnd(const footMsg: string);
 
-procedure GuiShowMap(w: PWorld; var envoyNat: TNationId);
-function GuiTitleMenu: Char;
+function GuiShowMap(w: PWorld; var envoyNat: TNationId): Char;
+function GuiTitleMenu(var sel: Integer): Char;
 function GuiSetupNewGame(hasSeed: Boolean; fixedSeed: LongInt): Boolean;
 procedure GuiSaveMenu(w: PWorld);
 function GuiLoadMenu: Boolean;
@@ -110,6 +136,7 @@ end;
 
 procedure GuiPaneClear;
 begin
+  GfxFillRect(0, 114, 319, 115, 0);
   GfxHLine(0, 319, 116, 14);
   GfxFillRect(0, 117, 319, 187, 0);
 end;
@@ -151,6 +178,139 @@ begin
   if ext then GuiReadChoice := #0
   else if (ch >= 'A') and (ch <= 'Z') then GuiReadChoice := Chr(Ord(ch) + 32)
   else GuiReadChoice := ch;
+end;
+
+{ ---- Arrow-Key + Hotkey Highlight Menu Widget ---- }
+
+procedure GuiMenuInit(var m: TGuiMenu; cols: Integer; initSel: Integer);
+begin
+  m.Count := 0;
+  m.Sel := initSel;
+  if cols < 1 then cols := 1;
+  m.Cols := cols;
+end;
+
+procedure GuiMenuAdd(var m: TGuiMenu; x, y, w: Integer; key: Char;
+                     const txt: string; fg: Byte);
+begin
+  if m.Count >= MAX_MENU_ITEMS then Exit;
+  if (key >= 'A') and (key <= 'Z') then key := Chr(Ord(key) + 32);
+  m.Items[m.Count].X := x;
+  m.Items[m.Count].Y := y;
+  m.Items[m.Count].W := w;
+  m.Items[m.Count].HotKey := key;
+  m.Items[m.Count].Text := Copy(txt, 1, 52);
+  m.Items[m.Count].FgCol := fg;
+  m.Items[m.Count].Framed := False;
+  Inc(m.Count);
+end;
+
+procedure GuiMenuAddBtn(var m: TGuiMenu; x, y, w: Integer; key: Char;
+                        const txt: string; fg: Byte);
+begin
+  GuiMenuAdd(m, x, y, w, key, txt, fg);
+  if m.Count > 0 then m.Items[m.Count - 1].Framed := True;
+end;
+
+procedure GuiMenuDrawItem(const m: TGuiMenu; idx: Integer; hi: Boolean);
+var
+  it: TGuiMenuItem;
+  bg, fg: Byte;
+begin
+  if (idx < 0) or (idx >= m.Count) then Exit;
+  it := m.Items[idx];
+  if hi then
+  begin
+    bg := 14; { Solid bright yellow on Tandy, EGA, AND CGA4! }
+    fg := 0;  { Crisp black text on gold highlight }
+  end
+  else
+  begin
+    if it.Framed then bg := GuiBarBgCol else bg := 0;
+    fg := it.FgCol;
+  end;
+  GfxFillRect(it.X - 2, it.Y - 1, it.X + it.W - 1, it.Y + 7, bg);
+  if it.Framed then
+  begin
+    if hi then GfxDrawBox(it.X - 2, it.Y - 1, it.X + it.W - 1, it.Y + 7, 15)
+    else GfxDrawBox(it.X - 2, it.Y - 1, it.X + it.W - 1, it.Y + 7, 14);
+    GfxText57(it.X + 3, it.Y, it.Text, fg);
+  end
+  else
+    GfxText57(it.X, it.Y, it.Text, fg);
+end;
+
+function GuiMenuRun(var m: TGuiMenu; const extraKeys: string): Char;
+var
+  i, oldSel, step: Integer;
+  ch: Char;
+  ext: Boolean;
+begin
+  if m.Count <= 0 then begin GuiMenuRun := #27; Exit; end;
+  if (m.Sel < 0) or (m.Sel >= m.Count) then m.Sel := 0;
+  for i := 0 to m.Count - 1 do
+    GuiMenuDrawItem(m, i, i = m.Sel);
+  repeat
+    ch := GfxReadKey(ext);
+    if ext then
+    begin
+      oldSel := m.Sel;
+      if ch = #72 then { Up }
+        m.Sel := (m.Sel + m.Count - 1) mod m.Count
+      else if ch = #80 then { Down }
+        m.Sel := (m.Sel + 1) mod m.Count
+      else if (ch = #75) or (ch = #77) then { Left / Right }
+      begin
+        if m.Cols >= 2 then
+        begin
+          step := (m.Count + m.Cols - 1) div m.Cols;
+          if (ch = #77) and (m.Sel + step < m.Count) then Inc(m.Sel, step)
+          else if (ch = #75) and (m.Sel - step >= 0) then Dec(m.Sel, step)
+          else if ch = #77 then m.Sel := (m.Sel + 1) mod m.Count
+          else m.Sel := (m.Sel + m.Count - 1) mod m.Count;
+        end
+        else
+        begin
+          if ch = #75 then m.Sel := (m.Sel + m.Count - 1) mod m.Count
+          else m.Sel := (m.Sel + 1) mod m.Count;
+        end;
+      end;
+      if m.Sel <> oldSel then
+      begin
+        GuiMenuDrawItem(m, oldSel, False);
+        GuiMenuDrawItem(m, m.Sel, True);
+      end;
+      Continue;
+    end;
+    if (ch >= 'A') and (ch <= 'Z') then ch := Chr(Ord(ch) + 32);
+    if (ch = #13) or (ch = ' ') then
+    begin
+      GuiMenuRun := m.Items[m.Sel].HotKey;
+      Exit;
+    end;
+    if ch = #27 then
+    begin
+      GuiMenuRun := #27;
+      Exit;
+    end;
+    for i := 0 to m.Count - 1 do
+      if (m.Items[i].HotKey <> #0) and (ch = m.Items[i].HotKey) then
+      begin
+        if i <> m.Sel then
+        begin
+          GuiMenuDrawItem(m, m.Sel, False);
+          m.Sel := i;
+          GuiMenuDrawItem(m, m.Sel, True);
+        end;
+        GuiMenuRun := ch;
+        Exit;
+      end;
+    if (Length(extraKeys) > 0) and (Pos(ch, extraKeys) > 0) then
+    begin
+      GuiMenuRun := ch;
+      Exit;
+    end;
+  until False;
 end;
 
 function GuiPromptStr(const prompt, defVal: string; var outS: string): Boolean;
@@ -207,16 +367,16 @@ end;
 function GuiConfirm(const prompt: string): Boolean;
 var
   ch: Char;
+  m: TGuiMenu;
 begin
-  GfxFillRect(14, 150, 305, 184, GuiBarBgCol);
-  GfxDrawBox(14, 150, 305, 184, 14);
-  GfxText57Center(157, Copy(prompt, 1, 46), 14);
-  GfxText57Center(170, '[Y] Yes    [N] No', 15);
-  repeat
-    ch := GuiReadChoice;
-    if ch = 'y' then begin GuiConfirm := True; Exit; end;
-    if (ch = 'n') or (ch = 'q') or (ch = #27) or (ch = #13) then begin GuiConfirm := False; Exit; end;
-  until False;
+  GfxFillRect(14, 150, 305, 185, GuiBarBgCol);
+  GfxDrawBox(14, 150, 305, 185, 14);
+  GfxText57Center(155, Copy(prompt, 1, 46), 14);
+  GuiMenuInit(m, 2, 0);
+  GuiMenuAdd(m, 84, 169, 64, 'y', '[Y] Yes', 15);
+  GuiMenuAdd(m, 174, 169, 60, 'n', '[N] No', 15);
+  ch := GuiMenuRun(m, 'q');
+  GuiConfirm := (ch = 'y');
 end;
 
 { ---- Paginated Full-Page Text Reader (21 lines x 51 chars) ---- }
@@ -300,18 +460,21 @@ begin
   if ch = #0 then ;
 end;
 
-{ ---- Interactive Live Dynamic Map Screen ---- }
+{ ---- Interactive Live Dynamic Map Screen (Flashing Player Capital) ---- }
 
-procedure GuiShowMap(w: PWorld; var envoyNat: TNationId);
+function GuiShowMap(w: PWorld; var envoyNat: TNationId): Char;
 var
   sel: TNationId;
   ch: Char;
-  ext: Boolean;
+  ext, flashOn: Boolean;
   i, x: Integer;
   n: PNation;
   info, st: string;
+  lastTick, nowTick: LongInt;
 begin
+  { Returns 'h' (Council Hall), 'e' (Envoys to envoyNat), '0' (End Year), or #27 (Back) }
   envoyNat := NAT_NONE;
+  GuiShowMap := 'h';
   gGuiLastArt := GUI_ART_NONE;
   if w <> nil then sel := w^.Core.PlayerId else sel := NAT_THALASSOS;
   repeat
@@ -321,9 +484,18 @@ begin
     x := 6;
     for i := 0 to 6 do
     begin
-      GfxFillRect(x, 162, x + 5, 167, MapNatCol[i]);
-      if i = sel then GfxDrawBox(x - 1, 161, x + 6, 168, 14);
-      GfxText57(x + 8, 162, FmtInt(i + 1) + MapTag[i], 15);
+      if i = sel then
+      begin
+        GfxFillRect(x - 2, 161, x + 41, 169, 14);
+        GfxFillRect(x, 162, x + 5, 167, MapNatCol[i]);
+        GfxDrawBox(x, 162, x + 5, 167, 0);
+        GfxText57(x + 8, 162, FmtInt(i + 1) + MapTag[i], 0);
+      end
+      else
+      begin
+        GfxFillRect(x, 162, x + 5, 167, MapNatCol[i]);
+        GfxText57(x + 8, 162, FmtInt(i + 1) + MapTag[i], 15);
+      end;
       Inc(x, 45);
     end;
     if (w <> nil) and (sel >= 0) then
@@ -334,7 +506,7 @@ begin
       else
       begin
         st := '';
-        if sel = w^.Core.PlayerId then st := ' [YOU]'
+        if sel = w^.Core.PlayerId then st := ' [YOUR REALM]'
         else
         begin
           if w^.AtWar(w^.Core.PlayerId, sel) then st := st + ' WAR';
@@ -346,24 +518,49 @@ begin
       end;
       GfxText57(4, 171, Copy(info, 1, 52), 14);
       if (sel <> w^.Core.PlayerId) and n^.IsAlive then
+      begin
         GfxText57(4, 180, 'Rel:' + FmtSigned(w^.Core.Relations[w^.Core.PlayerId, sel]) +
-                  ' | Cap:' + FmtFx0(n^.Greer.Capital) + ' | [E] Send Envoys', 11)
+                  ' | Cap:' + FmtFx0(n^.Greer.Capital) + ' | [Enter/E] Envoys', 11);
+        GuiFootBar('[Arrows/1-7] Realm  [Enter] Envoys  [H] Council Hall');
+      end
       else
-        GfxText57(4, 180, 'Yr ' + FmtInt(w^.Core.Year) + ' | Climate: ' +
-                  ClimateName(w^.Core.ClimatePhase) + ' | Campaigns: ' + FmtInt(w^.CampCount), 11);
+      begin
+        GfxText57(4, 180, 'Yr ' + FmtInt(w^.Core.Year) + ' | ' +
+                  ClimateName(w^.Core.ClimatePhase) + ' | Campaigns: ' + FmtInt(w^.CampCount) +
+                  ' | [Enter] Hall', 11);
+        GuiFootBar('[Arrows/1-7] Realm [Enter/H] Council Hall [0] End');
+      end;
     end
     else
     begin
       GfxText57Center(171, NationName(sel) + ' (' + NationCapital(sel) + ')', 14);
       GfxText57Center(180, 'The Continent of Kalyria & Gulf of Saron', 11);
+      GuiFootBar('[Arrows/1-7] Browse Realms   [Esc/Enter] Back');
     end;
-    GuiFootBar('[1-7/<- ->] Realm  [E] Envoys  [Esc/Space] Back');
+
+    { Flash player capital dot smoothly while waiting for a key }
+    flashOn := True;
+    lastTick := MemL[$0040:$006C];
+    while not GfxKeyPressed do
+    begin
+      if w <> nil then
+      begin
+        nowTick := MemL[$0040:$006C];
+        if (nowTick - lastTick >= 6) or (nowTick < lastTick) then
+        begin
+          lastTick := nowTick;
+          flashOn := not flashOn;
+          if flashOn then GfxDrawCapDot(w^.Core.PlayerId, 0, 14, 15)
+          else GfxDrawCapDot(w^.Core.PlayerId, 0, 12, 0);
+        end;
+      end;
+    end;
 
     ch := GfxReadKey(ext);
     if ext then
     begin
-      if ch = #75 then sel := (sel + NATION_COUNT - 1) mod NATION_COUNT
-      else if ch = #77 then sel := (sel + 1) mod NATION_COUNT;
+      if (ch = #75) or (ch = #72) then sel := (sel + NATION_COUNT - 1) mod NATION_COUNT
+      else if (ch = #77) or (ch = #80) then sel := (sel + 1) mod NATION_COUNT;
       Continue;
     end;
     if (ch >= 'A') and (ch <= 'Z') then ch := Chr(Ord(ch) + 32);
@@ -371,17 +568,33 @@ begin
     else if (ch = 'e') and (w <> nil) and (sel <> w^.Core.PlayerId) and w^.Nations[sel]^.IsAlive then
     begin
       envoyNat := sel;
+      GuiShowMap := 'e';
       Exit;
     end
-    else if (ch = #27) or (ch = ' ') or (ch = #13) or (ch = 'm') or (ch = 'q') then Exit;
+    else if (ch = #13) and (w <> nil) and (sel <> w^.Core.PlayerId) and w^.Nations[sel]^.IsAlive then
+    begin
+      envoyNat := sel;
+      GuiShowMap := 'e';
+      Exit;
+    end
+    else if (ch = '0') and (w <> nil) then
+    begin
+      GuiShowMap := '0';
+      Exit;
+    end
+    else if (ch = 'h') or (ch = #13) or (ch = ' ') or (ch = #27) or (ch = 'm') or (ch = 'q') then
+    begin
+      if ch = #27 then GuiShowMap := #27 else GuiShowMap := 'h';
+      Exit;
+    end;
   until False;
 end;
 
-{ ---- Title Screen ---- }
+{ ---- Title Screen (with Arrow-Key Highlight + Shortcuts) ---- }
 
-function GuiTitleMenu: Char;
+function GuiTitleMenu(var sel: Integer): Char;
 var
-  ch: Char;
+  m: TGuiMenu;
 begin
   gGuiLastArt := GUI_ART_NONE;
   GfxClear(0);
@@ -389,16 +602,19 @@ begin
   GfxDrawBox(2, 117, 317, 187, 6);
   GfxDrawBox(4, 119, 315, 185, 14);
   GfxText88Center(123, 'KALYRIA: THE LONG DESCENT', 14);
-  GfxText57(12, 136, '[1] Begin New Chronicle', 15);
-  GfxText57(168, 136, '[2] Load Chronicle', 15);
-  GfxText57(12, 146, '[3] Reference Map', 15);
-  GfxText57(168, 146, '[V] Text: ' + TextModeLabel, 11);
-  GfxText57(12, 156, '[G] Video: ' + Copy(GfxModeName(gGfxMode), 1, 30), 11);
-  GfxText57(12, 166, '[S] Sound: ' + Copy(SndModeName(gSndMode), 1, 20), 11);
-  GfxText57(242, 166, '[Q] Quit', 12);
-  GuiFootBar('1981-1985 DOS Edition  |  Press highlighted key');
-  ch := GuiReadChoice;
-  GuiTitleMenu := ch;
+
+  GuiMenuInit(m, 2, sel);
+  GuiMenuAdd(m, 12, 136, 148, '1', '[1] Begin New Chronicle', 15);
+  GuiMenuAdd(m, 12, 146, 148, '3', '[3] Reference Map', 15);
+  GuiMenuAdd(m, 12, 156, 196, 'g', '[G] ' + Copy(GfxModeName(gGfxMode), 1, 27), 11);
+  GuiMenuAdd(m, 12, 166, 196, 's', '[S] ' + Copy(SndModeName(gSndMode), 1, 25), 11);
+  GuiMenuAdd(m, 168, 136, 142, '2', '[2] Load Chronicle', 15);
+  GuiMenuAdd(m, 168, 146, 142, 'v', '[V] Text: ' + TextModeLabel, 11);
+  GuiMenuAdd(m, 224, 166, 86, 'q', '[Q] Quit', 12);
+
+  GuiFootBar('[Arrows] Move  [Enter] Select  [1-3/G/S/V/Q] Key');
+  GuiTitleMenu := GuiMenuRun(m, '');
+  sel := m.Sel;
 end;
 
 { ---- New Game Setup: Interactive Civ Carousel + Doctrine Picker ---- }
@@ -447,7 +663,7 @@ begin
     end;
     if (ch >= 'A') and (ch <= 'Z') then ch := Chr(Ord(ch) + 32);
     if (ch >= '1') and (ch <= '7') then selNat := TNationId(Ord(ch) - Ord('1'))
-    else if ch = 'm' then GuiShowMap(nil, dummyEnv)
+    else if ch = 'm' then begin if GuiShowMap(nil, dummyEnv) = #0 then ; end
     else if ch = #27 then begin Dispose(tmpN); Exit; end
     else if (ch = #13) or (ch = ' ') then Break;
   until False;
@@ -532,6 +748,7 @@ var
   ch: Char;
   path, err: string;
   w2: PWorld;
+  m: TGuiMenu;
 begin
   GuiLoadMenu := False;
   GuiEnsureSaveDir;
@@ -554,11 +771,13 @@ begin
     Exit;
   end;
   GfxText57(16, 20, 'Select a saved chronicle to resume:', 14);
+  GuiMenuInit(m, 1, 0);
   for i := 0 to cnt - 1 do
-    GfxText57(24, 34 + i * 10, '[' + FmtInt(i + 1) + ']  ' + files[i], 15);
-  GuiFootBar('[1-' + FmtInt(cnt) + '] Load    [Esc] Cancel');
+    GuiMenuAdd(m, 24, 34 + i * 10, 260, Chr(Ord('1') + i),
+               '[' + FmtInt(i + 1) + ']  ' + files[i], 15);
+  GuiFootBar('[Arrows/1-' + FmtInt(cnt) + '] Select   [Enter] Load   [Esc] Cancel');
   repeat
-    ch := GuiReadChoice;
+    ch := GuiMenuRun(m, '0q');
     if (ch = #27) or (ch = '0') or (ch = 'q') then Exit;
     if (ch >= '1') and (Ord(ch) - Ord('1') < cnt) then
     begin
@@ -580,13 +799,16 @@ end;
 function GuiSaveLoadModal(w: PWorld): Boolean;
 var
   ch: Char;
+  m: TGuiMenu;
 begin
   GuiSaveLoadModal := False;
-  GfxFillRect(30, 146, 289, 184, GuiBarBgCol);
-  GfxDrawBox(30, 146, 289, 184, 14);
-  GfxText57Center(153, 'SAVE / LOAD CHRONICLE', 14);
-  GfxText57Center(166, '[1] Save Game   [2] Load Game   [Esc] Back', 15);
-  ch := GuiReadChoice;
+  GfxFillRect(30, 144, 289, 185, GuiBarBgCol);
+  GfxDrawBox(30, 144, 289, 185, 14);
+  GfxText57Center(149, 'SAVE / LOAD CHRONICLE', 14);
+  GuiMenuInit(m, 2, 0);
+  GuiMenuAdd(m, 44, 163, 100, '1', '[1] Save Game', 15);
+  GuiMenuAdd(m, 162, 163, 100, '2', '[2] Load Game', 15);
+  ch := GuiMenuRun(m, '');
   if ch = '1' then GuiSaveMenu(w)
   else if ch = '2' then GuiSaveLoadModal := GuiLoadMenu;
 end;
