@@ -224,7 +224,7 @@ void WorldState::updateCampaignSupplies(RNG *rng, StrList *playerNotes, StrList 
             if (atkDoc.MercenaryReliance >= 0.40) {
                 desRate *= 1.6;
             }
-            Int deserted = imin(c->TroopsCommitted / 3, (Int)(goRound((real)c->TroopsCommitted * desRate)));
+            Int deserted = imin(c->TroopsCommitted / 3, realToInt(goRound((real)c->TroopsCommitted * desRate)));
             if (deserted >= 50) {
                 c->TroopsCommitted = imax(0, c->TroopsCommitted - deserted);
                 Int removed = imin(atk->StandingTroops, deserted);
@@ -331,7 +331,7 @@ NavalBlockadeInfo GetNavalBlockadeInfo(Nation *nation, WorldState *world) {
     Int foeFleet = world->FleetAtHome(bID);
     real foeSea = (real)foeFleet * foeDoc.Naval;
     real needSea = foeSea / 1.25;
-    Int needTotalFleet = (Int)(goCeil(fmax2(0.0, (needSea - g.Harbors * 0.30) / fmax2(0.5, myDoc.Naval))));
+    Int needTotalFleet = realToInt(goCeil(fmax2(0.0, (needSea - g.Harbors * 0.30) / fmax2(0.5, myDoc.Naval))));
     Int shipsNeeded = imax(0, needTotalFleet - homeFleet);
 
     Str odds = "too_few";
@@ -410,8 +410,8 @@ OkMsg BreakNavalBlockade(Nation *nation, WorldState *world) {
     world->TurnActionsUsed.push("break_blockade");
 
     if (myPower >= foePower * 1.05) {
-        Int foeLoss = imin(foe->Fleet, imax(2, (Int)(goRound((real)info.BlockaderFleet * Clamp(0.20 + (myPower / fmax2(1.0, foePower) - 1.0) * 0.15, 0.20, 0.38)))));
-        Int myLoss = imin(info.HomeFleet, imax(0, (Int)(goRound((real)info.HomeFleet * Clamp(0.06 + (foePower / fmax2(1.0, myPower)) * 0.08, 0.05, 0.18)))));
+        Int foeLoss = imin(foe->Fleet, imax(2, realToInt(goRound((real)info.BlockaderFleet * Clamp(0.20 + (myPower / fmax2(1.0, foePower) - 1.0) * 0.15, 0.20, 0.38)))));
+        Int myLoss = imin(info.HomeFleet, imax(0, realToInt(goRound((real)info.HomeFleet * Clamp(0.06 + (foePower / fmax2(1.0, myPower)) * 0.08, 0.05, 0.18)))));
         foe->Fleet = imax(0, foe->Fleet - foeLoss);
         nation->Fleet = imax(0, nation->Fleet - myLoss);
         nation->Prestige = Clamp(nation->Prestige + 1.5, 0.0, 100.0);
@@ -426,8 +426,8 @@ OkMsg BreakNavalBlockade(Nation *nation, WorldState *world) {
 
     if (myPower >= foePower * 0.80) {
         Int minF = imin(info.HomeFleet, info.BlockaderFleet);
-        Int foeLoss = imin(foe->Fleet, imax(1, (Int)(goRound((real)minF * 0.22))));
-        Int myLoss = imin(info.HomeFleet, imax(1, (Int)(goRound((real)minF * 0.18))));
+        Int foeLoss = imin(foe->Fleet, imax(1, realToInt(goRound((real)minF * 0.22))));
+        Int myLoss = imin(info.HomeFleet, imax(1, realToInt(goRound((real)minF * 0.18))));
         foe->Fleet = imax(0, foe->Fleet - foeLoss);
         nation->Fleet = imax(0, nation->Fleet - myLoss);
 
@@ -452,8 +452,8 @@ OkMsg BreakNavalBlockade(Nation *nation, WorldState *world) {
             info.HomeFleet, foe->ShortName, myLoss, Pluralize(myLoss, "ship", "ships"), foe->ShortName, foeLoss, Pluralize(foeLoss, "ship", "ships")));
     }
 
-    Int myLoss = imin(info.HomeFleet, imax(1, (Int)(goRound((real)info.HomeFleet * Clamp(0.22 + (foePower / fmax2(1.0, myPower) - 1.0) * 0.10, 0.22, 0.40)))));
-    Int foeLoss = imin(foe->Fleet, imax(0, (Int)(goRound((real)info.HomeFleet * 0.10))));
+    Int myLoss = imin(info.HomeFleet, imax(1, realToInt(goRound((real)info.HomeFleet * Clamp(0.22 + (foePower / fmax2(1.0, myPower) - 1.0) * 0.10, 0.22, 0.40)))));
+    Int foeLoss = imin(foe->Fleet, imax(0, realToInt(goRound((real)info.HomeFleet * 0.10))));
     nation->Fleet = imax(0, nation->Fleet - myLoss);
     foe->Fleet = imax(0, foe->Fleet - foeLoss);
     world->Chronicle.push(sfmt(

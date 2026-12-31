@@ -1,5 +1,17 @@
 // support.cpp - see support.h and nations.h.
 #include "types.h"
+#if defined(KALYRIA_EXTSTR)
+#include "strpool.h"
+#endif
+#if defined(__WATCOMC__) && defined(__MEDIUM__)
+#include <malloc.h>
+#define FAR_ALLOC(n) _fmalloc(n)
+#define FAR_FREE(p)  _ffree(p)
+#elif defined(__TURBOC__) && defined(__MEDIUM__)
+#include <alloc.h>
+#define FAR_ALLOC(n) farmalloc(n)
+#define FAR_FREE(p)  farfree(p)
+#endif
 
 const Str NationOrder[NATION_COUNT] = {
     "thalassos", "orestia", "kratos", "ardasha", "qart_melqart", "veldria", "solyma",
@@ -18,6 +30,26 @@ int nationIndex(Str id) {
 Str nationKey(Str id) {
     int i = nationIndex(id);
     return i < 0 ? "" : NationOrder[i];
+}
+
+int nationPopcount(unsigned char present) {
+    int c = 0;
+    for (int i = 0; i < NATION_COUNT; i++)
+        if ((present >> i) & 1) c++;
+    return c;
+}
+
+int nationMapSlot(unsigned char *present, bool *made, Str id, bool *isNew) {
+    int i = nationIndex(id);
+    if (i < 0) fatal("NationMap: unknown realm");
+    if (!((*present >> i) & 1)) {
+        *present = (unsigned char)(*present | (1u << i));
+        *made = true;
+        *isNew = true;
+    } else {
+        *isNew = false;
+    }
+    return i;
 }
 
 NationPair MakePair(Str a, Str b) {
@@ -62,7 +94,54 @@ void NationTable::del(Str id) {
     slots[i] = 0;
 }
 
+#if (defined(__WATCOMC__) || defined(__TURBOC__)) && defined(__MEDIUM__)
+Str ChronicleLog::operator[](int i) const {
+    char CHRON_FAR *src = lines[i];
+    unsigned len = 0;
+    while (src[len]) len++;
+    char *dst = g_tmp.allocStr(len + 1);
+    for (unsigned k = 0; k <= len; k++) dst[k] = src[k];
+    return dst;
+}
+
 void ChronicleLog::push(Str line) {
+#if defined(KALYRIA_EXTSTR)
+    TmpScope scope;
+    line = strResolve(line);
+#endif
+    if (n == cap) {
+        int c = cap ? cap * 2 : 32;
+        char CHRON_FAR **np = (char CHRON_FAR **)realloc(lines, (size_t)c * sizeof(char CHRON_FAR *));
+        if (!np) fatal("out of memory");
+        lines = np;
+        cap = c;
+    }
+    size_t len = strlen(line);
+    char CHRON_FAR *copy = (char CHRON_FAR *)FAR_ALLOC(len + 1);
+    if (!copy) fatal("out of memory");
+    for (size_t k = 0; k <= len; k++) copy[k] = line[k];
+    lines[n++] = copy;
+}
+
+void ChronicleLog::deleteFront(int count) {
+    if (count <= 0) return;
+    if (count > n) count = n;
+    int i;
+    for (i = 0; i < count; i++) FAR_FREE(lines[i]);
+    for (i = count; i < n; i++) lines[i - count] = lines[i];
+    n -= count;
+}
+
+void ChronicleLog::clear() {
+    for (int i = 0; i < n; i++) FAR_FREE(lines[i]);
+    n = 0;
+}
+#else
+void ChronicleLog::push(Str line) {
+#if defined(KALYRIA_EXTSTR)
+    TmpScope scope;
+    line = strResolve(line);
+#endif
     if (n == cap) {
         int c = cap ? cap * 2 : 64;
         char **np = (char **)realloc(lines, (size_t)c * sizeof(char *));
@@ -90,24 +169,29 @@ void ChronicleLog::clear() {
     for (int i = 0; i < n; i++) free(lines[i]);
     n = 0;
 }
+#endif
 
-// Campaigns live in the world's pool. The Go game keeps a removed campaign alive for as long as
-// anything still points at it; here a slot is freed only by sweepCampaigns, which the year's
-// turn calls at a moment when nothing can be holding a pointer to a removed campaign.
+// Campaigns are heap-allocated on demand and tracked in ownedCampaigns. Removed campaigns stay
+// alive until sweepCampaigns() is called between years (or ~WorldState() frees everything).
+WorldState::~WorldState() {
+    for (int i = 0; i < ownedCampaigns.len(); i++) delete ownedCampaigns[i];
+    delete annualTrade;
+    annualTrade = 0;
+}
+
 Campaign *WorldState::allocCampaign() {
-    for (int i = 0; i < 48; i++) {
-        if (!campaignPoolUsed[i]) {
-            campaignPoolUsed[i] = true;
-            campaignPool[i] = Campaign();
-            return &campaignPool[i];
-        }
-    }
-    fatal("too many campaigns");
-    return 0;
+    Campaign *c = new Campaign;
+    if (!c) fatal("out of memory");
+    ownedCampaigns.push(c);
+    return c;
 }
 
 void WorldState::sweepCampaigns() {
-    for (int i = 0; i < 48; i++) {
-        if (campaignPoolUsed[i] && !Campaigns.contains(&campaignPool[i])) campaignPoolUsed[i] = false;
+    for (int i = ownedCampaigns.len() - 1; i >= 0; i--) {
+        Campaign *c = ownedCampaigns[i];
+        if (!Campaigns.contains(c)) {
+            delete c;
+            ownedCampaigns.removeAt(i);
+        }
     }
 }

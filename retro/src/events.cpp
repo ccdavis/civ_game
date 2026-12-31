@@ -127,7 +127,7 @@ void RollRegionalWeather(Nation *nation, WorldState *world, RNG *rng, Str *out1,
 
     } else if (seq(world->ClimatePhase, "Cool & Stormy")) {
         if (r < 0.22 && nation->IsCoastal && nation->Fleet > 4) {
-            Int lost = imax(1, (Int)((real)nation->Fleet * rng->Uniform(0.08, 0.18)));
+            Int lost = imax(1, realToInt((real)nation->Fleet * rng->Uniform(0.08, 0.18)));
             nation->Fleet = imax(0, nation->Fleet - lost);
             Str note = sfmt("Autumn gales wrecked %ld %s off the coast of %s.", lost, Pluralize(lost, "warship", "warships"), nation->ShortName);
             *out1 = "Tempestuous Seas";
@@ -190,7 +190,7 @@ void RollRegionalWeather(Nation *nation, WorldState *world, RNG *rng, Str *out1,
             return;
         }
         if (r < 0.32 && nation->IsCoastal && nation->Fleet > 6) {
-            Int lost = imax(1, (Int)((real)nation->Fleet * 0.10));
+            Int lost = imax(1, realToInt((real)nation->Fleet * 0.10));
             nation->Fleet = imax(0, nation->Fleet - lost);
             Str note = sfmt("Sudden squalls sank %ld %s of %s.", lost, Pluralize(lost, "ship", "ships"), nation->ShortName);
             *out1 = "Stormy";
@@ -296,7 +296,7 @@ StrList RollRandomEvents(Nation *nation, WorldState *world, RNG *rng) {
         }
     }
     if (rng->Float64() < revoltChance) {
-        Int troopLoss = imin(nation->StandingTroops, imax(0, (Int)(nation->Slaves * 2.8)));
+        Int troopLoss = imin(nation->StandingTroops, imax(0, realToInt(nation->Slaves * 2.8)));
         nation->StandingTroops = imax(0, nation->StandingTroops - troopLoss);
         nation->RemoveTroopsProportionally(troopLoss);
         real lostSlaves = nation->Slaves * 0.10;

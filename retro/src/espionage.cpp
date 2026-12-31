@@ -431,7 +431,7 @@ void runCovertOperation(WorldState *world, Str actorID, Str targetID, Str opID, 
 
         } else if (seq(opID, "sabotage_fleet")) {
             real fleetShare = rng->Uniform(0.15, 0.28);
-            Int lost = imin(target->Fleet, imin(14, imax(2, (Int)(goRound((real)target->Fleet * fleetShare)))));
+            Int lost = imin(target->Fleet, imin(14, imax(2, realToInt(goRound((real)target->Fleet * fleetShare)))));
             target->Fleet = imax(0, target->Fleet - lost);
             target->Greer.Forests = fmax2(12.0, target->Greer.Forests - 2.0);
             world->ReconcileCampaignForces();
@@ -444,7 +444,7 @@ void runCovertOperation(WorldState *world, Str actorID, Str targetID, Str opID, 
             real trainLoss = rng->Uniform(6.0, 11.0);
             target->ArmyTraining = Clamp(target->ArmyTraining - trainLoss, 20.0, 100.0);
             real troopShare = rng->Uniform(0.04, 0.09);
-            Int troopLoss = imin(target->StandingTroops, imax(150, (Int)((real)target->StandingTroops * troopShare)));
+            Int troopLoss = imin(target->StandingTroops, imax(150, realToInt((real)target->StandingTroops * troopShare)));
             target->StandingTroops = imax(0, target->StandingTroops - troopLoss);
             target->RemoveTroopsProportionally(troopLoss);
             target->ReturnSoldiersToCivilians(troopLoss / 2); // bribed deserters scatter home or abroad

@@ -159,7 +159,11 @@ domesticGrainPos computeDomesticGrain(Nation *nation, WorldState *world, real we
         Str blockaderUnused;
         NavalBlockadeSeverity(nation, world, &blockadeSev, &blockaderUnused);
         if (nation->IsCoastal) {
-            Int portCount = world->ProvinceCountsByKind(nation->ID).get("port");
+    #if defined(KALYRIA_COMPACT)
+        Int portCount = world->ProvinceKindCount(nation->ID, PK_PORT);
+#else
+        Int portCount = world->ProvinceCountsByKind(nation->ID).get("port");
+#endif
             coastalFisheries = (6.0 + (real)portCount * 1.8) * (1.0 - blockadeSev * 0.85);
         }
         real campCoinUnused;
@@ -255,14 +259,16 @@ struct provGrain {
 
 // ComputeWorldTradeFlows calculates bilateral grain-for-coin and merchandise flows across all active
 // trade pacts in the world, balancing relative grain surpluses and granary levels between partners.
-NationMap<NationTradeFlow> ComputeWorldTradeFlows(WorldState *world, const NationMap<real> &weatherOverrides) {
-    NationMap<NationTradeFlow> flows;
+void ComputeWorldTradeFlows(WorldState *world, const NationMap<real> &weatherOverrides, NationMap<NationTradeFlow> *out) {
+    NationMap<NationTradeFlow> &flows = *out;
     flows.make();
     if (world == 0) {
-        return flows;
+        return;
     }
 
-    NationMap<nationPos> pos;
+    NationMap<nationPos> *posPtr = new NationMap<nationPos>;
+    if (!posPtr) fatal("out of memory");
+    NationMap<nationPos> &pos = *posPtr;
     pos.make();
 
     for (int i = 0; i < NATION_COUNT; i++) {
@@ -528,7 +534,11 @@ NationMap<NationTradeFlow> ComputeWorldTradeFlows(WorldState *world, const Natio
         Nation *n = world->Nations.get(id);
         const nationPos &p = pos.at(id);
         if (n->IsCoastal) {
-            Int portCount = world->ProvinceCountsByKind(id).get("port");
+    #if defined(KALYRIA_COMPACT)
+        Int portCount = world->ProvinceKindCount(id, PK_PORT);
+#else
+        Int portCount = world->ProvinceCountsByKind(id).get("port");
+#endif
             if (portCount > 0) {
                 real harborBonus = fmin2(0.24, p.g.Harbors * 0.008);
                 real fullPort = (real)portCount * 3.0 * n->CoinPurity * (1.0 + harborBonus);
@@ -546,7 +556,7 @@ NationMap<NationTradeFlow> ComputeWorldTradeFlows(WorldState *world, const Natio
         }
         f.TotalCoin = f.MerchCoin + f.GrainCoin;
     }
-    return flows;
+    delete posPtr;
 }
 
 // PrepareAnnualTrade settles bilateral trade flows once for all nations before SimulateYear's economy pass.
@@ -554,29 +564,39 @@ NationMap<NationTradeFlow> ComputeWorldTradeFlows(WorldState *world, const Natio
 // ClearAnnualTrade: a C++ member function is never called on a null object.
 void WorldState::PrepareAnnualTrade(const NationMap<real> &weatherMap) {
     WorldState *w = this;
-    w->annualTrade = ComputeWorldTradeFlows(w, weatherMap);
+    if (!w->annualTrade) {
+        w->annualTrade = new NationMap<NationTradeFlow>;
+        if (!w->annualTrade) fatal("out of memory");
+    }
+    ComputeWorldTradeFlows(w, weatherMap, w->annualTrade);
 }
 
 // ClearAnnualTrade clears the per-year trade settlement cache after SimulateYear's economy pass.
 void WorldState::ClearAnnualTrade() {
     WorldState *w = this;
-    w->annualTrade.setNil();
+    delete w->annualTrade;
+    w->annualTrade = 0;
 }
 
 NationTradeFlow nationTradeFlow(Nation *nation, WorldState *world, real weatherMult) {
     if (world == 0 || nation == 0) {
         return NationTradeFlow();
     }
-    if (!world->annualTrade.isNil()) {
-        if (world->annualTrade.has(nation->ID)) {
-            return world->annualTrade.get(nation->ID);
+    if (world->annualTrade && !world->annualTrade->isNil()) {
+        if (world->annualTrade->has(nation->ID)) {
+            return world->annualTrade->get(nation->ID);
         }
     }
     NationMap<real> overrides;
     if (weatherMult > 0 && goAbs(weatherMult - 1.0) > 0.001) {
         overrides.set(nation->ID, weatherMult);
     }
-    return ComputeWorldTradeFlows(world, overrides).get(nation->ID);
+    NationMap<NationTradeFlow> *flows = new NationMap<NationTradeFlow>;
+    if (!flows) fatal("out of memory");
+    ComputeWorldTradeFlows(world, overrides, flows);
+    NationTradeFlow res = flows->get(nation->ID);
+    delete flows;
+    return res;
 }
 
 // EvaluateTradeWith gives an envoy's assessment of active or prospective trade between nationID and partnerID.
@@ -592,8 +612,13 @@ EnvoyTradeReport EvaluateTradeWith(WorldState *world, Str nationID, Str partnerI
 
     bool active = world->HasTradePact(nationID, partnerID);
     PairTradeFlow flow;
+    NationMap<NationTradeFlow> *flows = new NationMap<NationTradeFlow>;
+    if (!flows) fatal("out of memory");
+    NationMap<real> emptyOverrides;
     if (active) {
-        flow = ComputeWorldTradeFlows(world, NationMap<real>()).get(nationID).Pairs.get(partnerID);
+        ComputeWorldTradeFlows(world, emptyOverrides, flows);
+        const NationTradeFlow *nf = flows->findPtr(nationID);
+        if (nf) flow = nf->Pairs.get(partnerID);
     } else {
         // Preview with a shallow copy adding this pact
         // PORT-NOTE: Go previews on a shallow copy of the world (sim := *world) whose annualTrade
@@ -602,9 +627,12 @@ EnvoyTradeReport EvaluateTradeWith(WorldState *world, Str nationID, Str partnerI
         // and taken off again. ComputeWorldTradeFlows and what it calls never read annualTrade
         // (only nationTradeFlow does), so the cache is left as it is.
         world->TradePacts.push(MakePair(nationID, partnerID));
-        flow = ComputeWorldTradeFlows(world, NationMap<real>()).get(nationID).Pairs.get(partnerID);
+        ComputeWorldTradeFlows(world, emptyOverrides, flows);
+        const NationTradeFlow *nf = flows->findPtr(nationID);
+        if (nf) flow = nf->Pairs.get(partnerID);
         world->TradePacts.removeAt(world->TradePacts.len() - 1);
     }
+    delete flows;
 
     domesticGrainPos domThem = computeDomesticGrain(them, world, 1.0, -1.0);
     real themFill = Clamp(them->GrainStores / fmax2(1.0, them->GranaryCapacity()), 0.0, 1.15);
@@ -695,11 +723,13 @@ EnvoyTradeReport EvaluateTradeWith(WorldState *world, Str nationID, Str partnerI
 }
 
 real computeTradePactGrain(Nation *nation, WorldState *world, GreerState g) {
+    TmpScope scope;
     (void)g;
     return nationTradeFlow(nation, world, 1.0).NetGrain;
 }
 
 void computeTradeCoinDetailed(Nation *nation, WorldState *world, GreerState g, real *tradeCoin, real *lostTradeCoin) {
+    TmpScope scope;
     (void)g;
     NationTradeFlow f = nationTradeFlow(nation, world, 1.0);
     *tradeCoin = f.TotalCoin;
@@ -715,6 +745,7 @@ real computeTradeCoin(Nation *nation, WorldState *world, GreerState g) {
 // EstimateGreerBreakdown returns a detailed breakdown of Greer Production (P) and Maintenance (Mp).
 // Pass warDisruption < 0 to auto-compute from current wars/campaigns.
 GreerBreakdown EstimateGreerBreakdown(Nation *nation, WorldState *world, real weatherMult, real warDisruption) {
+    TmpScope scope;
     GreerState g = nation->Greer;
     g.SyncWorks(nation->ID);
     TechState t = nation->Tech;
@@ -758,7 +789,11 @@ GreerBreakdown EstimateGreerBreakdown(Nation *nation, WorldState *world, real we
     real complexityDrag = goPow(fmax2(0.0, g.Capital - 64.0), 1.24) * 0.25;
     // Growing population above 400k/province puts rising wear on roads, cisterns, and public works
     real popOver = fmax2(0.0, nation->TotalPopulation() - (real)imax(1, nation->Provinces) * 400.0);
+#if defined(KALYRIA_FIXED)
+    real popWorksStrain = popOver * 0.0045 + (popOver * (g.Capital * 0.08)) / 1000.0;
+#else
     real popWorksStrain = popOver * (0.0045 + g.Capital * 0.00008);
+#endif
     real mountedCoinUnused, mountedGrainUnused, mountedGreer;
     MountedUpkeep(nation, &mountedCoinUnused, &mountedGrainUnused, &mountedGreer);
     real milMaint = ((real)nation->StandingTroops / 1000.0) * (0.40 + doc.StandingRatio * 0.55) +
@@ -808,6 +843,7 @@ void CalculateProductionAndMaintenance(Nation *nation, WorldState *world, real w
 // EstimateGrainBalance computes a transparent breakdown of annual grain supply, demand, and net balance.
 // Pass warDisruption < 0 to auto-compute from current wars/campaigns.
 GrainBalance EstimateGrainBalance(Nation *nation, WorldState *world, real weatherMult, real warDisruption) {
+    TmpScope scope;
     domesticGrainPos dom = computeDomesticGrain(nation, world, weatherMult, warDisruption);
     NationTradeFlow tf = nationTradeFlow(nation, world, weatherMult);
     real tradeGrainInflow = tf.NetGrain;
@@ -879,6 +915,7 @@ real WorldState::settleTribute(Str tribID, real due, real means) {
 
 // EstimateArmyCoinBudget estimates annual coin available for army upkeep at >= moderate tax baseline.
 real EstimateArmyCoinBudget(Nation *nation, WorldState *world) {
+    TmpScope scope;
     GreerState g = nation->Greer;
     g.SyncWorks(nation->ID);
     PolicyState p = nation->Policy;
@@ -911,7 +948,11 @@ real EstimateArmyCoinBudget(Nation *nation, WorldState *world) {
     // owner), so in Go this function works without a world. The C++ member cannot be called on
     // a null world; the only caller, SustainableTroops, never passes one.
     real mineCoin = (g.MineReserves / 75.0) * 42.0 * (0.5 + 0.5 * nation->Monetization) * (1.0 + roadBonus) +
-                    (real)world->ProvinceCountsByKind(nation->ID).get("mining") * 3.5;
+            #if defined(KALYRIA_COMPACT)
+        (real)world->ProvinceKindCount(nation->ID, PK_MINING) * 3.5;
+#else
+        (real)world->ProvinceCountsByKind(nation->ID).get("mining") * 3.5;
+#endif
     real tradeCoin = 0.0;
     real tributeIn = 0.0;
     real tributeOut = 0.0;
@@ -969,20 +1010,32 @@ Int Nation::SustainableTroops(WorldState *world) {
     real availGrain = gb.Harvest + fmax2(gb.Fisheries, gb.TradeInflow) - gb.PopNeed - gb.PrisonerNeed - mountedGrain + grainBuf;
     Int grainCap = 0;
     if (availGrain > 0 && doc.UpkeepGrainPerK > 0) {
+#if defined(KALYRIA_FIXED)
+        grainCap = fxKToHeadcount(availGrain / doc.UpkeepGrainPerK);
+#else
         grainCap = (Int)((availGrain / doc.UpkeepGrainPerK) * 1000.0);
+#endif
     }
     real coinBuf = fmin2(25.0, n->Treasury * 0.05);
     real availCoin = EstimateArmyCoinBudget(n, world) + coinBuf;
     Int coinCap = 0;
     if (availCoin > 0 && doc.UpkeepCoinPerK > 0) {
+#if defined(KALYRIA_FIXED)
+        coinCap = fxKToHeadcount(availCoin / doc.UpkeepCoinPerK);
+#else
         coinCap = (Int)((availCoin / doc.UpkeepCoinPerK) * 1000.0);
+#endif
     }
     // Coastal and trading realms can spend surplus coin to buy sea/caravan grain for their people and garrisons.
     if ((n->IsCoastal || world->TradePartnersOf(n->ID).len() > 0) && availCoin > 0) {
         real gPrice = fmax2(1.0, GrainPrice(n, world));
         real effectiveCoin = availCoin + availGrain * gPrice;
         if (effectiveCoin > 0 && (doc.UpkeepCoinPerK + doc.UpkeepGrainPerK * gPrice) > 0) {
+#if defined(KALYRIA_FIXED)
+            Int combinedCap = fxKToHeadcount(effectiveCoin / (doc.UpkeepCoinPerK + doc.UpkeepGrainPerK * gPrice));
+#else
             Int combinedCap = (Int)((effectiveCoin / (doc.UpkeepCoinPerK + doc.UpkeepGrainPerK * gPrice)) * 1000.0);
+#endif
             if (combinedCap > grainCap) {
                 grainCap = combinedCap;
             }

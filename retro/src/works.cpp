@@ -324,7 +324,11 @@ void wearResources(Nation *nation, WorldState *world, Int activeWars) {
     PolicyState p = nation->Policy;
     real forestDrain = g->Capital * 0.020 + (real)nation->Fleet * 0.016 + fmin2(1.20, nation->UrbanFree * 0.0011);
     real mineDrain = 0.45 + nation->Monetization * 0.95;
+#if defined(KALYRIA_COMPACT)
+    real forestRegen = 2.0 + (real)world->ProvinceKindCount(nation->ID, PK_TIMBER) * 0.60;
+#else
     real forestRegen = 2.0 + (real)world->ProvinceCountsByKind(nation->ID).get("timber") * 0.60;
+#endif
     if (seq(p.CapitalStance, "expand")) {
         forestDrain += 1.5;
         mineDrain += 0.6;
@@ -662,9 +666,18 @@ WorksReport ReportOnWorks(WorldState *world, Nation *nation) {
 // records what it would be worth.
 // slow remedies count for half, so that those which act at once come before them.
 LOCAL void worksHelp_add(List<WorksHelp> *all, WorldState *world, Nation *n, const GreerBreakdown &now, Str text, bool slow, void (*change)(Nation *n)) {
-    Nation c = *n;
-    change(&c);
-    real gain = EstimateGreerBreakdown(&c, world, 1.0, -1.0).Surplus - now.Surplus;
+    // Save and restore only the four fields that the remedy functions touch instead of copying
+    // the entire Nation struct onto the stack.
+    GreerState savedGreer = n->Greer;
+    real savedStability = n->Stability;
+    Int savedCivic = n->Tech.Civic;
+    Int savedTroops = n->StandingTroops;
+    change(n);
+    real gain = EstimateGreerBreakdown(n, world, 1.0, -1.0).Surplus - now.Surplus;
+    n->Greer = savedGreer;
+    n->Stability = savedStability;
+    n->Tech.Civic = savedCivic;
+    n->StandingTroops = savedTroops;
     WorksHelp h;
     h.Text = text;
     h.gain = rankGain(gain, slow);

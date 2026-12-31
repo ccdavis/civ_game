@@ -38,7 +38,7 @@ bool canCarryInvasion(Int ships) { return ships * SoldiersPerShip >= aiMinSeaFor
 // soldiers than they can carry, and enough ships for them (more, if it has them, to fight with).
 void loadShips(Int troops, Int ships, Int *carried, Int *sent) {
     *carried = imin(troops, ships * SoldiersPerShip);
-    *sent = imin(ships, imax(ShipsNeeded(*carried), (Int)((real)ships * 0.6)));
+    *sent = imin(ships, imax(ShipsNeeded(*carried), realToInt((real)ships * 0.6)));
 }
 
 // canLand is how many of troops a realm could bring to bear on another's land: all of them by land,

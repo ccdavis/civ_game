@@ -6,6 +6,10 @@
 #if defined(__WATCOMC__)
 #include <direct.h>
 #include <dirent.h>
+#elif defined(__TURBOC__)
+#include <dir.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #else
 #include <dirent.h>
 #include <sys/stat.h>
@@ -48,14 +52,16 @@ bool CLI::PromptTransitRequest(Str attackerID, Str targetID, Int troops, bool ca
     outln(Style.Gold("  *** FOREIGN MILITARY PASSAGE REQUEST ***"));
     outf("  %s (%s troops, Warlike %ld/10, Rel %+ld) requests permission to march through %s to invade %s (Rel %+ld)%s.\n",
          atk->Name, FormatComma(troops), atk->Warlikeness, relAtk, p->ShortName, tgt->Name, relTgt, tgtTagStr);
-    if (canGoAround) {
-        outf("  - Granting passage warms ties with %s (+8) but angers %s (-12).\n"
-             "  - Denying cools ties with %s (-10); they have an alternate route and will likely go around.\n",
-             atk->ShortName, tgt->ShortName, atk->ShortName);
-    } else {
-        outf("  - Granting passage warms ties with %s (+8) but angers %s (-12).\n"
-             "  - Denying cools ties with %s (-10); with no other open route, they may back down—or force passage and spark war!\n",
-             atk->ShortName, tgt->ShortName, atk->ShortName);
+    if (Verbose) {
+        if (canGoAround) {
+            outf("  - Granting passage warms ties with %s (+8) but angers %s (-12).\n"
+                 "  - Denying cools ties with %s (-10); they have an alternate route and will likely go around.\n",
+                 atk->ShortName, tgt->ShortName, atk->ShortName);
+        } else {
+            outf("  - Granting passage warms ties with %s (+8) but angers %s (-12).\n"
+                 "  - Denying cools ties with %s (-10); with no other open route, they may back down—or force passage and spark war!\n",
+                 atk->ShortName, tgt->ShortName, atk->ShortName);
+        }
     }
     hr("*", 78);
     Str ans = slower(Ask(sfmt("Grant %s military passage across your realm? (y = allow / n = deny): ", atk->ShortName)));
@@ -136,9 +142,11 @@ Int CLI::PromptRaiseMilitia(BattleEvent ev, Campaign *camp, MilitiaCapability ca
         }
     }
     outf("  Militia Capacity: %s\n", cap.Summary);
-    outln(Style.Dim("  - Active for 1 year only (surviving militiamen return home at year's end; must re-raise next year if needed)."));
-    outln(Style.Dim("  - High morale (always exceeds the invader's), but lower training/skill and limited to irregular tactics (Skirmish / Local Ambush)."));
-    outln(Style.Dim("  - Drawn directly from your free civilian population: militia losses reduce your populace and mobilization disrupts harvests."));
+    if (Verbose) {
+        outln(Style.Dim("  - Active for 1 year only (surviving militiamen return home at year's end; must re-raise next year if needed)."));
+        outln(Style.Dim("  - High morale (always exceeds the invader's), but lower training/skill and limited to irregular tactics (Skirmish / Local Ambush)."));
+        outln(Style.Dim("  - Drawn directly from your free civilian population: militia losses reduce your populace and mobilization disrupts harvests."));
+    }
     Str raw = slower(Ask(sfmt(
         "Raise emergency home militia? (y = max %s / n = none / or number 200-%s): ",
         FormatComma(cap.MaxTroops), FormatComma(cap.MaxTroops))));
@@ -288,9 +296,13 @@ Str CLI::PromptBattleTactic(BattleSideState me, BattleSideState enemy, Str terra
         if (seq(k, recTac)) {
             recTag = Style.Cyan(" [advised]");
         }
-        outf("  [%d] %s — %s%s\n", i + 1, Style.Bold(sfmt("%-30s", meta.Name)), meta.Desc, recTag);
-        if (!sempty(meta.Hint)) {
-            outln(Style.Dim(sfmt("      (%s)", meta.Hint)));
+        if (Verbose) {
+            outf("  [%d] %s — %s%s\n", i + 1, Style.Bold(sfmt("%-30s", meta.Name)), meta.Desc, recTag);
+            if (!sempty(meta.Hint)) {
+                outln(Style.Dim(sfmt("      (%s)", meta.Hint)));
+            }
+        } else {
+            outf("  [%d] %s (%s)%s\n", i + 1, Style.Bold(meta.Name), meta.Hint, recTag);
         }
     }
 
@@ -321,6 +333,7 @@ void CLI::printYearSummary(YearSummary s, Story *story) {
     hr("-", 78);
     outln("  How the realm changed this year:");
     for (i = 0; i < story->Deltas.len(); i++) {
+        TmpScope rowScope;
         const Delta &d = story->Deltas[i];
         outln(toned(d.Tone, sfmt("   * %s: %s to %s", d.Label, d.Before, d.After)));
     }
@@ -355,6 +368,7 @@ void CLI::printYearSummary(YearSummary s, Story *story) {
         }
     }
     for (i = 0; i < s.BattleResults.len(); i++) {
+        TmpScope brScope;
         const BattleResult &br = s.BattleResults[i];
         if (seq(World->PlayerID, br.AttackerID) || seq(World->PlayerID, br.DefenderID)) {
             Str atkName = World->Nations.get(br.AttackerID)->ShortName;
@@ -378,14 +392,18 @@ void CLI::printYearSummary(YearSummary s, Story *story) {
             if (!sempty(br.NavalReport)) {
                 outln(scat("   ", Style.Cyan(br.NavalReport)));
             }
-            for (int j = 0; j < br.RoundReports.len(); j++) {
-                const BattleRoundReport &rr = br.RoundReports[j];
-                outln(scat("   ", rr.Narrative));
+            if (Verbose) {
+                for (int j = 0; j < br.RoundReports.len(); j++) {
+                    const BattleRoundReport &rr = br.RoundReports[j];
+                    outln(scat("   ", rr.Narrative));
+                }
             }
             outln(scat("   ", Style.Gold(br.Summary)));
-            Str words = "";
-            if (ResultWords(World, br, &words)) {
-                describe(words);
+            if (Verbose) {
+                Str words = "";
+                if (ResultWords(World, br, &words)) {
+                    describe(words);
+                }
             }
         }
     }
@@ -429,6 +447,7 @@ void CLI::printYearSummary(YearSummary s, Story *story) {
     }
     bool hasPlayerEvents = !sempty(s.ClimateAnnouncement) || s.BattleNotes.len() > 0 || s.PlayerNotes.len() > 0;
     for (i = 0; i < s.BattleResults.len(); i++) {
+        TmpScope brScope;
         const BattleResult &br = s.BattleResults[i];
         if (seq(World->PlayerID, br.AttackerID) || seq(World->PlayerID, br.DefenderID)) {
             hasPlayerEvents = true;
@@ -669,7 +688,7 @@ LOCAL Str baseName(Str s) {
 }
 
 LOCAL void makeOneDir(Str path) {
-#if defined(__WATCOMC__)
+#if defined(__WATCOMC__) || defined(__TURBOC__)
     mkdir(path);
 #else
     mkdir(path, 0755);
@@ -695,7 +714,11 @@ LOCAL void makeDir(Str dir) {
 // dir that is not itself a directory, sorted by byte order as os.ReadDir sorts them. It
 // returns false where os.ReadDir returns an error.
 LOCAL bool listDir(Str dir, StrList *names) {
+#if defined(__TURBOC__)
+    DIR *d = opendir((char *)dir);
+#else
     DIR *d = opendir(dir);
+#endif
     if (d == 0) {
         return false;
     }
@@ -709,6 +732,11 @@ LOCAL bool listDir(Str dir, StrList *names) {
         }
 #if defined(__WATCOMC__)
         if ((e->d_attr & _A_SUBDIR) != 0) {
+            continue;
+        }
+#elif defined(__TURBOC__)
+        struct stat st;
+        if (stat((char *)sfmt("%s/%s", dir, e->d_name), &st) == 0 && (st.st_mode & S_IFDIR) != 0) {
             continue;
         }
 #else
@@ -821,7 +849,11 @@ Str CLI::pickOption(Str title, List<optionChoice> options, Str current) {
         if (seq(opt.key, current)) {
             mark = Style.Green(" (current)");
         }
-        outf("  [%d] %s%s\n", i + 1, opt.desc, mark);
+        if (Verbose) {
+            outf("  [%d] %s%s\n", i + 1, opt.desc, mark);
+        } else {
+            outf("  [%d] %s%s\n", i + 1, opt.key, mark);
+        }
     }
     Int idx = PickIndex(sfmt("Choice (1-%d, Enter to keep): ", options.len()), options.len());
     if (idx >= 0) {

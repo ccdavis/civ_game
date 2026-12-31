@@ -9,11 +9,27 @@
 // screen, where an unattended test cannot read them. If the environment variable KALYERR
 // names a file, they go to that file instead.
 #include "../src/cli.h"
+#if defined(KALYRIA_EXTSTR)
+#include "../src/strpool.h"
+#endif
 
 #if defined(__WATCOMC__)
 #include <fcntl.h>
 #include <io.h>
+#include <malloc.h>
 #include <sys/stat.h>
+#elif defined(__TURBOC__)
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+extern unsigned _stklen = 8192;
+#if defined(KALYRIA_TC_OVR)
+#include <dos.h>
+#ifndef KALYRIA_TC_OVRBUF
+#define KALYRIA_TC_OVRBUF 0x5000 /* 320 KB VROOMM LRU buffer (~450 KB total RAM) */
+#endif
+extern unsigned _ovrbuffer = KALYRIA_TC_OVRBUF;
+#endif
 #endif
 
 LOCAL i64 parseI64(const char *s, bool *ok) {
@@ -34,15 +50,28 @@ LOCAL i64 parseI64(const char *s, bool *ok) {
 
 LOCAL void usage() {
     fprintf(stderr,
-            "usage: kalyria [--seed N] [--load FILE] [--save-dir DIR] [--color]\n"
+            "usage: kalyria [--seed N] [--load FILE] [--save-dir DIR] [--color] [--brief|--verbose]\n"
             "  --seed N        start new games from this seed, for a repeatable history\n"
             "  --load FILE     resume a saved chronicle\n"
             "  --save-dir DIR  where saved chronicles are kept (default: saves)\n"
-            "  --color         use ANSI colours\n");
+            "  --color         use ANSI colours\n"
+            "  --brief         compact text mode for experienced players\n"
+            "  --verbose       full descriptive text mode (default)\n");
 }
 
+#if defined(__TURBOC__)
+int cdecl main(int argc, char **argv) {
+#else
 int main(int argc, char **argv) {
-#if defined(__WATCOMC__)
+#endif
+#if defined(__WATCOMC__) && defined(__MEDIUM__)
+    // Expand DGROUP to the full 64 KB before any _fmalloc pins the memory above it.
+    _nheapgrow();
+#endif
+#if defined(KALYRIA_EXTSTR)
+    strPoolOpen(argc > 0 ? argv[0] : 0);
+#endif
+#if defined(__WATCOMC__) || defined(__TURBOC__)
     {
         const char *errFile = getenv("KALYERR");
         if (errFile && *errFile) {
@@ -75,6 +104,10 @@ int main(int argc, char **argv) {
             loadPath = argv[++i];
         } else if (seq(a, "-save-dir") && i + 1 < argc) {
             cfg.SaveDir = argv[++i];
+        } else if (seq(a, "-brief") || seq(a, "-short")) {
+            cfg.Verbose = false;
+        } else if (seq(a, "-verbose")) {
+            cfg.Verbose = true;
         } else {
             usage();
             return 2;
@@ -82,7 +115,10 @@ int main(int argc, char **argv) {
     }
     CLI *app = NewCLI(cfg);
     app->Run(loadPath, seedSet ? &seedVal : 0);
-#if defined(__WATCOMC__)
+#if defined(KALYRIA_EXTSTR)
+    strPoolClose();
+#endif
+#if defined(__WATCOMC__) || defined(__TURBOC__)
     // With KALYERR set, finish with the memory figures: for sizing the program to a machine.
     {
         const char *errFile = getenv("KALYERR");

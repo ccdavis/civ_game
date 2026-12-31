@@ -135,7 +135,7 @@ const int MilitiaCombatTactics_COUNT = 2;
 struct tacticMatchupRow {
     const char *mine;
     const char *enemy;
-    real edge;
+    FixedRaw edge;
 };
 
 static const tacticMatchupRow tacticMatchupRows[] = {
@@ -185,7 +185,7 @@ real TacticMatchups(Str mine, Str enemy, bool *ok) {
             if (ok != 0) {
                 *ok = true;
             }
-            return tacticMatchupRows[i].edge;
+            return fromFixedRaw(tacticMatchupRows[i].edge);
         }
     }
     if (ok != 0) {
@@ -373,23 +373,22 @@ StrList DeputySpring(WorldState *world) {
 // what has been done in it, so the terminal and the browser throw alike.
 RNG ActionRNG(WorldState *world, Str kind) {
     Nation *p = world->Nations.get(world->PlayerID);
-    SMap<i64, 4> multMap;
-    multMap.set("diplomacy", 31);
-    multMap.set("covert", 43);
-    multMap.set("religion", 53);
-    multMap.set("exchange", 59);
-    i64 mult = multMap.get(kind);
-    SMap<i64, 4> usedMap;
-    usedMap.set("diplomacy", 13);
-    usedMap.set("covert", 19);
-    usedMap.set("religion", 17);
-    usedMap.set("exchange", 23);
-    i64 used = usedMap.get(kind);
+    i64 mult = 0;
+    i64 used = 0;
+    if (seq(kind, "diplomacy")) {
+        mult = 31; used = 13;
+    } else if (seq(kind, "covert")) {
+        mult = 43; used = 19;
+    } else if (seq(kind, "religion")) {
+        mult = 53; used = 17;
+    } else if (seq(kind, "exchange")) {
+        mult = 59; used = 23;
+    }
     real purse = p->Treasury;
     if (seq(kind, "religion")) {
         purse = p->Religion.TempleWealth;
     }
-    return RNG(world->RNGSeed + (i64)world->Year * mult + (i64)purse + (i64)world->TurnActionsUsed.len() * used);
+    return RNG(world->RNGSeed + (i64)world->Year * mult + (i64)realToInt(purse) + (i64)world->TurnActionsUsed.len() * used);
 }
 
 // MilitiaThreat returns the gravest invasion under way against a realm that its militia may be
@@ -807,6 +806,7 @@ SMap<real, 16> scoreGeneralTactics(BattleSideState me, BattleSideState enemy, St
 
 // ChooseGeneralTactic selects a battle tactic based on doctrine fit, trait, terrain, enemy, and state.
 Str ChooseGeneralTactic(BattleSideState me, BattleSideState enemy, Str terrain, Int roundNum, RNG *rng, List<BattleRoundReport> prevReports) {
+    TmpScope scope;
     bool hopelessOdds = me.Troops > 0 &&
         (real)enemy.Troops >= (real)me.Troops * 4.0 &&
         !seq(me.CommanderTrait, "Reckless") &&

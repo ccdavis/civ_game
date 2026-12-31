@@ -27,141 +27,78 @@ static bool religionTableFilled = false;
 static RawArr<ReligionSpec, 1> religionAbsent;
 static bool religionAbsentMade = false;
 
+struct RelInit {
+    Str id, parent, name, shortName, title, scholar, desc;
+    bool mono, intol, conquest, oppMed;
+    FixedRaw fervor, seasonal, donRate, convPow, zeal;
+};
+
 LOCAL void fillReligions() {
-    ReligionSpec *s;
-
-    s = &religionTable[0];
-    *s = ReligionSpec();
-    s->ID = "saronian_civic";
-    s->ParentID = "saronian";
-    s->Name = "Saronian Civic Cult (Sea & Agora Branch)";
-    s->ShortName = "Saronian Civic";
-    s->PriesthoodTitle = "Oracle-Wardens of the Gulf";
-    s->Monotheistic = false;
-    s->Intolerant = false;
-    s->UrgesConquest = false;
-    s->ScholarRelation = "independent";
-    s->OpposesMedicine = false;
-    s->BattleFervor = 0.30;
-    s->SeasonalBelief = 0.40;
-    s->DonationRate = 0.85;
-    s->ConversionPower = 0.40;
-    s->Zeal = 0.15;
-    s->Description = "A maritime polytheism honoring the gods of sea, craft, and the city agora. Tolerant of foreign shrines and modest in its claims upon the state, it coexists amicably with natural philosophers.";
-
-    s = &religionTable[1];
-    *s = ReligionSpec();
-    s->ID = "saronian_augury";
-    s->ParentID = "saronian";
-    s->Name = "Saronian State Augury (Halyx Rite)";
-    s->ShortName = "Saronian Augury";
-    s->PriesthoodTitle = "College of Halyx Augurs";
-    s->Monotheistic = false;
-    s->Intolerant = false;
-    s->UrgesConquest = true;
-    s->ScholarRelation = "independent";
-    s->OpposesMedicine = false;
-    s->BattleFervor = 0.60;
-    s->SeasonalBelief = 0.55;
-    s->DonationRate = 1.00;
-    s->ConversionPower = 0.55;
-    s->Zeal = 0.40;
-    s->Description = "A civic rite of the Saronian pantheon rooted in bird-augury, public vows, and sacred oaths. Though ready to welcome foreign gods into its calendar, its augurs readily read the auspices in favor of conquest.";
-
-    s = &religionTable[2];
-    *s = ReligionSpec();
-    s->ID = "saronian_martial";
-    s->ParentID = "saronian";
-    s->Name = "Saronian Hero-Cult (Iron Rite)";
-    s->ShortName = "Saronian Iron Rite";
-    s->PriesthoodTitle = "Priests of the Twin Heroes";
-    s->Monotheistic = false;
-    s->Intolerant = false;
-    s->UrgesConquest = true;
-    s->ScholarRelation = "traditionalist";
-    s->OpposesMedicine = false;
-    s->BattleFervor = 0.90;
-    s->SeasonalBelief = 0.45;
-    s->DonationRate = 0.75;
-    s->ConversionPower = 0.45;
-    s->Zeal = 0.55;
-    s->Description = "An austere warrior cult of the Saronian tradition venerating hero-ancestors and battlefield omens. Its priests hold that blood-sacrifice and favorable entrails decide the fate of armies, and view foreign learning with suspicion.";
-
-    s = &religionTable[3];
-    *s = ReligionSpec();
-    s->ID = "solymic_solar";
-    s->ParentID = "solymic";
-    s->Name = "The Solar Canon (Sun-Temples of Solyma)";
-    s->ShortName = "Solar Canon";
-    s->PriesthoodTitle = "College of Sun-Scribes";
-    s->Monotheistic = true;
-    s->Intolerant = true;
-    s->UrgesConquest = false;
-    s->ScholarRelation = "unified";
-    s->OpposesMedicine = false;
-    s->BattleFervor = 0.65;
-    s->SeasonalBelief = 0.95;
-    s->DonationRate = 1.25;
-    s->ConversionPower = 0.85;
-    s->Zeal = 0.50;
-    s->Description = "Ancient worship of the One Undying Sun. In Solyma the priesthood and the learned orders are one—astronomers, physicians, and temple scribes alike—fostering inquiry at home while brooking no rival cult.";
-
-    s = &religionTable[4];
-    *s = ReligionSpec();
-    s->ID = "flame_ardasha";
-    s->ParentID = "flame";
-    s->Name = "Order of the Eternal Flame";
-    s->ShortName = "Eternal Flame";
-    s->PriesthoodTitle = "High Magi of the Eternal Flame";
-    s->Monotheistic = true;
-    s->Intolerant = true;
-    s->UrgesConquest = true;
-    s->ScholarRelation = "conflict";
-    s->OpposesMedicine = true;
-    s->BattleFervor = 0.85;
-    s->SeasonalBelief = 0.80;
-    s->DonationRate = 1.30;
-    s->ConversionPower = 1.05;
-    s->Zeal = 0.90;
-    s->Description = "A militant fire-priesthood proclaiming eternal war between sacred order and darkness. Exclusive and zealous, its magi urge wars of conquest to endow new fire-altars and oppose lay physicians whose clinics rival temple healing.";
-
-    s = &religionTable[5];
-    *s = ReligionSpec();
-    s->ID = "melqart_covenant";
-    s->ParentID = "melqart";
-    s->Name = "Covenant of Ba'al-Melqart";
-    s->ShortName = "Ba'al-Melqart";
-    s->PriesthoodTitle = "High Sanctuary of Melqart";
-    s->Monotheistic = true;
-    s->Intolerant = true;
-    s->UrgesConquest = true;
-    s->ScholarRelation = "conflict";
-    s->OpposesMedicine = true;
-    s->BattleFervor = 0.75;
-    s->SeasonalBelief = 0.85;
-    s->DonationRate = 1.45;
-    s->ConversionPower = 0.75;
-    s->Zeal = 0.75;
-    s->Description = "A wealthy maritime temple hierarchy enriched by merchant tithes and votive offerings. Teaching that stern vows govern tempest and pestilence alike, its sanctuaries urge profitable conquests and resist lay medicine that diminishes temple revenues.";
-
-    s = &religionTable[6];
-    *s = ReligionSpec();
-    s->ID = "sylvan_hearth";
-    s->ParentID = "sylvan";
-    s->Name = "Old Hearth & Twin-River Lore";
-    s->ShortName = "Hearth & River";
-    s->PriesthoodTitle = "Keepers of the Sacred Ash";
-    s->Monotheistic = false;
-    s->Intolerant = false;
-    s->UrgesConquest = false;
-    s->ScholarRelation = "independent";
-    s->OpposesMedicine = false;
-    s->BattleFervor = 0.25;
-    s->SeasonalBelief = 0.50;
-    s->DonationRate = 0.55;
-    s->ConversionPower = 0.30;
-    s->Zeal = 0.10;
-    s->Description = "Northern reverence for ancestral hearths, cedar groves, and the spirits of the twin rivers. Hospitable to neighboring rites and light in its demands upon clan elders, it places no bar before practical learning.";
+    static const RelInit STATIC_FAR init[7] = {
+        {
+            "saronian_civic", "saronian", "Saronian Civic Cult (Sea & Agora Branch)", "Saronian Civic",
+            "Oracle-Wardens of the Gulf", "independent",
+            "A maritime polytheism honoring the gods of sea, craft, and the city agora. Tolerant of foreign shrines and modest in its claims upon the state, it coexists amicably with natural philosophers.",
+            false, false, false, false, 0.30, 0.40, 0.85, 0.40, 0.15,
+        },
+        {
+            "saronian_augury", "saronian", "Saronian State Augury (Halyx Rite)", "Saronian Augury",
+            "College of Halyx Augurs", "independent",
+            "A civic rite of the Saronian pantheon rooted in bird-augury, public vows, and sacred oaths. Though ready to welcome foreign gods into its calendar, its augurs readily read the auspices in favor of conquest.",
+            false, false, true, false, 0.60, 0.55, 1.00, 0.55, 0.40,
+        },
+        {
+            "saronian_martial", "saronian", "Saronian Hero-Cult (Iron Rite)", "Saronian Iron Rite",
+            "Priests of the Twin Heroes", "traditionalist",
+            "An austere warrior cult of the Saronian tradition venerating hero-ancestors and battlefield omens. Its priests hold that blood-sacrifice and favorable entrails decide the fate of armies, and view foreign learning with suspicion.",
+            false, false, true, false, 0.90, 0.45, 0.75, 0.45, 0.55,
+        },
+        {
+            "solymic_solar", "solymic", "The Solar Canon (Sun-Temples of Solyma)", "Solar Canon",
+            "College of Sun-Scribes", "unified",
+            "Ancient worship of the One Undying Sun. In Solyma the priesthood and the learned orders are one—astronomers, physicians, and temple scribes alike—fostering inquiry at home while brooking no rival cult.",
+            true, true, false, false, 0.65, 0.95, 1.25, 0.85, 0.50,
+        },
+        {
+            "flame_ardasha", "flame", "Order of the Eternal Flame", "Eternal Flame",
+            "High Magi of the Eternal Flame", "conflict",
+            "A militant fire-priesthood proclaiming eternal war between sacred order and darkness. Exclusive and zealous, its magi urge wars of conquest to endow new fire-altars and oppose lay physicians whose clinics rival temple healing.",
+            true, true, true, true, 0.85, 0.80, 1.30, 1.05, 0.90,
+        },
+        {
+            "melqart_covenant", "melqart", "Covenant of Ba'al-Melqart", "Ba'al-Melqart",
+            "High Sanctuary of Melqart", "conflict",
+            "A wealthy maritime temple hierarchy enriched by merchant tithes and votive offerings. Teaching that stern vows govern tempest and pestilence alike, its sanctuaries urge profitable conquests and resist lay medicine that diminishes temple revenues.",
+            true, true, true, true, 0.75, 0.85, 1.45, 0.75, 0.75,
+        },
+        {
+            "sylvan_hearth", "sylvan", "Old Hearth & Twin-River Lore", "Hearth & River",
+            "Keepers of the Sacred Ash", "independent",
+            "Northern reverence for ancestral hearths, cedar groves, and the spirits of the twin rivers. Hospitable to neighboring rites and light in its demands upon clan elders, it places no bar before practical learning.",
+            false, false, false, false, 0.25, 0.50, 0.55, 0.30, 0.10,
+        },
+    };
+    for (int i = 0; i < 7; i++) {
+        ReligionSpec *s = &religionTable[i];
+        *s = ReligionSpec();
+        const RelInit STATIC_FAR &r = init[i];
+        s->ID = r.id;
+        s->ParentID = r.parent;
+        s->Name = r.name;
+        s->ShortName = r.shortName;
+        s->PriesthoodTitle = r.title;
+        s->ScholarRelation = r.scholar;
+        s->Description = r.desc;
+        s->Monotheistic = r.mono;
+        s->Intolerant = r.intol;
+        s->UrgesConquest = r.conquest;
+        s->OpposesMedicine = r.oppMed;
+        s->BattleFervor = fromFixedRaw(r.fervor);
+        s->SeasonalBelief = fromFixedRaw(r.seasonal);
+        s->DonationRate = fromFixedRaw(r.donRate);
+        s->ConversionPower = fromFixedRaw(r.convPow);
+        s->Zeal = fromFixedRaw(r.zeal);
+    }
 }
 
 LOCAL int religionIndex(Str id) {
@@ -392,7 +329,11 @@ void TempleState::NormalizeShares() {
             }
         }
     }
+#if defined(KALYRIA_FIXED)
+    if (!sempty(maxKey) && goAbs(1.0 - checkSum) > fxRaw(0L)) {
+#else
     if (!sempty(maxKey) && goAbs(1.0 - checkSum) > 0.00001) {
+#endif
         FaithShares.set(maxKey, RoundTo(fmax2(0.0, FaithShares.get(maxKey) + (1.0 - checkSum)), 4));
     }
 }
@@ -454,7 +395,7 @@ Str TempleState::FormatFaithSummary() const {
     for (i = 0; i < ids.len(); i++) {
         Str rid = ids[i];
         real exact = FaithShares.get(rid) * 100.0;
-        Int fl = (Int)(goFloor(exact));
+        Int fl = realToInt(goFloor(exact));
         pcts[i] = fl;
         rems[i] = exact - (real)fl;
         total += fl;

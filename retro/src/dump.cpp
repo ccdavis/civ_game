@@ -1,6 +1,9 @@
 // dump.cpp - writes and reads a world as JSON with the Go game's field names (its save format).
 // Written by tools/mkdump.py from the JSON tags kept in types.h; do not edit by hand.
 #include "save.h"
+#if defined(KALYRIA_EXTSTR)
+#include "strpool.h"
+#endif
 
 LOCAL void put(FILE *f, Str s) {
     fputc('"', f);
@@ -79,7 +82,15 @@ template <class T, int N> void put(FILE *f, const FixedVec<T, N> &v) {
     }
     fputc(']', f);
 }
-template <int N> void putCampaigns(FILE *f, const FixedVec<Campaign *, N> &v) {
+template <class T> void put(FILE *f, const HeapVec<T> &v) {
+    fputc('[', f);
+    for (int i = 0; i < v.len(); i++) {
+        if (i) fputc(',', f);
+        put(f, v[i]);
+    }
+    fputc(']', f);
+}
+LOCAL void putCampaigns(FILE *f, const HeapVec<Campaign *> &v) {
     fputc('[', f);
     for (int i = 0; i < v.len(); i++) {
         if (i) fputc(',', f);
@@ -113,7 +124,7 @@ template <class V> void put(FILE *f, const NationMatrix<V> &m) {
     }
     fputc('}', f);
 }
-template <class V, int N, bool K> void putMap(FILE *f, const SMap<V, N, K> &m) {
+template <class V, int N> void putMap(FILE *f, const SMap<V, N> &m) {
     fputc('{', f);
     for (int i = 0; i < m.len(); i++) {
         if (i) fputc(',', f);
@@ -720,17 +731,25 @@ template <class T, int N> void get(JsonIn &in, FixedVec<T, N> &v) {
     } while (in.ok() && in.eat(','));
     in.expect(']');
 }
-template <int N> void getCampaigns(JsonIn &in, FixedVec<Campaign *, N> &v) {
+template <class T> void get(JsonIn &in, HeapVec<T> &v) {
+    if (in.readNull()) return;
+    in.expect('[');
+    v.clear();
+    if (in.eat(']')) return;
+    do {
+        T item = T();
+        get(in, item);
+        if (in.ok()) v.push(item);
+    } while (in.ok() && in.eat(','));
+    in.expect(']');
+}
+LOCAL void getCampaigns(JsonIn &in, HeapVec<Campaign *> &v) {
     if (in.readNull()) return;
     in.expect('[');
     v.clear();
     if (in.eat(']')) return;
     do {
         if (in.readNull()) continue;
-        if (v.full()) {
-            in.skipValue();
-            continue;
-        }
         Campaign *c = g_loading->allocCampaign();
         get(in, *c);
         v.push(c);
@@ -771,7 +790,7 @@ template <class V> void get(JsonIn &in, NationMatrix<V> &m) {
     } while (in.ok() && in.eat(','));
     in.expect('}');
 }
-template <class V, int N, bool K> void getMap(JsonIn &in, SMap<V, N, K> &m) {
+template <class V, int N> void getMap(JsonIn &in, SMap<V, N> &m) {
     if (in.readNull()) return;
     in.expect('{');
     m.make();

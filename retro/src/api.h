@@ -25,7 +25,7 @@ real effectiveWeather(real weatherMult, real canals);
 domesticGrainPos computeDomesticGrain(Nation *nation, WorldState *world, real weatherMult, real warDisruption);
 StrList partnerResources(Nation *partner);
 void pairMerchCoin(Nation *n, Nation *partner, GreerState g, real severity, real *merchCoin, real *lostCoin);
-NationMap<NationTradeFlow> ComputeWorldTradeFlows(WorldState *world, const NationMap<real> &weatherOverrides);
+void ComputeWorldTradeFlows(WorldState *world, const NationMap<real> &weatherOverrides, NationMap<NationTradeFlow> *out);
 NationTradeFlow nationTradeFlow(Nation *nation, WorldState *world, real weatherMult);
 EnvoyTradeReport EvaluateTradeWith(WorldState *world, Str nationID, Str partnerID);
 real computeTradePactGrain(Nation *nation, WorldState *world, GreerState g);
@@ -83,7 +83,6 @@ bool ReadyToAttack(WorldState *world, Nation *atk, Nation *foe, Int commit);
 bool BelievesReadyToAttack(WorldState *world, Nation *atk, Nation *foe, Int commit, RNG *rng);
 real peaceChance(Nation *nation, Int failed);
 real DrillCeiling(Nation *nation);
-real drillCeiling(Nation *nation);
 void applyDrill(Nation *nation, WorldState *world, real *gain, Int *deployed);
 void runAIDrill(Nation *nation, WorldState *world);
 

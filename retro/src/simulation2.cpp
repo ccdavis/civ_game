@@ -184,7 +184,7 @@ PrisonerExchangeEval EvaluatePrisonerExchange(WorldState *world, Str playerID, S
             e.Reason = sfmt("need at least %.1f %s to ransom a priest", rate, player->CurrencyName);
             return e;
         }
-        Int canBuy = imin(tHoldsPriests, (Int)goFloor(player->Treasury / rate));
+        Int canBuy = imin(tHoldsPriests, realToInt(goFloor(player->Treasury / rate)));
         real cost = RoundTo(fmin2(fullCost, (real)canBuy * rate), 1);
         PrisonerExchangeEval e;
         e.Possible = true;
@@ -217,14 +217,14 @@ PrisonerExchangeEval EvaluatePrisonerExchange(WorldState *world, Str playerID, S
             return e;
         }
         real frac = fmin2(1.0, affordable / fullValue);
-        Int milRel = (Int)goRound((real)pHoldsMil * frac);
+        Int milRel = realToInt(goRound((real)pHoldsMil * frac));
         if (pHoldsMil > 0 && milRel == 0 && pHoldsPriests == 0) {
-            milRel = imin(pHoldsMil, imax(1, (Int)(affordable / SoldierRansomCoin)));
+            milRel = imin(pHoldsMil, imax(1, realToInt(affordable / SoldierRansomCoin)));
         }
         real civRel = RoundTo(pHoldsCiv * frac, 2);
-        Int priestRel = (Int)goRound((real)pHoldsPriests * frac);
+        Int priestRel = realToInt(goRound((real)pHoldsPriests * frac));
         if (pHoldsPriests > 0 && priestRel == 0 && affordable >= PriestRansomCoin) {
-            priestRel = imin(pHoldsPriests, imax(1, (Int)(affordable / PriestRansomCoin)));
+            priestRel = imin(pHoldsPriests, imax(1, realToInt(affordable / PriestRansomCoin)));
         }
         real ransomCoin = RoundTo(fmin2(fullValue, affordable), 1);
         if (ransomCoin < 1.0) {
@@ -611,7 +611,7 @@ OkMsg DiplomacyAction(WorldState *world, Str targetID, Str action, RNG *rng) {
         if (world->HasTradePact(player->ID, targetID)) {
             return OkMsg(false, "A trade pact is already active.");
         }
-        Int prestigeShift = (Int)goRound((player->Prestige - 60.0) * 0.16);
+        Int prestigeShift = realToInt(goRound((player->Prestige - 60.0) * 0.16));
         Int threshold = 12 - target->Friendliness - prestigeShift;
         if (seq(target->ID, "kratos")) {
             threshold += 10;
@@ -641,7 +641,7 @@ OkMsg DiplomacyAction(WorldState *world, Str targetID, Str action, RNG *rng) {
         if (world->IsAllied(player->ID, targetID)) {
             return OkMsg(false, "Already allied.");
         }
-        Int prestigeShift = (Int)goRound((player->Prestige - 60.0) * 0.16);
+        Int prestigeShift = realToInt(goRound((player->Prestige - 60.0) * 0.16));
         Int reqRel = 35 - prestigeShift;
         if (rel + prestigeShift >= 35) {
             // PORT-NOTE: the pair is stored in the world, so targetID (which may be a temporary) is kept.
@@ -860,6 +860,14 @@ YearSummary SimulateYear(WorldState *world, SimulateOptions opts) {
 
     TRACE(world, "2 climate");
     // 3. AI policies & diplomacy/campaigns
+#if defined(KALYRIA_COMPACT)
+    {
+        // Precompute world trade once so all 6 AI nations share it instead of recomputing ~24 times.
+        NationMap<real> unitWeather;
+        unitWeather.make();
+        world->PrepareAnnualTrade(unitWeather);
+    }
+#endif
     // PORT-NOTE: Go's AliveNations() is an iterator that fixes the order of realms when the loop
     // starts but tests Alive only as it reaches each realm. The loops over it in this function
     // therefore walk OrderedNationIDs() and test Alive in the loop, rather than taking the list
@@ -883,6 +891,9 @@ YearSummary SimulateYear(WorldState *world, SimulateOptions opts) {
             }
         }
     }
+#if defined(KALYRIA_COMPACT)
+    world->ClearAnnualTrade();
+#endif
     StrList diploNotes;
     {
         TmpCarry carry;
@@ -1066,7 +1077,44 @@ YearSummary SimulateYear(WorldState *world, SimulateOptions opts) {
             tc = opts.TacticChooser;
             pbb = opts.PreBattleBrief;
         }
-        BattleResult result = ResolveBattle(world, ev, rng, playerVisits, tc, pbb);
+        BattleResult result;
+        {
+            TmpCarry carry;
+            result = ResolveBattle(world, ev, rng, playerVisits, tc, pbb);
+            if (!ev.IsPlayerInvolved) {
+                // Non-player battle details are never displayed; keep only Summary.
+                result.RoundReports = List<BattleRoundReport>();
+                result.ModifiersSummary = "";
+                result.NavalReport = "";
+                StrList keepSum;
+                keepSum.push(result.Summary);
+                keepSum = carry.out(keepSum);
+                result.Summary = keepSum[0];
+            } else {
+                // Carry only the final strings of BattleResult and RoundReports across release.
+                int nrep = result.RoundReports.len();
+                if (nrep > 8) nrep = 8;
+                RawArr<BattleRoundReport, 8> savedReps;
+                StrList keepStrs;
+                keepStrs.push(result.Summary);
+                keepStrs.push(result.NavalReport);
+                keepStrs.push(result.ModifiersSummary);
+                for (int ri = 0; ri < nrep; ri++) {
+                    savedReps[ri] = result.RoundReports[ri];
+                    keepStrs.push(savedReps[ri].Narrative);
+                }
+                keepStrs = carry.out(keepStrs);
+                result.Summary = keepStrs[0];
+                result.NavalReport = keepStrs[1];
+                result.ModifiersSummary = keepStrs[2];
+                result.RoundReports = List<BattleRoundReport>();
+                result.RoundReports.grow(nrep);
+                for (int ri = 0; ri < nrep; ri++) {
+                    savedReps[ri].Narrative = keepStrs[3 + ri];
+                    result.RoundReports.push(savedReps[ri]);
+                }
+            }
+        }
         summary.BattleResults.push(result);
         if (opts.BattleEnd != 0 && ev.IsPlayerInvolved) {
             opts.BattleEnd(result);
@@ -1094,14 +1142,17 @@ YearSummary SimulateYear(WorldState *world, SimulateOptions opts) {
         }
 
         StrList outcomeNotes;
-        if (counterCamp != 0) {
-            outcomeNotes = ApplyMeetingEngagementOutcome(world, camp, counterCamp, result, rng);
-        } else {
-            Nation *defender = world->Nations.get(camp->DefenderID);
-            Int standingBefore = defender->StandingTroops;
-            outcomeNotes = ApplyBattleAndCampaignOutcome(world, camp, result, rng);
-            world->NoteHomeLosses(defender->ID, standingBefore - defender->StandingTroops, result.DefenderFleetLosses);
-            world->NoteHomeMountedLosses(defender->ID, result.DefenderCavalryLosses, result.DefenderChariotLosses);
+        {
+            TmpCarry carry;
+            if (counterCamp != 0) {
+                outcomeNotes = carry.out(ApplyMeetingEngagementOutcome(world, camp, counterCamp, result, rng));
+            } else {
+                Nation *defender = world->Nations.get(camp->DefenderID);
+                Int standingBefore = defender->StandingTroops;
+                outcomeNotes = carry.out(ApplyBattleAndCampaignOutcome(world, camp, result, rng));
+                world->NoteHomeLosses(defender->ID, standingBefore - defender->StandingTroops, result.DefenderFleetLosses);
+                world->NoteHomeMountedLosses(defender->ID, result.DefenderCavalryLosses, result.DefenderChariotLosses);
+            }
         }
         if (!sempty(lesson)) {
             outcomeNotes.push(lesson);
@@ -1181,16 +1232,43 @@ YearSummary SimulateYear(WorldState *world, SimulateOptions opts) {
             if (!hasWeather) {
                 RollRegionalWeather(nation, world, rng, &wName, &wMult, &wNote);
             }
+            bool isPlayerNation = seq(nid, world->PlayerID);
             StrList econNotes;
             {
                 TmpCarry carry;
-                econNotes = carry.out(RunAnnualEconomy(nation, world, rng, wMult, wName));
+                StrList rawEcon = RunAnnualEconomy(nation, world, rng, wMult, wName);
+                if (isPlayerNation) {
+                    econNotes = carry.out(rawEcon);
+                } else {
+                    StrList kept;
+                    for (int j = 0; j < rawEcon.len(); j++) {
+                        Str nLine = rawEcon[j];
+                        if ((scontains(nLine, "NAVAL BLOCKADE") && scontains(nLine, player->ShortName)) ||
+                            containsAny(nLine, "SEVERE DECLINE", "PLAGUE", "FAMINE", "UPRISING", "EARTHQUAKE", "RELIGIOUS DISCORD", "RELIGIOUS STRIFE", "NAVAL BLOCKADE", "MILITARY MUTINY", "PALACE COUP", (Str)0)) {
+                            kept.push(nLine);
+                        }
+                    }
+                    econNotes = carry.out(kept);
+                }
             }
             TRACE(world, scat("5 economy of ", nid));
             StrList evtNotes;
             {
                 TmpCarry carry;
-                evtNotes = carry.out(RollRandomEvents(nation, world, rng));
+                StrList rawEvt = RollRandomEvents(nation, world, rng);
+                if (isPlayerNation) {
+                    evtNotes = carry.out(rawEvt);
+                } else {
+                    StrList kept;
+                    for (int j = 0; j < rawEvt.len(); j++) {
+                        Str nLine = rawEvt[j];
+                        if ((scontains(nLine, "NAVAL BLOCKADE") && scontains(nLine, player->ShortName)) ||
+                            containsAny(nLine, "SEVERE DECLINE", "PLAGUE", "FAMINE", "UPRISING", "EARTHQUAKE", "RELIGIOUS DISCORD", "RELIGIOUS STRIFE", "NAVAL BLOCKADE", "MILITARY MUTINY", "PALACE COUP", (Str)0)) {
+                            kept.push(nLine);
+                        }
+                    }
+                    evtNotes = carry.out(kept);
+                }
             }
             TRACE(world, scat("5 events of ", nid));
 

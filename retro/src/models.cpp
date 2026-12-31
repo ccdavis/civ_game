@@ -23,41 +23,22 @@ bool ValidWorksFocus(Str v) {
 }
 
 void initialWorksWeights(Str nationID, real *roads, real *canals, real *aqueducts, real *harbors) {
-    if (seq(nationID, "thalassos")) {
-        *roads = 0.22;
-        *canals = 0.15;
-        *aqueducts = 0.26;
-        *harbors = 0.37;
-    } else if (seq(nationID, "orestia")) {
-        *roads = 0.34;
-        *canals = 0.20;
-        *aqueducts = 0.25;
-        *harbors = 0.21;
-    } else if (seq(nationID, "kratos")) {
-        *roads = 0.43;
-        *canals = 0.25;
-        *aqueducts = 0.11;
-        *harbors = 0.21;
-    } else if (seq(nationID, "ardasha")) {
-        *roads = 0.325;
-        *canals = 0.30;
-        *aqueducts = 0.20;
-        *harbors = 0.175;
-    } else if (seq(nationID, "qart_melqart")) {
-        *roads = 0.18;
-        *canals = 0.18;
-        *aqueducts = 0.24;
-        *harbors = 0.40;
-    } else if (seq(nationID, "veldria")) {
-        *roads = 0.35;
-        *canals = 0.30;
-        *aqueducts = 0.05;
-        *harbors = 0.30;
-    } else if (seq(nationID, "solyma")) {
-        *roads = 0.15;
-        *canals = 0.38;
-        *aqueducts = 0.265;
-        *harbors = 0.205;
+    // NationOrder: thalassos, orestia, kratos, ardasha, qart_melqart, veldria, solyma
+    static const FixedRaw tbl[NATION_COUNT][4] = {
+        {0.22, 0.15, 0.26, 0.37},
+        {0.34, 0.20, 0.25, 0.21},
+        {0.43, 0.25, 0.11, 0.21},
+        {0.325, 0.30, 0.20, 0.175},
+        {0.18, 0.18, 0.24, 0.40},
+        {0.35, 0.30, 0.05, 0.30},
+        {0.15, 0.38, 0.265, 0.205},
+    };
+    int i = nationIndex(nationID);
+    if (i >= 0) {
+        *roads = fromFixedRaw(tbl[i][0]);
+        *canals = fromFixedRaw(tbl[i][1]);
+        *aqueducts = fromFixedRaw(tbl[i][2]);
+        *harbors = fromFixedRaw(tbl[i][3]);
     } else {
         *roads = 0.25;
         *canals = 0.25;
@@ -194,7 +175,7 @@ Int Nation::MaxLevyPool(MilitaryDoctrine doc) {
     } else if (seq(doc.ID, "roman")) {
         citizenBase *= 1.15;
     }
-    return (Int)(fmax2(1500.0, citizenBase + mercBonus));
+    return realToInt(fmax2(1500.0, citizenBase + mercBonus));
 }
 
 // FormatPopK formats a population count stored in thousands (e.g. 1760 -> "1.76M", 420 -> "420k", 4.5 -> "4.5k").
@@ -282,7 +263,11 @@ MilitiaCapability Nation::EstimateMilitiaCapability(Str objective) {
     // Social cohesion adjustments (severe instability or extreme latifundia hurts turnout)
     real socPen = 0.0;
     if (Stability < 45.0) {
+#if defined(KALYRIA_FIXED)
+        socPen += ((45.0 - Stability) * 0.15) / 1000.0;
+#else
         socPen += (45.0 - Stability) * 0.00015;
+#endif
     }
     if (EstateShare > 0.55) {
         socPen += (EstateShare - 0.55) * 0.015;
@@ -300,10 +285,17 @@ MilitiaCapability Nation::EstimateMilitiaCapability(Str objective) {
         scopePopK = fmin2(freePopK, freePopK * fmin2(1.0, 1.5 / provs));
     }
 
+#if defined(KALYRIA_FIXED)
+    Int maxFromScope = fxKToHeadcount(scopePopK * maxFrac);
+    // Enforce absolute 4% ceiling of total free population AND preserve minimum civil society (100k free pop)
+    Int absPopCap = fxKToHeadcount(freePopK * MaxMilitiaPopFraction);
+    Int civilFloorCap = fxKToHeadcount(freePopK - 100.0);
+#else
     Int maxFromScope = (Int)(goFloor(scopePopK * 1000.0 * maxFrac));
     // Enforce absolute 4% ceiling of total free population AND preserve minimum civil society (100k free pop)
     Int absPopCap = (Int)(goFloor(freePopK * 1000.0 * MaxMilitiaPopFraction));
     Int civilFloorCap = imax(0, (Int)(goFloor((freePopK - 100.0) * 1000.0)));
+#endif
     Int maxTroops = imin(maxFromScope, imin(absPopCap, civilFloorCap));
     if (maxTroops < 0) {
         maxTroops = 0;
@@ -354,13 +346,12 @@ void Nation::InitTroopCohorts() {
         return;
     }
     if (seq(ServiceTerm, "short_term")) {
-        static const real weightVals[4] = {0.30, 0.27, 0.23, 0.20};
-        List<real> weights = listOfN(weightVals, 4);
+        static const FixedRaw weightVals[4] = {0.30, 0.27, 0.23, 0.20};
         Int rem = StandingTroops;
-        for (int yr = 0; yr < weights.len(); yr++) {
-            real wt = weights[yr];
-            Int cnt = (Int)(goRound((real)StandingTroops * wt));
-            if (yr == weights.len() - 1 || cnt > rem) {
+        for (int yr = 0; yr < 4; yr++) {
+            real wt = fromFixedRaw(weightVals[yr]);
+            Int cnt = realToInt(goRound((real)StandingTroops * wt));
+            if (yr == 3 || cnt > rem) {
                 cnt = rem;
             }
             if (cnt > 0) {
@@ -386,7 +377,7 @@ void Nation::InitTroopCohorts() {
     Int rem = StandingTroops;
     for (int yr = 0; yr < weights.len(); yr++) {
         real w = weights[yr];
-        Int cnt = (Int)(goRound((real)StandingTroops * (w / sumW)));
+        Int cnt = realToInt(goRound((real)StandingTroops * (w / sumW)));
         if (yr == weights.len() - 1 || cnt > rem) {
             cnt = rem;
         }
@@ -518,7 +509,11 @@ void Nation::RemoveTroopsProportionally(Int count) {
     }
     Int removed = 0;
     for (int i = 0; i < TroopCohorts.len(); i++) {
+#if defined(KALYRIA_FIXED)
+        Int share = realToInt(goFloor((real)TroopCohorts[i].Count * ((real)count / (real)total)));
+#else
         Int share = (Int)(goFloor((real)TroopCohorts[i].Count * (real)count / (real)total));
+#endif
         if (share > TroopCohorts[i].Count) {
             share = TroopCohorts[i].Count;
         }
@@ -729,7 +724,11 @@ OkMsg Nation::DrawCiviliansForTroops(Int amount) {
     const real minFreePopK = 100.0;
     real availK = FreePopulation() - minFreePopK;
     if (availK < amtK) {
+#if defined(KALYRIA_FIXED)
+        Int maxRecruit = fxKToHeadcount(availK);
+#else
         Int maxRecruit = imax(0, (Int)(goFloor(availK * 1000.0)));
+#endif
         return OkMsg(false, sfmt("Too few free citizens remain to levy %s recruits; at most %s can be called up without stripping the fields and towns.", FormatComma(amount), FormatComma(maxRecruit)));
     }
     real free = FreePopulation();
@@ -883,7 +882,7 @@ void Nation::ScaleCaptives(Str statusFilter, real factor) {
             continue;
         }
         if (seq(c.Kind, "military") || seq(c.Kind, "priest")) {
-            c.Count = (Int)(goFloor((real)c.Count * factor));
+            c.Count = realToInt(goFloor((real)c.Count * factor));
             if (c.Count > 0) {
                 Captives[kept++] = c;
             }
@@ -1408,12 +1407,9 @@ StrList WorldState::TradePartnersOf(Str nationID) {
 
 // SyncCaptiveMaps rebuilds MilitaryPrisoners, CivilianCaptives, and CapturedPriests from every nation's Captives cohorts.
 void WorldState::SyncCaptiveMaps() {
-    NationMatrix<Int> milMap;
-    milMap.make();
-    NationMatrix<real> civMap;
-    civMap.make();
-    NationMatrix<Int> priestMap;
-    priestMap.make();
+    MilitaryPrisoners.make();
+    CivilianCaptives.make();
+    CapturedPriests.make();
     StrList holderIDs = OrderedNationIDs();
     for (int hi = 0; hi < holderIDs.len(); hi++) {
         Str holderID = holderIDs[hi];
@@ -1431,30 +1427,27 @@ void WorldState::SyncCaptiveMaps() {
             }
             if (seq(c.Kind, "military") && c.Count > 0) {
                 holder->Captives[kept++] = c;
-                if (!milMap.hasRow(holderID)) {
-                    milMap.row(holderID);
+                if (!MilitaryPrisoners.hasRow(holderID)) {
+                    MilitaryPrisoners.row(holderID);
                 }
-                milMap.at(holderID, c.OriginID) += c.Count;
+                MilitaryPrisoners.at(holderID, c.OriginID) += c.Count;
             } else if (seq(c.Kind, "priest") && c.Count > 0) {
                 holder->Captives[kept++] = c;
-                if (!priestMap.hasRow(holderID)) {
-                    priestMap.row(holderID);
+                if (!CapturedPriests.hasRow(holderID)) {
+                    CapturedPriests.row(holderID);
                 }
-                priestMap.at(holderID, c.OriginID) += c.Count;
+                CapturedPriests.at(holderID, c.OriginID) += c.Count;
             } else if (seq(c.Kind, "civilian") && c.AmountK > 0.01) {
                 c.AmountK = RoundTo(c.AmountK, 3);
                 holder->Captives[kept++] = c;
-                if (!civMap.hasRow(holderID)) {
-                    civMap.row(holderID);
+                if (!CivilianCaptives.hasRow(holderID)) {
+                    CivilianCaptives.row(holderID);
                 }
-                civMap.set(holderID, c.OriginID, RoundTo(civMap.get(holderID, c.OriginID) + c.AmountK, 3));
+                CivilianCaptives.set(holderID, c.OriginID, RoundTo(CivilianCaptives.get(holderID, c.OriginID) + c.AmountK, 3));
             }
         }
         holder->Captives.n = kept;
     }
-    MilitaryPrisoners = milMap;
-    CivilianCaptives = civMap;
-    CapturedPriests = priestMap;
 }
 
 void Nation::appendCaptiveCohort(CaptiveCohort cohort) {
@@ -1539,7 +1532,7 @@ Int WorldState::ReleaseCapturedPriests(Str holderID, Str originID, Int count) {
     }
     Int want = held;
     if (count >= 0) {
-        want = Clamp<Int>(count, 0, held);
+        want = ClampInt(count, 0, held);
     }
     if (want <= 0) {
         return 0;
@@ -1703,7 +1696,7 @@ void WorldState::ReleaseMilitaryPrisonersDetailed(Str holderID, Str originID, In
     }
     Int want = held;
     if (count >= 0) {
-        want = Clamp<Int>(count, 0, held);
+        want = ClampInt(count, 0, held);
     }
     if (want <= 0) {
         return;
@@ -1728,7 +1721,11 @@ void WorldState::ReleaseMilitaryPrisonersDetailed(Str holderID, Str originID, In
             Int take = imin(c->Count, remaining);
             if (seq(status, "slave")) {
                 // Ensure holder.Slaves actually has enough headcount to release (guarding against float epsilon)
+#if defined(KALYRIA_FIXED)
+                Int maxFromSlaves = fxKToHeadcount(holder->Slaves);
+#else
                 Int maxFromSlaves = (Int)(goFloor(fmax2(0.0, holder->Slaves) * 1000.0 + 1e-6));
+#endif
                 Int actualTake = imin(take, maxFromSlaves);
                 c->Count -= take; // remove full tracked cohort share even if slaves were depleted
                 holder->Slaves = fmax2(0.0, holder->Slaves - (real)actualTake / 1000.0);
@@ -1948,7 +1945,7 @@ void WorldState::ManumitEligibleForeignSlaves(Str nationID, real fraction, real 
         CaptiveCohort c = nation->Captives[i];
         if (seq(c.Status, "slave") && c.YearsHeld >= MinSlaveManumitYears) {
             if (seq(c.Kind, "military") && c.Count > 0) {
-                Int freeCnt = (Int)(goRound((real)c.Count * fraction));
+                Int freeCnt = realToInt(goRound((real)c.Count * fraction));
                 if (fraction >= 0.999 || freeCnt >= c.Count) {
                     freeCnt = c.Count;
                 }
@@ -2035,7 +2032,7 @@ ReturnedPrisoners WorldState::ReturnAllPrisonersBetween(Str aID, Str bID) {
 
 // SetRelation sets symmetric diplomatic relations clamped to [-100, 100].
 Int WorldState::SetRelation(Str a, Str b, Int val) {
-    Int v = Clamp<Int>(val, -100, 100);
+    Int v = ClampInt(val, -100, 100);
     if (!Relations.hasRow(a)) {
         Relations.row(a);
     }
@@ -2109,7 +2106,11 @@ void WorldState::ReconcileCampaignForces() {
                 if (i == camps.len() - 1) {
                     c->TroopsCommitted = imin(c->TroopsCommitted, remaining);
                 } else {
+#if defined(KALYRIA_FIXED)
+                    Int scaled = realToInt((real)c->TroopsCommitted * ((real)atk->StandingTroops / (real)totalTroops));
+#else
                     Int scaled = (Int)((real)c->TroopsCommitted * (real)atk->StandingTroops / (real)totalTroops);
+#endif
                     c->TroopsCommitted = imin(scaled, remaining);
                 }
                 remaining -= c->TroopsCommitted;
@@ -2127,7 +2128,11 @@ void WorldState::ReconcileCampaignForces() {
                 if (i == camps.len() - 1) {
                     c->FleetCommitted = imin(c->FleetCommitted, remaining);
                 } else {
+#if defined(KALYRIA_FIXED)
+                    Int scaled = realToInt((real)c->FleetCommitted * ((real)atk->Fleet / (real)totalFleet));
+#else
                     Int scaled = (Int)((real)c->FleetCommitted * (real)atk->Fleet / (real)totalFleet);
+#endif
                     c->FleetCommitted = imin(scaled, remaining);
                 }
                 remaining -= c->FleetCommitted;
@@ -2145,7 +2150,11 @@ void WorldState::ReconcileCampaignForces() {
                 if (i == camps.len() - 1) {
                     c->CavalryCommitted = imin(c->CavalryCommitted, remaining);
                 } else {
+#if defined(KALYRIA_FIXED)
+                    Int scaled = realToInt((real)c->CavalryCommitted * ((real)atk->FastCavalry / (real)totalCav));
+#else
                     Int scaled = (Int)((real)c->CavalryCommitted * (real)atk->FastCavalry / (real)totalCav);
+#endif
                     c->CavalryCommitted = imin(scaled, remaining);
                 }
                 remaining -= c->CavalryCommitted;
@@ -2163,7 +2172,11 @@ void WorldState::ReconcileCampaignForces() {
                 if (i == camps.len() - 1) {
                     c->ChariotsCommitted = imin(c->ChariotsCommitted, remaining);
                 } else {
+#if defined(KALYRIA_FIXED)
+                    Int scaled = realToInt((real)c->ChariotsCommitted * ((real)atk->Chariots / (real)totalChariots));
+#else
                     Int scaled = (Int)((real)c->ChariotsCommitted * (real)atk->Chariots / (real)totalChariots);
+#endif
                     c->ChariotsCommitted = imin(scaled, remaining);
                 }
                 remaining -= c->ChariotsCommitted;

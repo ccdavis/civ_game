@@ -90,16 +90,6 @@ bool WorldState::bordersByLand(ProvinceSpec p, Str nationID) {
     return false;
 }
 
-// provinceNeighbors sets p's Neighbors (the []string literal in Go); end the list with (Str)0.
-LOCAL void provinceNeighbors(ProvinceSpec *p, Str first, ...) {
-    va_list ap;
-    va_start(ap, first);
-    for (Str s = first; s != 0; s = va_arg(ap, Str)) {
-        p->Neighbors.push(s);
-    }
-    va_end(ap);
-}
-
 enum { KALYRIA_PROVINCE_COUNT = 31 };
 const int KalyriaProvinces_COUNT = KALYRIA_PROVINCE_COUNT;
 
@@ -107,123 +97,70 @@ const int KalyriaProvinces_COUNT = KALYRIA_PROVINCE_COUNT;
 // Thalassos 4, Veldria 4, Orestia 5, Kratos 4, Ardasha 6, Qart-Melqart 4, Solyma 4).
 // Polygons partition the mainland and islands cleanly and are clipped to the coastline in SVG.
 // PORT-NOTE: the Go slice literal is a table filled on first use; the polygons are left out.
+struct ProvInit {
+    Str id, name, kind, owner;
+    bool isCap;
+    Str nb[8];
+};
+
 const ProvinceSpec *KalyriaProvinces() {
-    // PORT-NOTE: a RawArr, not an array (see RawArr in core.h).
+    static const ProvInit STATIC_FAR init[KALYRIA_PROVINCE_COUNT] = {
+        // THALASSOS (4)
+        {"thal_ostrakon", "Ostrakon Isle", "mining", "thalassos", false, {"thal_sound", "thal_kyme", "vel_west", 0}},
+        {"thal_sound", "Sound of Kyme", "port", "thalassos", false, {"thal_ostrakon", "thal_kyme", "vel_west", "ore_west", 0}},
+        {"thal_kyme", "Kyme-on-the-Sound", "port", "thalassos", true, {"thal_ostrakon", "thal_sound", "thal_lykos", "ore_west", 0}},
+        {"thal_lykos", "Cape Lykos", "fortress", "thalassos", false, {"thal_kyme", "ore_west", "kra_crags", "qart_west", 0}},
+        // VELDRIA (4)
+        {"vel_west", "West Timberlands", "timber", "veldria", false, {"vel_branford", "ore_west", "thal_sound", "thal_ostrakon", 0}},
+        {"vel_branford", "Branford", "timber", "veldria", true, {"vel_west", "vel_twin", "ore_west", "ore_north", 0}},
+        {"vel_twin", "Twin Rivers", "breadbasket", "veldria", false, {"vel_branford", "vel_copper", "ore_north", "ard_plains", 0}},
+        {"vel_copper", "Copper Hills", "mining", "veldria", false, {"vel_twin", "ard_plains", "ard_north", 0}},
+        // ORESTIA (5)
+        {"ore_west", "Saronian Coast", "port", "orestia", false, {"ore_north", "ore_orestium", "ore_halyx", "vel_west", "vel_branford", "kra_crags", "thal_kyme", "thal_sound"}},
+        {"ore_north", "Upper Halyx", "breadbasket", "orestia", false, {"ore_west", "ore_orestium", "ore_royal", "vel_branford", "vel_twin", "ard_plains", 0}},
+        {"ore_orestium", "Orestium", "breadbasket", "orestia", true, {"ore_west", "ore_north", "ore_royal", "ore_halyx", 0}},
+        {"ore_royal", "Royal Road Marches", "steppe", "orestia", false, {"ore_north", "ore_orestium", "ore_halyx", "ard_plains", "sol_foothills", 0}},
+        {"ore_halyx", "Lower Halyx Vale", "breadbasket", "orestia", false, {"ore_west", "ore_orestium", "ore_royal", "kra_crags", "kra_ironpass", "sol_foothills", 0}},
+        // KRATOS (4)
+        {"kra_crags", "West Crags", "mining", "kratos", false, {"kra_ironpass", "kra_lakedor", "ore_west", "ore_halyx", "thal_lykos", 0}},
+        {"kra_ironpass", "Iron Pass", "fortress", "kratos", false, {"kra_crags", "kra_lakedor", "kra_basin", "ore_halyx", "sol_foothills", 0}},
+        {"kra_lakedor", "Lakedor", "fortress", "kratos", true, {"kra_crags", "kra_ironpass", "kra_basin", "qart_isles", "qart_promontory", 0}},
+        {"kra_basin", "Highland Basin", "breadbasket", "kratos", false, {"kra_ironpass", "kra_lakedor", "sol_foothills", "sol_delta", 0}},
+        // SOLYMA (4)
+        {"sol_foothills", "Terraced Foothills", "mining", "solyma", false, {"sol_heliopolis", "sol_delta", "ore_royal", "ore_halyx", "kra_ironpass", "kra_basin", 0}},
+        {"sol_heliopolis", "Heliopolis-Solyma", "breadbasket", "solyma", true, {"sol_foothills", "sol_delta", "sol_oasis", "ard_steppe", "ard_midsteppe", 0}},
+        {"sol_delta", "Halyx Delta", "breadbasket", "solyma", false, {"sol_foothills", "sol_heliopolis", "sol_oasis", "kra_basin", "qart_isles", 0}},
+        {"sol_oasis", "Oasis Terraces", "steppe", "solyma", false, {"sol_heliopolis", "sol_delta", "ard_steppe", 0}},
+        // ARDASHA (6)
+        {"ard_plains", "Western Plains", "breadbasket", "ardasha", false, {"ard_north", "ard_susa", "ard_midsteppe", "vel_twin", "vel_copper", "ore_north", "ore_royal", 0}},
+        {"ard_north", "Northern Steppe", "steppe", "ardasha", false, {"ard_plains", "ard_susa", "ard_estuary", "vel_copper", 0}},
+        {"ard_susa", "Susa-Kalyr", "breadbasket", "ardasha", true, {"ard_plains", "ard_north", "ard_estuary", "ard_midsteppe", 0}},
+        {"ard_estuary", "Eastern Estuary", "port", "ardasha", false, {"ard_north", "ard_susa", "ard_steppe", 0}},
+        {"ard_midsteppe", "Central Steppe", "steppe", "ardasha", false, {"ard_plains", "ard_susa", "ard_steppe", "sol_heliopolis", 0}},
+        {"ard_steppe", "Steppe Marches", "mining", "ardasha", false, {"ard_estuary", "ard_midsteppe", "sol_oasis", "qart_isles", 0}},
+        // QART-MELQART (4)
+        {"qart_west", "Western Harbor", "port", "qart_melqart", false, {"qart_hadasht", "thal_lykos", 0}},
+        {"qart_hadasht", "Qart-Hadasht", "port", "qart_melqart", true, {"qart_west", "qart_promontory", 0}},
+        {"qart_promontory", "Eastern Promontory", "breadbasket", "qart_melqart", false, {"qart_hadasht", "qart_isles", "kra_lakedor", 0}},
+        {"qart_isles", "Barrier Isles", "mining", "qart_melqart", false, {"qart_promontory", "kra_lakedor", "sol_delta", "ard_steppe", 0}},
+    };
     static RawArr<ProvinceSpec, KALYRIA_PROVINCE_COUNT> table;
     static bool filled = false;
-    if (filled) {
-        return table.ptr();
-    }
+    if (filled) return table.ptr();
     filled = true;
-    for (int z = 0; z < KALYRIA_PROVINCE_COUNT; z++) table[z] = ProvinceSpec();
-    ProvinceSpec *p;
-
-    // --- THALASSOS (4) ---
-    p = &table[0];
-    p->ID = "thal_ostrakon"; p->Name = "Ostrakon Isle"; p->Kind = "mining"; p->InitialOwner = "thalassos";
-    provinceNeighbors(p, "thal_sound", "thal_kyme", "vel_west", (Str)0);
-    p = &table[1];
-    p->ID = "thal_sound"; p->Name = "Sound of Kyme"; p->Kind = "port"; p->InitialOwner = "thalassos";
-    provinceNeighbors(p, "thal_ostrakon", "thal_kyme", "vel_west", "ore_west", (Str)0);
-    p = &table[2];
-    p->ID = "thal_kyme"; p->Name = "Kyme-on-the-Sound"; p->Kind = "port"; p->InitialOwner = "thalassos"; p->IsCapital = true;
-    provinceNeighbors(p, "thal_ostrakon", "thal_sound", "thal_lykos", "ore_west", (Str)0);
-    p = &table[3];
-    p->ID = "thal_lykos"; p->Name = "Cape Lykos"; p->Kind = "fortress"; p->InitialOwner = "thalassos";
-    provinceNeighbors(p, "thal_kyme", "ore_west", "kra_crags", "qart_west", (Str)0);
-
-    // --- VELDRIA (4) ---
-    p = &table[4];
-    p->ID = "vel_west"; p->Name = "West Timberlands"; p->Kind = "timber"; p->InitialOwner = "veldria";
-    provinceNeighbors(p, "vel_branford", "ore_west", "thal_sound", "thal_ostrakon", (Str)0);
-    p = &table[5];
-    p->ID = "vel_branford"; p->Name = "Branford"; p->Kind = "timber"; p->InitialOwner = "veldria"; p->IsCapital = true;
-    provinceNeighbors(p, "vel_west", "vel_twin", "ore_west", "ore_north", (Str)0);
-    p = &table[6];
-    p->ID = "vel_twin"; p->Name = "Twin Rivers"; p->Kind = "breadbasket"; p->InitialOwner = "veldria";
-    provinceNeighbors(p, "vel_branford", "vel_copper", "ore_north", "ard_plains", (Str)0);
-    p = &table[7];
-    p->ID = "vel_copper"; p->Name = "Copper Hills"; p->Kind = "mining"; p->InitialOwner = "veldria";
-    provinceNeighbors(p, "vel_twin", "ard_plains", "ard_north", (Str)0);
-
-    // --- ORESTIA (5) ---
-    p = &table[8];
-    p->ID = "ore_west"; p->Name = "Saronian Coast"; p->Kind = "port"; p->InitialOwner = "orestia";
-    provinceNeighbors(p, "ore_north", "ore_orestium", "ore_halyx", "vel_west", "vel_branford", "kra_crags", "thal_kyme", "thal_sound", (Str)0);
-    p = &table[9];
-    p->ID = "ore_north"; p->Name = "Upper Halyx"; p->Kind = "breadbasket"; p->InitialOwner = "orestia";
-    provinceNeighbors(p, "ore_west", "ore_orestium", "ore_royal", "vel_branford", "vel_twin", "ard_plains", (Str)0);
-    p = &table[10];
-    p->ID = "ore_orestium"; p->Name = "Orestium"; p->Kind = "breadbasket"; p->InitialOwner = "orestia"; p->IsCapital = true;
-    provinceNeighbors(p, "ore_west", "ore_north", "ore_royal", "ore_halyx", (Str)0);
-    p = &table[11];
-    p->ID = "ore_royal"; p->Name = "Royal Road Marches"; p->Kind = "steppe"; p->InitialOwner = "orestia";
-    provinceNeighbors(p, "ore_north", "ore_orestium", "ore_halyx", "ard_plains", "sol_foothills", (Str)0);
-    p = &table[12];
-    p->ID = "ore_halyx"; p->Name = "Lower Halyx Vale"; p->Kind = "breadbasket"; p->InitialOwner = "orestia";
-    provinceNeighbors(p, "ore_west", "ore_orestium", "ore_royal", "kra_crags", "kra_ironpass", "sol_foothills", (Str)0);
-
-    // --- KRATOS (4) ---
-    p = &table[13];
-    p->ID = "kra_crags"; p->Name = "West Crags"; p->Kind = "mining"; p->InitialOwner = "kratos";
-    provinceNeighbors(p, "kra_ironpass", "kra_lakedor", "ore_west", "ore_halyx", "thal_lykos", (Str)0);
-    p = &table[14];
-    p->ID = "kra_ironpass"; p->Name = "Iron Pass"; p->Kind = "fortress"; p->InitialOwner = "kratos";
-    provinceNeighbors(p, "kra_crags", "kra_lakedor", "kra_basin", "ore_halyx", "sol_foothills", (Str)0);
-    p = &table[15];
-    p->ID = "kra_lakedor"; p->Name = "Lakedor"; p->Kind = "fortress"; p->InitialOwner = "kratos"; p->IsCapital = true;
-    provinceNeighbors(p, "kra_crags", "kra_ironpass", "kra_basin", "qart_isles", "qart_promontory", (Str)0);
-    p = &table[16];
-    p->ID = "kra_basin"; p->Name = "Highland Basin"; p->Kind = "breadbasket"; p->InitialOwner = "kratos";
-    provinceNeighbors(p, "kra_ironpass", "kra_lakedor", "sol_foothills", "sol_delta", (Str)0);
-
-    // --- SOLYMA (4) ---
-    p = &table[17];
-    p->ID = "sol_foothills"; p->Name = "Terraced Foothills"; p->Kind = "mining"; p->InitialOwner = "solyma";
-    provinceNeighbors(p, "sol_heliopolis", "sol_delta", "ore_royal", "ore_halyx", "kra_ironpass", "kra_basin", (Str)0);
-    p = &table[18];
-    p->ID = "sol_heliopolis"; p->Name = "Heliopolis-Solyma"; p->Kind = "breadbasket"; p->InitialOwner = "solyma"; p->IsCapital = true;
-    provinceNeighbors(p, "sol_foothills", "sol_delta", "sol_oasis", "ard_steppe", "ard_midsteppe", (Str)0);
-    p = &table[19];
-    p->ID = "sol_delta"; p->Name = "Halyx Delta"; p->Kind = "breadbasket"; p->InitialOwner = "solyma";
-    provinceNeighbors(p, "sol_foothills", "sol_heliopolis", "sol_oasis", "kra_basin", "qart_isles", (Str)0);
-    p = &table[20];
-    p->ID = "sol_oasis"; p->Name = "Oasis Terraces"; p->Kind = "steppe"; p->InitialOwner = "solyma";
-    provinceNeighbors(p, "sol_heliopolis", "sol_delta", "ard_steppe", (Str)0);
-
-    // --- ARDASHA (6) ---
-    p = &table[21];
-    p->ID = "ard_plains"; p->Name = "Western Plains"; p->Kind = "breadbasket"; p->InitialOwner = "ardasha";
-    provinceNeighbors(p, "ard_north", "ard_susa", "ard_midsteppe", "vel_twin", "vel_copper", "ore_north", "ore_royal", (Str)0);
-    p = &table[22];
-    p->ID = "ard_north"; p->Name = "Northern Steppe"; p->Kind = "steppe"; p->InitialOwner = "ardasha";
-    provinceNeighbors(p, "ard_plains", "ard_susa", "ard_estuary", "vel_copper", (Str)0);
-    p = &table[23];
-    p->ID = "ard_susa"; p->Name = "Susa-Kalyr"; p->Kind = "breadbasket"; p->InitialOwner = "ardasha"; p->IsCapital = true;
-    provinceNeighbors(p, "ard_plains", "ard_north", "ard_estuary", "ard_midsteppe", (Str)0);
-    p = &table[24];
-    p->ID = "ard_estuary"; p->Name = "Eastern Estuary"; p->Kind = "port"; p->InitialOwner = "ardasha";
-    provinceNeighbors(p, "ard_north", "ard_susa", "ard_steppe", (Str)0);
-    p = &table[25];
-    p->ID = "ard_midsteppe"; p->Name = "Central Steppe"; p->Kind = "steppe"; p->InitialOwner = "ardasha";
-    provinceNeighbors(p, "ard_plains", "ard_susa", "ard_steppe", "sol_heliopolis", (Str)0);
-    p = &table[26];
-    p->ID = "ard_steppe"; p->Name = "Steppe Marches"; p->Kind = "mining"; p->InitialOwner = "ardasha";
-    provinceNeighbors(p, "ard_estuary", "ard_midsteppe", "sol_oasis", "qart_isles", (Str)0);
-
-    // --- QART-MELQART (4) ---
-    p = &table[27];
-    p->ID = "qart_west"; p->Name = "Western Harbor"; p->Kind = "port"; p->InitialOwner = "qart_melqart";
-    provinceNeighbors(p, "qart_hadasht", "thal_lykos", (Str)0);
-    p = &table[28];
-    p->ID = "qart_hadasht"; p->Name = "Qart-Hadasht"; p->Kind = "port"; p->InitialOwner = "qart_melqart"; p->IsCapital = true;
-    provinceNeighbors(p, "qart_west", "qart_promontory", (Str)0);
-    p = &table[29];
-    p->ID = "qart_promontory"; p->Name = "Eastern Promontory"; p->Kind = "breadbasket"; p->InitialOwner = "qart_melqart";
-    provinceNeighbors(p, "qart_hadasht", "qart_isles", "kra_lakedor", (Str)0);
-    p = &table[30];
-    p->ID = "qart_isles"; p->Name = "Barrier Isles"; p->Kind = "mining"; p->InitialOwner = "qart_melqart";
-    provinceNeighbors(p, "qart_promontory", "kra_lakedor", "sol_delta", "ard_steppe", (Str)0);
+    for (int i = 0; i < KALYRIA_PROVINCE_COUNT; i++) {
+        table[i] = ProvinceSpec();
+        ProvinceSpec *p = &table[i];
+        p->ID = init[i].id;
+        p->Name = init[i].name;
+        p->Kind = init[i].kind;
+        p->InitialOwner = init[i].owner;
+        p->IsCapital = init[i].isCap;
+        for (int j = 0; j < 8 && init[i].nb[j]; j++) {
+            Str nb = init[i].nb[j];
+            p->Neighbors.push(nb);
+        }
+    }
     return table.ptr();
 }
 
@@ -311,6 +248,9 @@ void WorldState::NormalizeProvinces() {
             break;
         }
     }
+#if defined(KALYRIA_COMPACT)
+    provCacheDirty = true;
+#endif
 }
 
 Str WorldState::pickBorderProvinceToTransfer(Str attackerID, Str defenderID) {
@@ -360,6 +300,9 @@ Str WorldState::TransferBorderProvince(Str attackerID, Str defenderID) {
         return "";
     }
     ProvinceOwners.set(pid, nationKey(attackerID));
+#if defined(KALYRIA_COMPACT)
+    provCacheDirty = true;
+#endif
     return provinceSpecOf(pid).Name;
 }
 
@@ -372,6 +315,9 @@ void WorldState::conquerProvinceSpec(Campaign *c, ProvinceSpec *out1, bool *out2
         frontierProvince(c->AttackerID, c->DefenderID, &p, &ok);
         if (ok) {
             ProvinceOwners.set(p.ID, nationKey(c->AttackerID));
+#if defined(KALYRIA_COMPACT)
+            provCacheDirty = true;
+#endif
             *out1 = p;
             *out2 = true;
             return;
@@ -384,6 +330,9 @@ void WorldState::conquerProvinceSpec(Campaign *c, ProvinceSpec *out1, bool *out2
         return;
     }
     ProvinceOwners.set(pid, nationKey(c->AttackerID));
+#if defined(KALYRIA_COMPACT)
+    provCacheDirty = true;
+#endif
     *out1 = provinceSpecOf(pid);
     *out2 = true;
 }
@@ -398,6 +347,40 @@ Str WorldState::conquerProvince(Campaign *c) {
     }
     return "";
 }
+
+#if defined(KALYRIA_COMPACT)
+LOCAL int provKindToIdx(Str kind) {
+    if (seq(kind, "breadbasket")) return PK_BREADBASKET;
+    if (seq(kind, "port")) return PK_PORT;
+    if (seq(kind, "mining")) return PK_MINING;
+    if (seq(kind, "timber")) return PK_TIMBER;
+    if (seq(kind, "fortress")) return PK_FORTRESS;
+    if (seq(kind, "steppe")) return PK_STEPPE;
+    return -1;
+}
+
+Int WorldState::ProvinceKindCount(Str nationID, int kindIdx) {
+    int ni = nationIndex(nationID);
+    if (ni < 0 || kindIdx < 0 || kindIdx >= PK_COUNT) return 0;
+    if (provCacheDirty) {
+        memset(provKindCache, 0, sizeof(provKindCache));
+        const ProvinceSpec *provs = KalyriaProvinces();
+        for (int i = 0; i < KalyriaProvinces_COUNT; i++) {
+            const ProvinceSpec &p = provs[i];
+            Str owner = p.InitialOwner;
+            if (!ProvinceOwners.isNil()) {
+                Str o = provinceOwnerAt(this, i, p.ID);
+                if (!sempty(o)) owner = o;
+            }
+            int oi = nationIndex(owner);
+            int ki = provKindToIdx(p.Kind);
+            if (oi >= 0 && ki >= 0) provKindCache[oi][ki]++;
+        }
+        provCacheDirty = false;
+    }
+    return (Int)provKindCache[ni][kindIdx];
+}
+#endif
 
 // ProvinceCountsByKind returns the count of provinces of each specialty kind currently controlled by nationID.
 // When w == nil or w.ProvinceOwners == nil, it counts provinces by InitialOwner.

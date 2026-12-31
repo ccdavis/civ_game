@@ -32,25 +32,21 @@ Int MaxFastCavalry(Nation *nation, WorldState *world) {
     if (nation == 0) {
         return 0;
     }
-    real perProv = 0;
-    if (seq(nation->ID, "ardasha")) {
-        perProv = 320.0;
-    } else if (seq(nation->ID, "orestia") || seq(nation->ID, "veldria") || seq(nation->ID, "solyma")) {
-        perProv = 250.0;
-    } else if (seq(nation->ID, "qart_melqart")) {
-        perProv = 240.0;
-    } else if (seq(nation->ID, "thalassos") || seq(nation->ID, "kratos")) {
-        perProv = 120.0;
-    } else {
-        perProv = 220.0;
-    }
+    // NationOrder: thalassos, orestia, kratos, ardasha, qart_melqart, veldria, solyma
+    static const FixedRaw perProvTbl[NATION_COUNT] = {120.0, 250.0, 120.0, 320.0, 240.0, 250.0, 250.0};
+    int ni = nationIndex(nation->ID);
+    real perProv = ni >= 0 ? fromFixedRaw(perProvTbl[ni]) : (real)220.0;
     real docMult = Clamp(Doctrines(nation->DoctrineID).Cavalry, 0.70, 1.45);
+#if defined(KALYRIA_COMPACT)
+    Int steppeBonus = world->ProvinceKindCount(nation->ID, PK_STEPPE) * 180;
+#else
     Int steppeBonus = world->ProvinceCountsByKind(nation->ID).get("steppe") * 180;
-    Int capVal = (Int)(goRound(perProv * (real)imax(1, nation->Provinces) * docMult)) + steppeBonus;
+#endif
+    Int capVal = realToInt(goRound(perProv * (real)imax(1, nation->Provinces) * docMult)) + steppeBonus;
     if (HasHorseTradePartner(nation, world)) {
         capVal += 450;
     }
-    return Clamp<Int>(capVal, 250, 3500);
+    return ClampInt(capVal, 250, 3500);
 }
 
 // MaxChariots returns the maximum war-chariot teams a realm can field.
@@ -68,7 +64,7 @@ Int MaxChariots(Nation *nation) {
     if (seq(nation->ID, "ardasha") || seq(nation->ID, "solyma")) {
         maxCh += 12;
     }
-    return Clamp<Int>(maxCh, 0, 100);
+    return ClampInt(maxCh, 0, 100);
 }
 
 // MountedUpkeep returns annual (coin, grainK, greerMaint) upkeep for a nation's fast cavalry and war-chariots.
@@ -131,7 +127,7 @@ OkMsg RecruitFastCavalry(Nation *nation, WorldState *world, Int amount) {
         return OkMsg(false, sfmt("Need %.1fk fodder grain to provision %s horsemen (have %.1fk).",
                                  costGrain, FormatComma(amount), nation->GrainStores));
     }
-    Int citizenDraw = (Int)(goRound((real)amount * (1.0 - Doctrines(nation->DoctrineID).MercenaryReliance * 0.5)));
+    Int citizenDraw = realToInt(goRound((real)amount * (1.0 - Doctrines(nation->DoctrineID).MercenaryReliance * 0.5)));
     if (citizenDraw > 0) {
         OkMsg drawn = nation->DrawCiviliansForTroops(citizenDraw);
         bool okPop = drawn.ok;
@@ -167,7 +163,7 @@ OkMsg DisbandFastCavalry(Nation *nation, WorldState *world, Int amount) {
         return OkMsg(false, sfmt("Must retain at least %s fast horsemen to cover riders now on campaign or marching home.", FormatComma(away)));
     }
     nation->FastCavalry -= amount;
-    Int citizenRet = (Int)(goRound((real)amount * (1.0 - Doctrines(nation->DoctrineID).MercenaryReliance * 0.5)));
+    Int citizenRet = realToInt(goRound((real)amount * (1.0 - Doctrines(nation->DoctrineID).MercenaryReliance * 0.5)));
     nation->ReturnSoldiersToCivilians(citizenRet);
     return OkMsg(true, sfmt("Dismissed %s fast horsemen to their estates and pastures, easing fodder and silver upkeep.", FormatComma(amount)));
 }
@@ -250,13 +246,13 @@ void attachMountedToCampaign(WorldState *world, Nation *nation, Str objective, I
     Int availCh = world->HomeChariots(nation->ID);
     real frac = Clamp((real)troops / (real)imax(1, availTroops), 0.25, 0.85);
     if (seq(objective, "raid")) {
-        *cavCommit = imin(availCav, imax((Int)(goRound((real)availCav * frac)), imin(availCav, 500)));
+        *cavCommit = imin(availCav, imax(realToInt(goRound((real)availCav * frac)), imin(availCav, 500)));
     } else {
-        *cavCommit = imin(availCav, (Int)(goRound((real)availCav * frac)));
+        *cavCommit = imin(availCav, realToInt(goRound((real)availCav * frac)));
     }
     if (seq(objective, "naval_raid")) {
         *chCommit = 0;
     } else {
-        *chCommit = imin(availCh, (Int)(goRound((real)availCh * frac)));
+        *chCommit = imin(availCh, realToInt(goRound((real)availCh * frac)));
     }
 }

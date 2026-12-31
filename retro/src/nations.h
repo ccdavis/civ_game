@@ -16,6 +16,9 @@ int nationIndex(Str id);
 // nationKey returns the canonical (literal) string for a realm id, or "" for no realm; use it
 // when storing an id that was read from a file or built at run time.
 Str nationKey(Str id);
+// Out-of-line helpers for NationMap/NationMatrix to avoid inlining lookup/bitcount/error code.
+int nationPopcount(unsigned char present);
+int nationMapSlot(unsigned char *present, bool *made, Str id, bool *isNew);
 
 // NationMap<V> is a Go map[string]V keyed by nation id. Ranging over it visits realms in
 // NationOrder: for (int i = 0; i < NATION_COUNT; i++) if (m.hasAt(i)) { ... NationOrder[i], m.vals[i] ... }
@@ -36,14 +39,14 @@ template <class V> struct NationMap {
     }
     bool isNil() const { return !made; }
     void clear() { present = 0; }
-    int len() const {
-        int c = 0;
-        for (int i = 0; i < NATION_COUNT; i++)
-            if ((present >> i) & 1) c++;
-        return c;
-    }
+    int len() const { return nationPopcount(present); }
     bool hasAt(int i) const { return i >= 0 && ((present >> i) & 1) != 0; }
     bool has(Str id) const { return hasAt(nationIndex(id)); }
+    // findPtr returns a pointer to the entry for id, or 0 when absent (avoids by-value copies).
+    const V *findPtr(Str id) const {
+        int i = nationIndex(id);
+        return hasAt(i) ? &vals[i] : 0;
+    }
     // get returns the value for id, or V's zero value when absent, as a Go map does.
     V get(Str id) const {
         int i = nationIndex(id);
@@ -52,13 +55,9 @@ template <class V> struct NationMap {
     }
     // at returns the place for id, making it (zeroed) when absent.
     V &at(Str id) {
-        int i = nationIndex(id);
-        if (i < 0) fatal("NationMap: unknown realm");
-        if (!((present >> i) & 1)) {
-            vals[i] = goZero((V *)0);
-            present = (unsigned char)(present | (1u << i));
-            made = true;
-        }
+        bool isNew;
+        int i = nationMapSlot(&present, &made, id, &isNew);
+        if (isNew) goZeroAt(&vals[i]);
         return vals[i];
     }
     void set(Str id, const V &v) { at(id) = v; }
@@ -90,24 +89,15 @@ template <class V> struct NationMatrix {
         made = false;
     }
     bool isNil() const { return !made; }
-    int len() const {
-        int c = 0;
-        for (int i = 0; i < NATION_COUNT; i++)
-            if ((present >> i) & 1) c++;
-        return c;
-    }
+    int len() const { return nationPopcount(present); }
     bool hasRowAt(int i) const { return i >= 0 && ((present >> i) & 1) != 0; }
     // hasRow reports whether m[a] exists (the Go test `inner, ok := m[a]`).
     bool hasRow(Str a) const { return hasRowAt(nationIndex(a)); }
     // row returns m[a], making it when absent.
     NationMap<V> &row(Str a) {
-        int i = nationIndex(a);
-        if (i < 0) fatal("NationMatrix: unknown realm");
-        if (!((present >> i) & 1)) {
-            rows[i].make();
-            present = (unsigned char)(present | (1u << i));
-            made = true;
-        }
+        bool isNew;
+        int i = nationMapSlot(&present, &made, a, &isNew);
+        if (isNew) rows[i].make();
         return rows[i];
     }
     void delRow(Str a) {

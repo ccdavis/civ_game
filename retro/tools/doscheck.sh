@@ -17,6 +17,7 @@ OUT=$HERE/build/doscheck/run.$$
 mkdir -p "$OUT"
 cp "$BIN/kalyria.exe" "$BIN/sim.exe" "$OUT/"
 [ -f "$BIN/savetest.exe" ] && cp "$BIN/savetest.exe" "$OUT/"
+[ -f "$BIN/KALYRIA.STR" ] && cp "$BIN/KALYRIA.STR" "$OUT/"
 dos() {
     # Run the given DOS command lines in $OUT, unattended.
     args=""

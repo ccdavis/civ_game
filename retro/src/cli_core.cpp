@@ -1,9 +1,12 @@
 // cli_core.cpp - translation of the first part of internal/cli/cli.go (through toned) and of
 // internal/cli/style.go: input and output, the title screen, new-game setup, the yearly loop.
 #include "cli.h"
+#if defined(KALYRIA_EXTSTR)
+#include "strpool.h"
+#endif
 
 #include <time.h>
-#if defined(__WATCOMC__)
+#if defined(__WATCOMC__) || defined(__TURBOC__)
 #include <io.h>
 #else
 #include <unistd.h>
@@ -65,6 +68,7 @@ CLI *NewCLI(Config cfg) {
     c->in = in;
     c->out = out;
     c->isTTYIn = isTerminalReader(in);
+    c->Verbose = cfg.Verbose;
     g_cli = c;
     return c;
 }
@@ -72,30 +76,43 @@ CLI *NewCLI(Config cfg) {
 // PORT-NOTE: all output passes through here, so that a DOS build can turn the few characters
 // the game uses beyond ASCII (the dash, the bullet) into ones the PC's character set has.
 LOCAL void writeText(FILE *f, Str s) {
-#if defined(__WATCOMC__)
+#if defined(KALYRIA_EXTSTR)
+    TmpScope scope;
+    s = strResolve(s);
+#endif
+#if defined(__WATCOMC__) || defined(__TURBOC__)
+    char obuf[128];
+    unsigned olen = 0;
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (olen >= sizeof(obuf) - 2) {
+            fwrite(obuf, 1, olen, f);
+            olen = 0;
+        }
         if (p[0] == 0xE2 && p[1] == 0x80 && (p[2] == 0x94 || p[2] == 0x93)) { // em dash, en dash
-            fputs(p[2] == 0x94 ? "--" : "-", f);
+            obuf[olen++] = '-';
+            if (p[2] == 0x94) obuf[olen++] = '-';
             p += 2;
         } else if (p[0] == 0xE2 && p[1] == 0x80 && p[2] == 0xA2) { // bullet
-            fputc('*', f);
+            obuf[olen++] = '*';
             p += 2;
         } else if (p[0] == 0xE2 && p[1] == 0x80 && p[2] == 0x99) { // right single quote
-            fputc('\'', f);
+            obuf[olen++] = '\'';
             p += 2;
         } else if (p[0] == 0xE2 && p[1] == 0x88 && p[2] == 0x92) { // minus sign
-            fputc('-', f);
+            obuf[olen++] = '-';
             p += 2;
         } else {
-            fputc(*p, f);
+            obuf[olen++] = (char)*p;
         }
     }
+    if (olen > 0) fwrite(obuf, 1, olen, f);
 #else
     fputs(s, f);
 #endif
 }
 
 void CLI::outf(const char *format, ...) {
+    TmpScope scope;
     va_list ap;
     va_start(ap, format);
     Str s = svfmt(format, ap);
@@ -175,11 +192,44 @@ bool atoiStrict(Str s, Int *out) {
 // parseFloatStrict is strconv.ParseFloat(s, 64): the whole string must be a number.
 bool parseFloatStrict(Str s, real *out) {
     if (s[0] == 0) return false;
+#if defined(KALYRIA_FIXED)
+    const char *p = s;
+    bool neg = false;
+    if (*p == '+' || *p == '-') {
+        neg = *p == '-';
+        p++;
+    }
+    bool haveDigit = false;
+    long ip = 0;
+    while (*p >= '0' && *p <= '9') {
+        haveDigit = true;
+        if (ip > 2000000L) return false;
+        ip = ip * 10L + (*p - '0');
+        p++;
+    }
+    long fp = 0, fdiv = 1;
+    if (*p == '.') {
+        p++;
+        while (*p >= '0' && *p <= '9') {
+            haveDigit = true;
+            if (fdiv < 10000L) {
+                fp = fp * 10L + (*p - '0');
+                fdiv *= 10L;
+            }
+            p++;
+        }
+    }
+    if (!haveDigit || *p != 0) return false;
+    long raw = (ip << FX_SHIFT) + ((fp * (long)FX_ONE + (fdiv >> 1)) / fdiv);
+    *out = fxRaw(neg ? -raw : raw);
+    return true;
+#else
     char *end = 0;
     real v = strtod(s, &end);
     if (end == s || *end != 0) return false;
     *out = v;
     return true;
+#endif
 }
 
 // PickIndex prompts the user to select 1..count and returns the position chosen, from 0, or -1
@@ -219,6 +269,9 @@ LOCAL void Run_printTitleMenu(CLI *c) {
     c->outln("\n  [1] Begin New Chronicle");
     c->outln("  [2] Load Saved Chronicle");
     c->outln("  [3] View Reference Map of Kalyria");
+#if !defined(KALYRIA_CHECK)
+    c->outf("  [v] Text Detail: %s (toggle Brief / Verbose)\n", c->Verbose ? "Verbose" : "Brief");
+#endif
     c->outf("  [q] Quit\n\n");
 }
 
@@ -263,6 +316,12 @@ void CLI::Run(Str loadPath, i64 *seed) {
             outln(RenderASCIIMap(0));
             // PORT-NOTE: the Go game also writes an SVG map here; the port has no SVG map.
             Run_printTitleMenu(this);
+#if !defined(KALYRIA_CHECK)
+        } else if (seq(choice, "v")) {
+            Verbose = !Verbose;
+            printResult(true, sfmt("Text detail switched to %s.", Verbose ? "Verbose" : "Brief"));
+            Run_printTitleMenu(this);
+#endif
         } else if (seq(choice, "q")) {
             return;
         }
@@ -272,94 +331,123 @@ void CLI::Run(Str loadPath, i64 *seed) {
 // setupNewGame asks for a realm and a military tradition and begins a chronicle; false if the player left.
 bool CLI::setupNewGame(i64 *seed) {
     TmpScope scope;
-    outln(scat("\n", Style.Bold(WorldOverview)));
+    if (Verbose) {
+        outln(scat("\n", Style.Bold(WorldOverview)));
+    }
     outln(RenderASCIIMap(0));
     // PORT-NOTE: no SVG map is written (see Run).
     pause("");
-
-    NationTable nations;
-    CreateInitialNations(&nations);
-
-    outln(scat("\n", Style.Gold("CHOOSE YOUR CIVILIZATION")));
-    hr("-", 78);
-    int i;
-    for (i = 0; i < NATION_COUNT; i++) {
-        Str nid = NationOrder[i];
-        Nation *n = nations.get(nid);
-        const MilitaryDoctrine &doc = Doctrines(n->DoctrineID);
-        TempleState defRel = InitDefaultReligion(nid);
-        const ReligionSpec &relSpec = Religions(defRel.StateReligionID);
-        outf(
-            "  [%d] %s \xE2\x80\x94 Capital: %s (%s)\n"
-            "      Region: %s\n"
-            "      %s\n"
-            "      Provinces: %ld | Pop: %s (Slaves %.0f%%, Monetized %.0f%%) | Soil %.0f | Capital %.0f | Native Doctrine: %s\n"
-            "      Faith: %s (Inf %.0f) | Traits: Attractive %ld/10 | Friendly %ld/10 | Warlike %ld/10 | Industrious %ld/10 | Cunning %ld/10\n\n",
-            i + 1, Style.Bold(n->Name), n->Capital, n->CurrencyName,
-            n->RegionDesc, n->SocietyDesc,
-            n->Provinces, FormatPopK(n->TotalPopulation()), n->SlaveRatio() * 100, n->Monetization * 100,
-            n->Greer.SoilFertility, n->Greer.Capital, doc.Name,
-            relSpec.ShortName, defRel.PriesthoodInfluence,
-            n->Attractiveness, n->Friendliness, n->Warlikeness, n->Industriousness, n->Guile);
-    }
+    tmpReset();
+    tmpGiveBack();
 
     Str chosenNID = "";
-    while (sempty(chosenNID)) {
-        Str raw = Ask(sfmt("Pick a civilization (1-%d): ", (int)NATION_COUNT));
-        if (seq(slower(raw), "q")) {
-            return false;
+    Str chosenDocID = "";
+    {
+        NationTable nations;
+        CreateInitialNations(&nations);
+
+        outln(scat("\n", Style.Gold("CHOOSE YOUR CIVILIZATION")));
+        hr("-", 78);
+        int i;
+        for (i = 0; i < NATION_COUNT; i++) {
+            TmpScope rowScope;
+            Str nid = NationOrder[i];
+            Nation *n = nations.get(nid);
+            const MilitaryDoctrine &doc = Doctrines(n->DoctrineID);
+            TempleState defRel = InitDefaultReligion(nid);
+            const ReligionSpec &relSpec = Religions(defRel.StateReligionID);
+            if (!Verbose) {
+                outf("  [%d] %s -- %s | Prov:%ld Pop:%s Soil:%.0f Cap:%.0f | %s\n",
+                     i + 1, Style.Bold(n->Name), n->Capital, n->Provinces,
+                     FormatPopK(n->TotalPopulation()), n->Greer.SoilFertility,
+                     n->Greer.Capital, doc.Name);
+            } else {
+                outf(
+                    "  [%d] %s \xE2\x80\x94 Capital: %s (%s)\n"
+                    "      Region: %s\n"
+                    "      %s\n"
+                    "      Provinces: %ld | Pop: %s (Slaves %.0f%%, Monetized %.0f%%) | Soil %.0f | Capital %.0f | Native Doctrine: %s\n"
+                    "      Faith: %s (Inf %.0f) | Traits: Attractive %ld/10 | Friendly %ld/10 | Warlike %ld/10 | Industrious %ld/10 | Cunning %ld/10\n\n",
+                    i + 1, Style.Bold(n->Name), n->Capital, n->CurrencyName,
+                    n->RegionDesc, n->SocietyDesc,
+                    n->Provinces, FormatPopK(n->TotalPopulation()), n->SlaveRatio() * 100, n->Monetization * 100,
+                    n->Greer.SoilFertility, n->Greer.Capital, doc.Name,
+                    relSpec.ShortName, defRel.PriesthoodInfluence,
+                    n->Attractiveness, n->Friendliness, n->Warlikeness, n->Industriousness, n->Guile);
+            }
         }
-        Int idx;
-        if (atoiStrict(raw, &idx) && idx >= 1 && idx <= NATION_COUNT) {
-            chosenNID = NationOrder[idx - 1];
-        } else {
-            outln("Please enter a valid number.");
+
+        while (sempty(chosenNID)) {
+            TmpScope askScope;
+            Str raw = Ask(sfmt("Pick a civilization (1-%d): ", (int)NATION_COUNT));
+            if (seq(slower(raw), "q")) {
+                return false;
+            }
+            Int idx;
+            if (atoiStrict(raw, &idx) && idx >= 1 && idx <= NATION_COUNT) {
+                chosenNID = NationOrder[idx - 1];
+            } else {
+                outln("Please enter a valid number.");
+            }
+        }
+
+        Nation *chosenNation = nations.get(chosenNID);
+        const MilitaryDoctrine &nativeDoc = Doctrines(chosenNation->DoctrineID);
+
+        {
+            TmpScope hdrScope;
+            outln(scat("\n", Style.Gold(sfmt("CHOOSE STARTING MILITARY DOCTRINE FOR %s", supper(chosenNation->Name)))));
+            outln(Style.Dim(
+                "You may adopt your realm's native tradition or forge a different military model at the start.\n"
+                "(Reforming your military later is possible, but takes 4\xE2\x80\x93" "7 years and heavy coin!)"));
+            hr("-", 78);
+        }
+        for (i = 0; i < DOCTRINE_COUNT; i++) {
+            TmpScope rowScope;
+            Str did = DoctrineOrder[i];
+            const MilitaryDoctrine &d = Doctrines(did);
+            Str tag = "";
+            if (seq(did, nativeDoc.ID)) {
+                tag = Style.Green(" [NATIVE]");
+            }
+            if (!Verbose) {
+                outf("  [%d] %s%s\n      + %s\n      - %s\n",
+                     i + 1, Style.Bold(d.Name), tag, d.Strengths, d.Weaknesses);
+            } else {
+                outf(
+                    "  [%d] %s%s\n"
+                    "      Org: %s\n"
+                    "      %s\n"
+                    "      Ratings -> Heavy:%.2f Light:%.2f Cav:%.2f Navy:%.2f Siege:%.2f | Standing:%.0f%% Merc:%.0f%%\n"
+                    "      + %s\n"
+                    "      - %s\n\n",
+                    i + 1, Style.Bold(d.Name), tag, d.Organization, d.Description,
+                    d.HeavyInfantry, d.LightInfantry, d.Cavalry, d.Naval, d.Siege,
+                    d.StandingRatio * 100, d.MercenaryReliance * 100, d.Strengths, d.Weaknesses);
+            }
+        }
+
+        chosenDocID = nativeDoc.ID;
+        for (;;) {
+            TmpScope askScope;
+            Str raw = Ask(sfmt("Select doctrine (1-%d, or Enter for native %s): ", (int)DOCTRINE_COUNT, nativeDoc.ID));
+            if (seq(slower(raw), "q")) {
+                return false;
+            }
+            if (sempty(raw)) {
+                break;
+            }
+            Int idx;
+            if (atoiStrict(raw, &idx) && idx >= 1 && idx <= DOCTRINE_COUNT) {
+                chosenDocID = DoctrineOrder[idx - 1];
+                break;
+            }
+            outln("Please enter a valid number or press Enter.");
         }
     }
-
-    Nation *chosenNation = nations.get(chosenNID);
-    const MilitaryDoctrine &nativeDoc = Doctrines(chosenNation->DoctrineID);
-
-    outln(scat("\n", Style.Gold(sfmt("CHOOSE STARTING MILITARY DOCTRINE FOR %s", supper(chosenNation->Name)))));
-    outln(Style.Dim(
-        "You may adopt your realm's native tradition or forge a different military model at the start.\n"
-        "(Reforming your military later is possible, but takes 4\xE2\x80\x93" "7 years and heavy coin!)"));
-    hr("-", 78);
-    for (i = 0; i < DOCTRINE_COUNT; i++) {
-        Str did = DoctrineOrder[i];
-        const MilitaryDoctrine &d = Doctrines(did);
-        Str tag = "";
-        if (seq(did, nativeDoc.ID)) {
-            tag = Style.Green(" [NATIVE]");
-        }
-        outf(
-            "  [%d] %s%s\n"
-            "      Org: %s\n"
-            "      %s\n"
-            "      Ratings -> Heavy:%.2f Light:%.2f Cav:%.2f Navy:%.2f Siege:%.2f | Standing:%.0f%% Merc:%.0f%%\n"
-            "      + %s\n"
-            "      - %s\n\n",
-            i + 1, Style.Bold(d.Name), tag, d.Organization, d.Description,
-            d.HeavyInfantry, d.LightInfantry, d.Cavalry, d.Naval, d.Siege,
-            d.StandingRatio * 100, d.MercenaryReliance * 100, d.Strengths, d.Weaknesses);
-    }
-
-    Str chosenDocID = nativeDoc.ID;
-    for (;;) {
-        Str raw = Ask(sfmt("Select doctrine (1-%d, or Enter for native %s): ", (int)DOCTRINE_COUNT, nativeDoc.ID));
-        if (seq(slower(raw), "q")) {
-            return false;
-        }
-        if (sempty(raw)) {
-            break;
-        }
-        Int idx;
-        if (atoiStrict(raw, &idx) && idx >= 1 && idx <= DOCTRINE_COUNT) {
-            chosenDocID = DoctrineOrder[idx - 1];
-            break;
-        }
-        outln("Please enter a valid number or press Enter.");
-    }
+    // Free the preview NationTable and all setup temporaries before allocating the real WorldState.
+    tmpReset();
+    tmpGiveBack();
 
     i64 gameSeed;
     if (seed != 0) {
@@ -428,6 +516,8 @@ LOCAL bool cbEnvoyPrompt(EnvoyProposal p) {
 // chronicle has ended or the player goes back to the title screen.
 Str CLI::mainLoop() {
     for (;;) {
+        // Return any spare arena blocks from the previous year to the heap.
+        tmpGiveBack();
         // PORT-NOTE: each year's temporaries are freed when the year is over.
         TmpScope scope;
         WorldState *w = World;
@@ -457,6 +547,7 @@ Str CLI::mainLoop() {
                 outcome = capitalCouncilMenu(w, p);
             }
         }
+        tmpGiveBack();
         if (seq(outcome, "quit")) {
             return "quit";
         }
@@ -479,7 +570,7 @@ Str CLI::mainLoop() {
         opts.MilitiaPrompt = cbMilitiaPrompt;
         opts.EnvoyPrompt = cbEnvoyPrompt;
         YearSummary summary = SimulateYear(w, opts);
-        printYearSummary(summary, BuildStory(w, p, before, summary));
+        printYearSummary(summary, BuildCLIStory(w, p, before, summary));
         // PORT-NOTE: no SVG map is written (see Run).
     }
 }
@@ -496,6 +587,7 @@ LOCAL Str doorMenus(Str door) {
 
 // printBriefing gives the steward's spring report: what needs the ruler, most urgent first.
 void CLI::printBriefing(WorldState *w, Nation *p) {
+    TmpScope scope;
     outln(scat("\n  ", Style.Gold(sfmt("SPRING BRIEFING FROM %s", supper(p->Deputy.Titled())))));
     List<BriefItem> items = Briefing(w, p);
     for (int i = 0; i < items.len(); i++) {

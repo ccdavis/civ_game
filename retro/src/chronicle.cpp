@@ -1,7 +1,5 @@
 #include "chronicle.h"
 
-#include <new>
-
 // chronicle.cpp - translation of internal/chronicle/chronicle.go and internal/chronicle/battlechart.go.
 //
 // Package chronicle turns the engine's flat log lines into the things the game tells as a story: the
@@ -854,7 +852,10 @@ List<BriefItem> Briefing(WorldState *w, Nation *p) {
 // the front end must not call tmpReset in between; a TmpScope opened and closed in between does
 // no harm, since it frees only what was made after it opened.
 YearStart *CaptureYearStart(WorldState *w, Nation *p) {
-    w->NormalizeProvinces();
+    {
+        TmpScope normScope;
+        w->NormalizeProvinces();
+    }
     YearStart *ys = new (tmpAlloc(sizeof(YearStart))) YearStart;
     ys->Treasury = p->Treasury;
     ys->Grain = p->GrainStores;
@@ -1283,7 +1284,7 @@ List<Delta> buildDeltas(YearStart *ys, WorldState *w, Nation *p) {
         return List<Delta>();
     }
     List<Delta> ds;
-    ds.push(buildDeltas_one("Treasury", FormatComma((Int)(ys->Treasury)), FormatComma((Int)(p->Treasury)), deltaTone(ys->Treasury, p->Treasury, 5)));
+    ds.push(buildDeltas_one("Treasury", FormatComma(realToInt(ys->Treasury)), FormatComma(realToInt(p->Treasury)), deltaTone(ys->Treasury, p->Treasury, 5)));
     ds.push(buildDeltas_one("Granaries", fmtK(ys->Grain), fmtK(p->GrainStores), deltaTone(ys->Grain, p->GrainStores, 5)));
     ds.push(buildDeltas_one("Army", FormatComma(ys->Troops), FormatComma(p->StandingTroops), deltaTone((real)ys->Troops, (real)p->StandingTroops, 250)));
     ds.push(buildDeltas_one("Order", sfmt("%.0f", ys->Stability), sfmt("%.0f", p->Stability), deltaTone(ys->Stability, p->Stability, 2)));
@@ -1423,6 +1424,25 @@ Story *BuildStory(WorldState *w, Nation *p, YearStart *ys, YearSummary sum) {
         }
     }
 
+    st->Headline = storyHeadline(w, p, ys, sum, st);
+    return st;
+}
+
+// BuildCLIStory builds only the Headline and Deltas that CLI::printYearSummary reads, avoiding
+// CleanNote allocations across every chronicle line on memory-constrained targets.
+Story *BuildCLIStory(WorldState *w, Nation *p, YearStart *ys, YearSummary sum) {
+    {
+        TmpScope normScope;
+        w->NormalizeProvinces();
+    }
+    Story *st = new (tmpAlloc(sizeof(Story))) Story;
+    st->Deltas = buildDeltas(ys, w, p);
+    for (int i = 0; i < sum.BattleResults.len(); i++) {
+        const BattleResult &br = sum.BattleResults[i];
+        if (seq(br.AttackerID, p->ID) || seq(br.DefenderID, p->ID)) {
+            st->Battles.push(battleStory(w, p->ID, br));
+        }
+    }
     st->Headline = storyHeadline(w, p, ys, sum, st);
     return st;
 }

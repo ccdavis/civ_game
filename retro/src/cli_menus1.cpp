@@ -312,6 +312,7 @@ Str CLI::capitalCouncilMenu(WorldState *w, Nation *p) {
             "  [7] Save / Load Game\n"
             "  [8] Religion, Temples & Priesthood",
             relTag,
+#if defined(KALYRIA_CHECK)
             "\n"
             "  [9] Read the Chronicle\n"
             "  [b] Hear the Spring Briefing Again\n"
@@ -319,6 +320,16 @@ Str CLI::capitalCouncilMenu(WorldState *w, Nation *p) {
             "  [0] End Year & Play Out Consequences\n"
             "  [t] Return to the Title Screen\n"
             "  [q] Quit Game"));
+#else
+            "\n"
+            "  [9] Read the Chronicle\n"
+            "  [b] Hear the Spring Briefing Again\n"
+            "  [c] Look Out Over the City\n"
+            "  [v] Text Detail: Brief / Verbose\n"
+            "  [0] End Year & Play Out Consequences\n"
+            "  [t] Return to the Title Screen\n"
+            "  [q] Quit Game"));
+#endif
         Str choice = slower(Ask("Council order: "));
         if (seq(choice, "0")) {
             return "advance";
@@ -348,6 +359,11 @@ Str CLI::capitalCouncilMenu(WorldState *w, Nation *p) {
             printBriefing(w, p);
         } else if (seq(choice, "c")) {
             describe(CityWords(w, p));
+#if !defined(KALYRIA_CHECK)
+        } else if (seq(choice, "v")) {
+            Verbose = !Verbose;
+            printResult(true, sfmt("Text detail switched to %s.", Verbose ? "Verbose" : "Brief"));
+#endif
         } else if (seq(choice, "q") || seq(choice, "t")) {
             return leave(w, choice);
         }

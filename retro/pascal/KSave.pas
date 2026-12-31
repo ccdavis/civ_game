@@ -1,0 +1,168 @@
+{$I KDefs.inc}
+unit KSave;
+
+interface
+
+uses KCore, KStrPool, KTypes, KModels;
+
+function SaveWorldBin(w: PWorld; const path: string; var err: string): Boolean;
+function LoadWorldBin(const path: string; var err: string): PWorld;
+
+implementation
+
+const
+  SAVE_MAGIC: array[0..3] of Char = 'KLP2';
+  SAVE_VER: Word = 2;
+
+type
+  TAdler = record S1, S2: LongInt; end;
+  TByteArr = array[0..65000] of Byte;
+  PByteArr = ^TByteArr;
+
+procedure AdlerInit(var a: TAdler);
+begin a.S1 := 1; a.S2 := 0; end;
+
+procedure AdlerUpdate(var a: TAdler; var buf; len: Word);
+var
+  p: PByteArr;
+  i: Word;
+begin
+  p := @buf;
+  for i := 0 to len - 1 do
+  begin
+    a.S1 := (a.S1 + p^[i]) mod 65521;
+    a.S2 := (a.S2 + a.S1) mod 65521;
+  end;
+end;
+
+function AdlerVal(const a: TAdler): LongInt;
+begin AdlerVal := (a.S2 shl 16) or (a.S1 and $FFFF); end;
+
+function WriteChk(var f: File; var a: TAdler; var buf; len: Word): Boolean;
+var wr: Word;
+begin
+  AdlerUpdate(a, buf, len);
+  {$I-} BlockWrite(f, buf, len, wr); {$I+}
+  WriteChk := (IOResult = 0) and (wr = len);
+end;
+
+function ReadChk(var f: File; var a: TAdler; var buf; len: Word): Boolean;
+var got: Word;
+begin
+  {$I-} BlockRead(f, buf, len, got); {$I+}
+  if (IOResult <> 0) or (got <> len) then begin ReadChk := False; Exit; end;
+  AdlerUpdate(a, buf, len);
+  ReadChk := True;
+end;
+
+function SaveWorldBin(w: PWorld; const path: string; var err: string): Boolean;
+var
+  f: File;
+  ad: TAdler;
+  i: Integer;
+  cnt, len: Word;
+  chk: LongInt;
+  nd: PNoteNode;
+  ok: Boolean;
+begin
+  SaveWorldBin := False;
+  if w = nil then begin err := PS('No active chronicle.'); Exit; end;
+  Assign(f, path);
+  {$I-} Rewrite(f, 1); {$I+}
+  if IOResult <> 0 then begin err := PS('Could not write: ') + path; Exit; end;
+
+  AdlerInit(ad);
+  ok := WriteChk(f, ad, SAVE_MAGIC, 4) and
+        WriteChk(f, ad, SAVE_VER, SizeOf(SAVE_VER)) and
+        WriteChk(f, ad, w^.Core, SizeOf(TWorldCore));
+  for i := 0 to NATION_COUNT - 1 do
+    if ok then ok := WriteChk(f, ad, w^.Nations[i]^, SizeOf(TNation));
+  if ok then ok := WriteChk(f, ad, w^.CampCount, SizeOf(w^.CampCount));
+  for i := 0 to Integer(w^.CampCount) - 1 do
+    if ok then ok := WriteChk(f, ad, w^.Campaigns[i]^, SizeOf(TCampaign));
+  if ok then ok := WriteChk(f, ad, w^.RetCount, SizeOf(w^.RetCount));
+  if ok and (w^.RetCount > 0) then
+    ok := WriteChk(f, ad, w^.Returning[0], Word(w^.RetCount) * SizeOf(TReturningArmy));
+
+  cnt := w^.Chronicle.Count;
+  if ok then ok := WriteChk(f, ad, cnt, SizeOf(cnt));
+  nd := w^.Chronicle.Head;
+  while ok and (nd <> nil) do
+  begin
+    len := Length(nd^.Text);
+    ok := WriteChk(f, ad, len, SizeOf(len));
+    if ok and (len > 0) then ok := WriteChk(f, ad, nd^.Text[1], len);
+    nd := nd^.Next;
+  end;
+  chk := AdlerVal(ad);
+  if ok then begin {$I-} BlockWrite(f, chk, SizeOf(chk)); {$I+} ok := IOResult = 0; end;
+  {$I-} Close(f); {$I+} if IOResult <> 0 then ;
+  if not ok then err := PS('Disk write error while saving.') else err := '';
+  SaveWorldBin := ok;
+end;
+
+function LoadWorldBin(const path: string; var err: string): PWorld;
+var
+  f: File;
+  ad: TAdler;
+  w: PWorld;
+  magic: array[0..3] of Char;
+  ver, cnt, len, got: Word;
+  i: Integer;
+  chk, gotChk: LongInt;
+  ok: Boolean;
+  s: string;
+  c: PCampaign;
+begin
+  LoadWorldBin := nil;
+  Assign(f, path);
+  {$I-} Reset(f, 1); {$I+}
+  if IOResult <> 0 then begin err := PS('Cannot open save: ') + path; Exit; end;
+
+  New(w); w^.InitEmpty;
+  for i := 0 to NATION_COUNT - 1 do New(w^.Nations[i]);
+
+  AdlerInit(ad);
+  ok := ReadChk(f, ad, magic, 4) and
+        (magic[0] = 'K') and (magic[1] = 'L') and (magic[2] = 'P') and (magic[3] = '2') and
+        ReadChk(f, ad, ver, SizeOf(ver)) and (ver = SAVE_VER) and
+        ReadChk(f, ad, w^.Core, SizeOf(TWorldCore));
+  for i := 0 to NATION_COUNT - 1 do
+    if ok then ok := ReadChk(f, ad, w^.Nations[i]^, SizeOf(TNation));
+  if ok then ok := ReadChk(f, ad, w^.CampCount, SizeOf(w^.CampCount)) and (w^.CampCount <= MAX_CAMPAIGNS);
+  for i := 0 to Integer(w^.CampCount) - 1 do
+    if ok then begin New(c); ok := ReadChk(f, ad, c^, SizeOf(TCampaign)); w^.Campaigns[i] := c; end;
+  if ok then ok := ReadChk(f, ad, w^.RetCount, SizeOf(w^.RetCount)) and (w^.RetCount <= MAX_RETURNING);
+  if ok and (w^.RetCount > 0) then
+    ok := ReadChk(f, ad, w^.Returning[0], Word(w^.RetCount) * SizeOf(TReturningArmy));
+  if ok then ok := ReadChk(f, ad, cnt, SizeOf(cnt));
+  for i := 1 to Integer(cnt) do
+    if ok then
+    begin
+      ok := ReadChk(f, ad, len, SizeOf(len)) and (len <= 255);
+      if ok then
+      begin
+        s[0] := Chr(Byte(len));
+        if len > 0 then ok := ReadChk(f, ad, s[1], len);
+        if ok then w^.AddChronicle(s);
+      end;
+    end;
+  if ok then
+  begin
+    chk := AdlerVal(ad);
+    {$I-} BlockRead(f, gotChk, SizeOf(gotChk), got); {$I+}
+    if (IOResult <> 0) or (got <> SizeOf(gotChk)) or (gotChk <> chk) then
+    begin err := PS('Save checksum mismatch.'); ok := False; end;
+  end;
+  {$I-} Close(f); {$I+} if IOResult <> 0 then ;
+  if not ok then
+  begin
+    if Length(err) = 0 then err := PS('Invalid or truncated save file.');
+    w^.FreeAll; Dispose(w); Exit;
+  end;
+  NormalizeWorld(w);
+  err := '';
+  LoadWorldBin := w;
+end;
+
+end.

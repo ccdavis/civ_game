@@ -1,5 +1,54 @@
 #include "art.h"
 
+#if defined(KALYRIA_COMPACT)
+
+// Condensed city and battle scene descriptions matching the Turbo Pascal port
+// (omits the 700-line procedural classical-art prose generator).
+Str CityWords(WorldState *w, Nation *n) {
+    (void)w;
+    if (n == 0) return "";
+    GreerState g = n->Greer;
+    g.SyncWorks(n->ID);
+    Str scene = "";
+    if (g.CollapseStage == 0) {
+        scene = "From the citadel terrace, white-limed colonnades and tiled roofs gleam in good repair. "
+                "Wagons creak through the gates laden with barley, timber, and amphorae.";
+    } else if (g.CollapseStage <= 2) {
+        scene = "From the citadel terrace, the city still bustles, yet weeds sprout between cracked pavers "
+                "and scaffolding leans against weathered porticoes awaiting repair.";
+    } else {
+        scene = "From the citadel terrace, whole quarters stand quiet beside fallen arches and dry basins; "
+                "workmen strip fallen stone to patch the inner wall and granaries.";
+    }
+    Str ships = n->IsCoastal ? sfmt(" Harbor: %ld war-galleys.", n->Fleet) : "";
+    return sfmt("View over %s (%s): %s Forts %.0f | Roads %.0f, Canals %.0f, Aqueducts %.0f, Harbors %.0f.%s",
+                n->Capital, n->LastWeather, scene, n->Fortifications,
+                g.Roads, g.Canals, g.Aqueducts, g.Harbors, ships);
+}
+
+bool ResultWords(WorldState *w, BattleResult r, Str *words) {
+    Nation *atk = w->Nations.get(r.AttackerID);
+    Nation *dfn = w->Nations.get(r.DefenderID);
+    if (atk == 0 || dfn == 0) return false;
+    Str ground = "Bronze spear-tips glint across open level ground as outriders wheel along the flanks.";
+    if (seq(r.Terrain, "hills"))
+        ground = "Skirmishers crown terraced ridges while heavy companies climb stony tracks below.";
+    else if (seq(r.Terrain, "pass"))
+        ground = "Sheer limestone walls choke the defile where only the front ranks can cross spears.";
+    else if (seq(r.Terrain, "river"))
+        ground = "Both hosts line opposing gravel banks, contesting a shallow timber-bridged ford.";
+    else if (seq(r.Terrain, "coastal"))
+        ground = "Oar-banks churn the surf as triremes ground on the shingle beneath watching cliffs.";
+    else if (seq(r.Terrain, "siege"))
+        ground = "Mantlets, rams, and earth mounds press toward the ashlar towers and crenelated walls.";
+    *words = sfmt("[Field Scene] %s (%s) vs %s (%s) on %s ground: %s",
+                  atk->ShortName, FormatComma(r.AttackerInitial),
+                  dfn->ShortName, FormatComma(r.DefenderInitial), r.Terrain, ground);
+    return true;
+}
+
+#else
+
 // art.cpp - translation of the parts of internal/art (style.go, city.go, battle.go, fromgame.go)
 // that decide the words describing the picture of a capital and the picture of a battle.
 //
@@ -50,26 +99,17 @@ LOCAL style styles(Str id) {
 }
 
 // battleStyle and cityStyle say in which tradition each realm makes its pictures.
+// NationOrder: 0=thalassos, 1=orestia, 2=kratos, 3=ardasha, 4=qart_melqart, 5=veldria, 6=solyma
 LOCAL Str battleStyle(Str nation) {
-    if (seq(nation, "thalassos")) return "redfigure";
-    if (seq(nation, "kratos")) return "blackfigure";
-    if (seq(nation, "orestia")) return "mosaic";
-    if (seq(nation, "ardasha")) return "brick";
-    if (seq(nation, "qart_melqart")) return "gilded";
-    if (seq(nation, "veldria")) return "celtic";
-    if (seq(nation, "solyma")) return "egyptian";
-    return "";
+    static const Str tbl[NATION_COUNT] = {"redfigure", "mosaic", "blackfigure", "brick", "gilded", "celtic", "egyptian"};
+    int i = nationIndex(nation);
+    return i >= 0 ? tbl[i] : "";
 }
 
 LOCAL Str cityStyle(Str nation) {
-    if (seq(nation, "thalassos")) return "aegean";
-    if (seq(nation, "kratos")) return "blackfigure";
-    if (seq(nation, "orestia")) return "pompeian";
-    if (seq(nation, "ardasha")) return "brick";
-    if (seq(nation, "qart_melqart")) return "gilded";
-    if (seq(nation, "veldria")) return "celtic";
-    if (seq(nation, "solyma")) return "egyptian";
-    return "";
+    static const Str tbl[NATION_COUNT] = {"aegean", "pompeian", "blackfigure", "brick", "gilded", "celtic", "egyptian"};
+    int i = nationIndex(nation);
+    return i >= 0 ? tbl[i] : "";
 }
 
 // PORT-NOTE: m is one of the two lookup functions above, where Go passes one of the two maps.
@@ -119,69 +159,81 @@ struct work {
 
 // The names say what each people builds in that place.
 LOCAL Str granaryNames(Str n) {
-    if (seq(n, "thalassos")) return "a row of domed granaries";
-    if (seq(n, "orestia")) return "a brick storehouse for grain";
-    if (seq(n, "kratos")) return "a plain stone granary";
-    if (seq(n, "ardasha")) return "the royal granary";
-    if (seq(n, "qart_melqart")) return "a warehouse with tall jars before it";
-    if (seq(n, "veldria")) return "a granary raised on posts";
-    if (seq(n, "solyma")) return "a row of tall grain silos";
-    return "";
+    switch (nationIndex(n)) {
+    case 0: return "a row of domed granaries";
+    case 1: return "a brick storehouse for grain";
+    case 2: return "a plain stone granary";
+    case 3: return "the royal granary";
+    case 4: return "a warehouse with tall jars before it";
+    case 5: return "a granary raised on posts";
+    case 6: return "a row of tall grain silos";
+    default: return "";
+    }
 }
 
 LOCAL Str roadNames(Str n) {
-    if (seq(n, "thalassos")) return "a paved road down to the harbour";
-    if (seq(n, "orestia")) return "a paved road with milestones";
-    if (seq(n, "kratos")) return "a hard straight road";
-    if (seq(n, "ardasha")) return "the royal road";
-    if (seq(n, "qart_melqart")) return "a paved street to the quays";
-    if (seq(n, "veldria")) return "a road laid with logs";
-    if (seq(n, "solyma")) return "a processional way";
-    return "";
+    switch (nationIndex(n)) {
+    case 0: return "a paved road down to the harbour";
+    case 1: return "a paved road with milestones";
+    case 2: return "a hard straight road";
+    case 3: return "the royal road";
+    case 4: return "a paved street to the quays";
+    case 5: return "a road laid with logs";
+    case 6: return "a processional way";
+    default: return "";
+    }
 }
 
 LOCAL Str marketNames(Str n) {
-    if (seq(n, "thalassos")) return "a long painted colonnade by the market";
-    if (seq(n, "orestia")) return "a market hall with a red roof";
-    if (seq(n, "kratos")) return "a mess hall for the warriors";
-    if (seq(n, "ardasha")) return "a hall of a hundred columns";
-    if (seq(n, "qart_melqart")) return "a covered market with striped awnings";
-    if (seq(n, "veldria")) return "a great timber hall";
-    if (seq(n, "solyma")) return "the scribes' house on papyrus columns";
-    return "";
+    switch (nationIndex(n)) {
+    case 0: return "a long painted colonnade by the market";
+    case 1: return "a market hall with a red roof";
+    case 2: return "a mess hall for the warriors";
+    case 3: return "a hall of a hundred columns";
+    case 4: return "a covered market with striped awnings";
+    case 5: return "a great timber hall";
+    case 6: return "the scribes' house on papyrus columns";
+    default: return "";
+    }
 }
 
 LOCAL Str aqueductNames(Str n) {
-    if (seq(n, "thalassos")) return "a stone channel bringing water from the hills";
-    if (seq(n, "orestia")) return "an aqueduct on tall arches";
-    if (seq(n, "kratos")) return "a channel cut to the mountain springs";
-    if (seq(n, "ardasha")) return "a raised canal";
-    if (seq(n, "qart_melqart")) return "an arched cistern channel";
-    if (seq(n, "veldria")) return "a timber mill-race";
-    if (seq(n, "solyma")) return "a canal with lifting poles that raise the water";
-    return "";
+    switch (nationIndex(n)) {
+    case 0: return "a stone channel bringing water from the hills";
+    case 1: return "an aqueduct on tall arches";
+    case 2: return "a channel cut to the mountain springs";
+    case 3: return "a raised canal";
+    case 4: return "an arched cistern channel";
+    case 5: return "a timber mill-race";
+    case 6: return "a canal with lifting poles that raise the water";
+    default: return "";
+    }
 }
 
 LOCAL Str theatreNames(Str n) {
-    if (seq(n, "thalassos")) return "a theatre cut into the hillside";
-    if (seq(n, "orestia")) return "a theatre of white stone";
-    if (seq(n, "kratos")) return "a stepped dancing-floor";
-    if (seq(n, "ardasha")) return "a stepped tower in bands of colour";
-    if (seq(n, "qart_melqart")) return "tall houses six floors high";
-    if (seq(n, "veldria")) return "a ring of carved posts for the assembly";
-    if (seq(n, "solyma")) return "a stepped pyramid";
-    return "";
+    switch (nationIndex(n)) {
+    case 0: return "a theatre cut into the hillside";
+    case 1: return "a theatre of white stone";
+    case 2: return "a stepped dancing-floor";
+    case 3: return "a stepped tower in bands of colour";
+    case 4: return "tall houses six floors high";
+    case 5: return "a ring of carved posts for the assembly";
+    case 6: return "a stepped pyramid";
+    default: return "";
+    }
 }
 
 LOCAL Str monumentNames(Str n) {
-    if (seq(n, "thalassos")) return "a gilded colossus of the sea god";
-    if (seq(n, "orestia")) return "a triumphal arch and a tall column";
-    if (seq(n, "kratos")) return "a bronze statue of a spearman";
-    if (seq(n, "ardasha")) return "a gate guarded by winged bulls";
-    if (seq(n, "qart_melqart")) return "a lighthouse with a burning lamp";
-    if (seq(n, "veldria")) return "a giant carved from a single oak";
-    if (seq(n, "solyma")) return "a pair of obelisks tipped with gold";
-    return "";
+    switch (nationIndex(n)) {
+    case 0: return "a gilded colossus of the sea god";
+    case 1: return "a triumphal arch and a tall column";
+    case 2: return "a bronze statue of a spearman";
+    case 3: return "a gate guarded by winged bulls";
+    case 4: return "a lighthouse with a burning lamp";
+    case 5: return "a giant carved from a single oak";
+    case 6: return "a pair of obelisks tipped with gold";
+    default: return "";
+    }
 }
 
 enum { works_COUNT = 6 };
@@ -196,14 +248,16 @@ Int City::hulls() const { return imin(5, (Ships + 11) / 12); }
 
 // PORT-NOTE: Go's templeInWords maps a realm to a pair of strings; i (0 or 1) picks one of the pair.
 LOCAL Str templeInWords(Str n, int i) {
-    if (seq(n, "thalassos")) return i == 0 ? "a temple with white columns before a blue wall and gilded figures in its red gable" : "temple with yellow walls";
-    if (seq(n, "orestia")) return i == 0 ? "a temple on a high podium with a painted gable" : "temple with a golden gable";
-    if (seq(n, "kratos")) return i == 0 ? "a stern temple with pale columns on black steps and a red roof" : "temple";
-    if (seq(n, "ardasha")) return i == 0 ? "a stepped tower in bands of blue and white with the sacred fire burning on top" : "fire tower";
-    if (seq(n, "qart_melqart")) return i == 0 ? "a flat-roofed shrine behind two pillars, one of gold and one of green" : "shrine with twin pillars";
-    if (seq(n, "veldria")) return i == 0 ? "a tall timber shrine in an oak grove" : "timber shrine";
-    if (seq(n, "solyma")) return i == 0 ? "a temple gateway of two sloping towers painted with kings, with banners flying from its staffs" : "painted gateway";
-    return "";
+    switch (nationIndex(n)) {
+    case 0: return i == 0 ? "a temple with white columns before a blue wall and gilded figures in its red gable" : "temple with yellow walls";
+    case 1: return i == 0 ? "a temple on a high podium with a painted gable" : "temple with a golden gable";
+    case 2: return i == 0 ? "a stern temple with pale columns on black steps and a red roof" : "temple";
+    case 3: return i == 0 ? "a stepped tower in bands of blue and white with the sacred fire burning on top" : "fire tower";
+    case 4: return i == 0 ? "a flat-roofed shrine behind two pillars, one of gold and one of green" : "shrine with twin pillars";
+    case 5: return i == 0 ? "a tall timber shrine in an oak grove" : "timber shrine";
+    case 6: return i == 0 ? "a temple gateway of two sloping towers painted with kings, with banners flying from its staffs" : "painted gateway";
+    default: return "";
+    }
 }
 
 LOCAL Str listed(StrList items) {
@@ -720,3 +774,5 @@ bool ResultWords(WorldState *w, BattleResult r, Str *words) {
     *words = pic.Words();
     return true;
 }
+
+#endif

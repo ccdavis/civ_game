@@ -110,16 +110,16 @@ StrList ApplyBattleAndCampaignOutcome(WorldState *world, Campaign *campaign, Bat
         defPermFrac = 0.92;
     }
     Int atkNonCap = imax(0, result.AttackerLosses - result.AttackerCaptured);
-    Int atkPermLoss = (Int)((real)atkNonCap * atkPermFrac);
+    Int atkPermLoss = realToInt((real)atkNonCap * atkPermFrac);
     Int atkRecovered = atkNonCap - atkPermLoss;
 
     Int defRegLoss = imax(0, result.DefenderLosses - result.DefenderMilitiaLosses);
     Int defRegNonCap = imax(0, defRegLoss - defRegCap);
-    Int defRegPermLoss = (Int)((real)defRegNonCap * defPermFrac);
+    Int defRegPermLoss = realToInt((real)defRegNonCap * defPermFrac);
     Int defRegRecovered = defRegNonCap - defRegPermLoss;
 
     Int defMilNonCap = imax(0, result.DefenderMilitiaLosses - defMilCap);
-    Int defMilPermLoss = (Int)((real)defMilNonCap * defPermFrac);
+    Int defMilPermLoss = realToInt((real)defMilNonCap * defPermFrac);
     Int defMilRecovered = defMilNonCap - defMilPermLoss;
     Int defRecovered = defRegRecovered + defMilRecovered;
 
@@ -284,7 +284,7 @@ StrList ApplyBattleAndCampaignOutcome(WorldState *world, Campaign *campaign, Bat
 
             Int priestsCaptured = 0;
             if (rng->Float64() < 0.68) {
-                Int maxPriests = imax(5, (Int)(dfn->Religion.TempleNetwork / 7.5));
+                Int maxPriests = imax(5, realToInt(dfn->Religion.TempleNetwork / 7.5));
                 priestsCaptured = rng->Range(3, imin(14, maxPriests));
                 world->CapturePriests(atk->ID, dfn->ID, priestsCaptured);
             }
@@ -546,6 +546,9 @@ StrList ConquerRealm(WorldState *world, Nation *atk, Nation *dfn) {
             world->ProvinceOwners.set(p.ID, atk->ID);
         }
     }
+#if defined(KALYRIA_COMPACT)
+    world->InvalidateProvCache();
+#endif
     atk->Provinces += imax(1, dfn->Provinces);
     dfn->Provinces = 0;
     dfn->ConqueredBy = atk->ID;
@@ -611,8 +614,8 @@ StrList ApplyMeetingEngagementOutcome(WorldState *world, Campaign *campA, Campai
     }
     Int atkNonCap = imax(0, result.AttackerLosses - result.AttackerCaptured);
     Int defNonCap = imax(0, result.DefenderLosses - result.DefenderCaptured);
-    Int atkPermLoss = (Int)((real)atkNonCap * atkPermFrac);
-    Int defPermLoss = (Int)((real)defNonCap * defPermFrac);
+    Int atkPermLoss = realToInt((real)atkNonCap * atkPermFrac);
+    Int defPermLoss = realToInt((real)defNonCap * defPermFrac);
     Int atkRecovered = atkNonCap - atkPermLoss;
     Int defRecovered = defNonCap - defPermLoss;
 
@@ -1002,7 +1005,7 @@ CampaignBattlePair buildSingleCampaignBattlePair(WorldState *world, Campaign *ca
     ev.AttackerChariots = camp->ChariotsCommitted;
     ev.DefenderChariots = world->ChariotsAtHome(dfn->ID);
     ev.AttackerSick = imin(camp->unfit, camp->TroopsCommitted);
-    ev.DefenderSick = (Int)((real)dfnTroops * world->unfitAtHome.get(dfn->ID));
+    ev.DefenderSick = realToInt((real)dfnTroops * world->unfitAtHome.get(dfn->ID));
     ev.AttackerSupply = atkSupply;
     ev.DefenderSupply = defSupply;
     ev.DefenderMilitiaTroops = dfnMilitia;

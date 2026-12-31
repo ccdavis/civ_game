@@ -187,14 +187,14 @@ Int ShouldAIRaiseMilitia(WorldState *world, Nation *dfn, Campaign *camp, BattleE
         return 0;
     }
     // Size the call-up to the gap (scaled up for frontier/capital defense, modest for weak militias)
-    Int gap = imax(600, (Int)((real)ev.AttackerTroops * 1.35) - ev.DefenderTroops);
+    Int gap = imax(600, realToInt((real)ev.AttackerTroops * 1.35) - ev.DefenderTroops);
     if (seq(camp->Objective, "besiege_capital")) {
-        gap = imax(gap, (Int)((real)cap.MaxTroops * 0.85));
+        gap = imax(gap, realToInt((real)cap.MaxTroops * 0.85));
     }
     Int want = imin(cap.MaxTroops, imax(400, gap));
     // Non-frontier realms with poor militia effectiveness hold back a bit on routine border fights
     if (!seq(dfn->DoctrineID, "frontier") && seq(camp->Objective, "conquer_border") && ev.DefenderTroops >= 1500) {
-        want = imin(want, (Int)((real)cap.MaxTroops * 0.75));
+        want = imin(want, realToInt((real)cap.MaxTroops * 0.75));
     }
     if (want < 400) {
         return 0;
@@ -710,7 +710,7 @@ OkMsg DrillArmy(Nation *nation, WorldState *world) {
     if (nation->Treasury < drillCost) {
         return OkMsg(false, sfmt("Need %.0f %s for maneuvers and drill.", drillCost, nation->CurrencyName));
     }
-    real capTrain = drillCeiling(nation);
+    real capTrain = DrillCeiling(nation);
     if (nation->ArmyTraining >= capTrain) {
         return OkMsg(false, sfmt("Army training is already near doctrinal peak (%.0f).", capTrain));
     }

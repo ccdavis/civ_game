@@ -62,7 +62,11 @@ LOCAL void ResolveBattle_syncSideSplit(BattleSideState *s) {
         return;
     }
     // Keep RegularTroops + MilitiaTroops == Troops in sync as casualties accrue
-    Int newMil = Clamp<Int>((Int)goRound((real)s->Troops * (real)s->MilitiaTroops / (real)tot), 0, s->Troops);
+#if defined(KALYRIA_FIXED)
+    Int newMil = ClampInt(realToInt(goRound((real)s->Troops * ((real)s->MilitiaTroops / (real)tot))), 0, s->Troops);
+#else
+    Int newMil = ClampInt((Int)goRound((real)s->Troops * (real)s->MilitiaTroops / (real)tot), 0, s->Troops);
+#endif
     s->MilitiaTroops = newMil;
     s->RegularTroops = s->Troops - newMil;
 }
@@ -186,7 +190,7 @@ LOCAL void ResolveBattle_applyMountedRoundLosses(RNG *rng, bool muddy, BattleSid
         } else if (seq(myTac, "shield_wall")) {
             cavMult = 0.70;
         }
-        Int cavLost = imin(s->FastCavalry, (Int)goRound((real)s->FastCavalry * lossRate * cavMult));
+        Int cavLost = imin(s->FastCavalry, realToInt(goRound((real)s->FastCavalry * lossRate * cavMult)));
         s->FastCavalry = imax(0, s->FastCavalry - cavLost);
     }
     if (s->Chariots > 0) {
@@ -195,10 +199,10 @@ LOCAL void ResolveBattle_applyMountedRoundLosses(RNG *rng, bool muddy, BattleSid
             if (seq(foeTac, "skirmish_harass") || muddy || romanLanes) {
                 wreckRate = fmin2(0.48, wreckRate * 1.25);
             }
-            Int chLost = imin(s->Chariots, imax(1, (Int)goRound((real)s->Chariots * wreckRate)));
+            Int chLost = imin(s->Chariots, imax(1, realToInt(goRound((real)s->Chariots * wreckRate))));
             s->Chariots = imax(0, s->Chariots - chLost);
         } else {
-            Int chLost = imin(s->Chariots, (Int)goRound((real)s->Chariots * lossRate * 0.45));
+            Int chLost = imin(s->Chariots, realToInt(goRound((real)s->Chariots * lossRate * 0.45)));
             s->Chariots = imax(0, s->Chariots - chLost);
         }
     }
@@ -341,7 +345,11 @@ BattleResult ResolveBattle(
     }
     real defDisplayTrain = defN->ArmyTraining;
     if (defTotal > 0 && defMil > 0) {
+#if defined(KALYRIA_FIXED)
+        defDisplayTrain = RoundTo(defN->ArmyTraining * ((real)defReg / (real)defTotal) + milCap.Training * ((real)defMil / (real)defTotal), 1);
+#else
         defDisplayTrain = RoundTo(((real)defReg * defN->ArmyTraining + (real)defMil * milCap.Training) / (real)defTotal, 1);
+#endif
     }
 
     Str weather = event.Weather;
@@ -459,8 +467,8 @@ BattleResult ResolveBattle(
             navalEdgeAtk = fmin2(0.24, 0.12 + fmin2(0.12, (ratioSea - 1.15) * 0.06));
             real defLossFrac = fmin2(0.55, 0.22 + (ratioSea - 1.15) * 0.08);
             if (dfn.Fleet > 0) {
-                defFleetLoss = imin(dfn.Fleet, imax(1, (Int)goRound((real)dfn.Fleet * defLossFrac)));
-                atkFleetLoss = imin(atk.Fleet, (Int)goRound((defSea / fmax2(1.0, atkSea)) * (real)imin(atk.Fleet, dfn.Fleet) * 0.28));
+                defFleetLoss = imin(dfn.Fleet, imax(1, realToInt(goRound((real)dfn.Fleet * defLossFrac))));
+                atkFleetLoss = imin(atk.Fleet, realToInt(goRound((defSea / fmax2(1.0, atkSea)) * (real)imin(atk.Fleet, dfn.Fleet) * 0.28)));
             }
             navalReport = sfmt(
                 "NAVAL CLASH: %s's fleet (%ld %s) swept %s's squadron (%ld %s) [ships lost: %s -%ld, %s -%ld], securing +%.0f%% coastal/supply combat edge!",
@@ -473,13 +481,13 @@ BattleResult ResolveBattle(
             atk.Supply = fmax2(15.0, atk.Supply - 20.0);
             real atkLossFrac = fmin2(0.55, 0.22 + (ratioSea - 1.15) * 0.08);
             if (atk.Fleet > 0) {
-                atkFleetLoss = imin(atk.Fleet, imax(1, (Int)goRound((real)atk.Fleet * atkLossFrac)));
-                defFleetLoss = imin(dfn.Fleet, (Int)goRound((atkSea / fmax2(1.0, defSea)) * (real)imin(atk.Fleet, dfn.Fleet) * 0.28));
+                atkFleetLoss = imin(atk.Fleet, imax(1, realToInt(goRound((real)atk.Fleet * atkLossFrac))));
+                defFleetLoss = imin(dfn.Fleet, realToInt(goRound((atkSea / fmax2(1.0, defSea)) * (real)imin(atk.Fleet, dfn.Fleet) * 0.28)));
             }
             Str landingNote = "";
             if (seq(event.Terrain, "coastal") && ratioSea >= 1.35 && atk.Troops > 0) {
                 real sinkRate = fmin2(0.12, 0.04 + (ratioSea - 1.35) * 0.03);
-                Int sunkTroops = imin(atk.Troops, imax(50, (Int)((real)atk.Troops * sinkRate)));
+                Int sunkTroops = imin(atk.Troops, imax(50, realToInt((real)atk.Troops * sinkRate)));
                 atk.Troops = imax(0, atk.Troops - sunkTroops);
                 atk.Morale = Clamp(atk.Morale - 6.0, 0.0, 100.0);
                 landingNote = sfmt(" and sank transports carrying %s troops before landing", FormatComma(sunkTroops));
@@ -495,10 +503,10 @@ BattleResult ResolveBattle(
                 minFleet = imin(atk.Fleet, dfn.Fleet);
             }
             if (atk.Fleet > 0) {
-                atkFleetLoss = imin(atk.Fleet, imax(1, (Int)goRound((real)minFleet * 0.15)));
+                atkFleetLoss = imin(atk.Fleet, imax(1, realToInt(goRound((real)minFleet * 0.15))));
             }
             if (dfn.Fleet > 0) {
-                defFleetLoss = imin(dfn.Fleet, imax(1, (Int)goRound((real)minFleet * 0.15)));
+                defFleetLoss = imin(dfn.Fleet, imax(1, realToInt(goRound((real)minFleet * 0.15))));
             }
             navalReport = sfmt(
                 "NAVAL CLASH: %s (%ld %s) and %s (%ld %s) fought an indecisive sea skirmish [ships lost: %s -%ld, %s -%ld].",
@@ -523,7 +531,11 @@ BattleResult ResolveBattle(
         if (seq(event.Terrain, "siege")) {
             fortBonus = fmax2(0.0, (defN->Fortifications / 200.0) - (atkDoc.Siege - 1.0) * 0.25);
         }
+#if defined(KALYRIA_COMPACT)
+        Int fortProvs = world->ProvinceKindCount(defN->ID, PK_FORTRESS);
+#else
         Int fortProvs = world->ProvinceCountsByKind(defN->ID).get("fortress");
+#endif
         fortBonus += fmin2(0.045, (real)fortProvs * 0.015);
     }
     fortBonus *= 1.0 - event.WallsBetrayed; // a fifth column inside the walls (see faithwar.go)
@@ -605,7 +617,7 @@ BattleResult ResolveBattle(
             if (seq(event.Terrain, "siege")) {
                 div = 600.0;
             }
-            wallAttrition = imin(atk.Troops, (Int)((real)atk.Troops * (defN->Fortifications / div)));
+            wallAttrition = imin(atk.Troops, realToInt((real)atk.Troops * (defN->Fortifications / div)));
             atk.Troops = imax(0, atk.Troops - wallAttrition);
         }
         if (atk.Troops > 0) {
@@ -644,7 +656,7 @@ BattleResult ResolveBattle(
         reports.push(rep);
     } else {
         bool brokeEarly = false;
-        for (Int rnd = 1; rnd <= maxRounds; rnd++) {
+        for (Int rnd = 1; rnd <= maxRounds && !brokeEarly; rnd++) {
             if (rnd == 1) {
                 ResolveBattle_layUp(&atk, event.AttackerSick);
                 ResolveBattle_layUp(&dfn, event.DefenderSick);
@@ -709,13 +721,13 @@ BattleResult ResolveBattle(
                     real wRate;
                     Str cavTxt;
                     ResolveBattle_withdrawRate(rng, atk, dfn, &wRate, &cavTxt);
-                    atkCas = imin(atk.Troops, (Int)((real)atk.Troops * wRate));
+                    atkCas = imin(atk.Troops, realToInt((real)atk.Troops * wRate));
                     real harryRoll = rng->Uniform(0.01, 0.03);
-                    defCas = imin(dfn.Troops, imax(0, (Int)((real)imin(dfn.Troops, atk.Troops) * harryRoll)));
+                    defCas = imin(dfn.Troops, imax(0, realToInt((real)imin(dfn.Troops, atk.Troops) * harryRoll)));
                     atk.Troops = imax(0, atk.Troops - atkCas);
                     dfn.Troops = imax(0, dfn.Troops - defCas);
                     if (atk.FastCavalry > 0) {
-                        atk.FastCavalry = imax(0, atk.FastCavalry - imin(atk.FastCavalry, (Int)goRound((real)atk.FastCavalry * wRate * 0.8)));
+                        atk.FastCavalry = imax(0, atk.FastCavalry - imin(atk.FastCavalry, realToInt(goRound((real)atk.FastCavalry * wRate * 0.8))));
                     }
                     winnerSide = "defender";
                     overwhelmingVictory = (real)dfn.Troops >= (real)imax(1, atk.InitialTroops) * 3.0;
@@ -724,20 +736,20 @@ BattleResult ResolveBattle(
                     real wRate;
                     Str cavTxt;
                     ResolveBattle_withdrawRate(rng, dfn, atk, &wRate, &cavTxt);
-                    defCas = imin(dfn.Troops, (Int)((real)dfn.Troops * wRate));
+                    defCas = imin(dfn.Troops, realToInt((real)dfn.Troops * wRate));
                     real harryRoll = rng->Uniform(0.01, 0.03);
-                    atkCas = imin(atk.Troops, imax(0, (Int)((real)imin(atk.Troops, dfn.Troops) * harryRoll)));
+                    atkCas = imin(atk.Troops, imax(0, realToInt((real)imin(atk.Troops, dfn.Troops) * harryRoll)));
                     atk.Troops = imax(0, atk.Troops - atkCas);
                     dfn.Troops = imax(0, dfn.Troops - defCas);
                     if (dfn.FastCavalry > 0) {
-                        dfn.FastCavalry = imax(0, dfn.FastCavalry - imin(dfn.FastCavalry, (Int)goRound((real)dfn.FastCavalry * wRate * 0.8)));
+                        dfn.FastCavalry = imax(0, dfn.FastCavalry - imin(dfn.FastCavalry, realToInt(goRound((real)dfn.FastCavalry * wRate * 0.8))));
                     }
                     winnerSide = "attacker";
                     overwhelmingVictory = (real)atk.Troops >= (real)imax(1, dfn.InitialTroops) * 3.0;
                     narr = sfmt("Round %ld: %s withdrew in good order, leaving %s masters of the field.%s", rnd, dfn.Name, atk.Name, cavTxt);
                 } else {
-                    atkCas = imin(atk.Troops, (Int)((real)atk.Troops * 0.02));
-                    defCas = imin(dfn.Troops, (Int)((real)dfn.Troops * 0.02));
+                    atkCas = imin(atk.Troops, realToInt((real)atk.Troops * 0.02));
+                    defCas = imin(dfn.Troops, realToInt((real)dfn.Troops * 0.02));
                     atk.Troops = imax(0, atk.Troops - atkCas);
                     dfn.Troops = imax(0, dfn.Troops - defCas);
                     winnerSide = "draw";
@@ -887,14 +899,14 @@ BattleResult ResolveBattle(
             if ((seq(event.Terrain, "siege") || seq(event.Terrain, "pass")) && defN->Fortifications >= 40.0) {
                 defLethalityCap = 0.38;
             }
-            Int maxAtkInflict = imax(1, (Int)((real)atk.Troops * 0.30));
-            Int maxDefInflict = imax(1, (Int)((real)dfn.Troops * defLethalityCap));
+            Int maxAtkInflict = imax(1, realToInt((real)atk.Troops * 0.30));
+            Int maxDefInflict = imax(1, realToInt((real)dfn.Troops * defLethalityCap));
 
             Int atkPreTroops = atk.Troops;
             Int defPreTroops = dfn.Troops;
 
-            Int atkCas = imin(atk.Troops, imin(maxDefInflict, imax(1, (Int)((real)atk.Troops * atkLossRate))));
-            Int defCas = imin(dfn.Troops, imin(maxAtkInflict, imax(1, (Int)((real)dfn.Troops * defLossRate))));
+            Int atkCas = imin(atk.Troops, imin(maxDefInflict, imax(1, realToInt((real)atk.Troops * atkLossRate))));
+            Int defCas = imin(dfn.Troops, imin(maxAtkInflict, imax(1, realToInt((real)dfn.Troops * defLossRate))));
             atk.Troops = imax(0, atk.Troops - atkCas);
             dfn.Troops = imax(0, dfn.Troops - defCas);
             ResolveBattle_syncSideSplit(&atk);
@@ -938,15 +950,15 @@ BattleResult ResolveBattle(
             atk.Morale = Clamp(atk.Morale + atkMoraleDelta, 0.0, 100.0);
             dfn.Morale = Clamp(dfn.Morale + defMoraleDelta, 0.0, 100.0);
 
-            Int atkCapRnd = imin(atkCas, (Int)((real)atkCas * ResolveBattle_captureRate(atk, dfn, atkPreTroops, defPreTroops)));
-            Int defCapRnd = imin(defCas, (Int)((real)defCas * ResolveBattle_captureRate(dfn, atk, defPreTroops, atkPreTroops)));
+            Int atkCapRnd = imin(atkCas, realToInt((real)atkCas * ResolveBattle_captureRate(atk, dfn, atkPreTroops, defPreTroops)));
+            Int defCapRnd = imin(defCas, realToInt((real)defCas * ResolveBattle_captureRate(dfn, atk, defPreTroops, atkPreTroops)));
 
             StrList surrenderNotes;
             if (atk.Troops > 0 && (real)dfn.Troops > (real)atk.Troops * 1.30 && atk.Morale < 36.0) {
                 real surrFrac = Clamp(
                     (36.0 - atk.Morale) * 0.012 + fmax2(0.0, ((real)dfn.Troops / (real)imax(1, atk.Troops)) - 1.30) * 0.08 + fmax2(0.0, 65.0 - atk.Training) * 0.004,
                     0.05, 0.55);
-                Int surrendered = imin(atk.Troops, imax(1, (Int)((real)atk.Troops * surrFrac)));
+                Int surrendered = imin(atk.Troops, imax(1, realToInt((real)atk.Troops * surrFrac)));
                 atk.Troops = imax(0, atk.Troops - surrendered);
                 ResolveBattle_syncSideSplit(&atk);
                 atkCapRnd += surrendered;
@@ -956,7 +968,7 @@ BattleResult ResolveBattle(
                 real surrFrac = Clamp(
                     (36.0 - dfn.Morale) * 0.012 + fmax2(0.0, ((real)atk.Troops / (real)imax(1, dfn.Troops)) - 1.30) * 0.08 + fmax2(0.0, 65.0 - dfn.Training) * 0.004,
                     0.05, 0.55);
-                Int surrendered = imin(dfn.Troops, imax(1, (Int)((real)dfn.Troops * surrFrac)));
+                Int surrendered = imin(dfn.Troops, imax(1, realToInt((real)dfn.Troops * surrFrac)));
                 dfn.Troops = imax(0, dfn.Troops - surrendered);
                 ResolveBattle_syncSideSplit(&dfn);
                 defCapRnd += surrendered;
@@ -1052,9 +1064,9 @@ BattleResult ResolveBattle(
                     routCapShare = Clamp(routCapShare + adv * 0.18, 0.25, 0.82);
                     pursuitNote = sfmt(" Fast horsemen of %s swept down the fleeing host in ruthless pursuit!", atk.Name);
                 }
-                Int routExtra = imin(dfn.Troops, (Int)((real)dfn.Troops * routFrac));
+                Int routExtra = imin(dfn.Troops, realToInt((real)dfn.Troops * routFrac));
                 dfn.Troops = imax(0, dfn.Troops - routExtra);
-                Int routCaptured = imin(routExtra, (Int)((real)routExtra * routCapShare));
+                Int routCaptured = imin(routExtra, realToInt((real)routExtra * routCapShare));
                 defTotalCaptured += routCaptured;
                 reports[reports.len() - 1].DefenderCaptured += routCaptured;
                 reports[reports.len() - 1].DefenderLost += routExtra;
@@ -1073,9 +1085,7 @@ BattleResult ResolveBattle(
                     reports[reports.len() - 1].Narrative = scat(reports[reports.len() - 1].Narrative, sfmt(" %s's line broke in rout%s!%s", dfn.Name, capNote, pursuitNote));
                 }
                 brokeEarly = true;
-                break;
-            }
-            if (atk.Troops <= 0 || atk.Morale < 18.0 || (real)atk.Troops < (real)atk.InitialTroops * 0.25) {
+            } else if (atk.Troops <= 0 || atk.Morale < 18.0 || (real)atk.Troops < (real)atk.InitialTroops * 0.25) {
                 winnerSide = "defender";
                 real troopAdv = (real)dfn.Troops / (real)imax(1, atk.Troops);
                 real routSeverity = fmax2(outmatched, troopAdv * 0.75);
@@ -1096,9 +1106,9 @@ BattleResult ResolveBattle(
                     routCapShare = Clamp(routCapShare + adv * 0.18, 0.25, 0.82);
                     pursuitNote = sfmt(" Fast horsemen of %s swept down the fleeing host in ruthless pursuit!", dfn.Name);
                 }
-                Int routExtra = imin(atk.Troops, (Int)((real)atk.Troops * routFrac));
+                Int routExtra = imin(atk.Troops, realToInt((real)atk.Troops * routFrac));
                 atk.Troops = imax(0, atk.Troops - routExtra);
-                Int routCaptured = imin(routExtra, (Int)((real)routExtra * routCapShare));
+                Int routCaptured = imin(routExtra, realToInt((real)routExtra * routCapShare));
                 atkTotalCaptured += routCaptured;
                 reports[reports.len() - 1].AttackerCaptured += routCaptured;
                 reports[reports.len() - 1].AttackerLost += routExtra;
@@ -1117,7 +1127,6 @@ BattleResult ResolveBattle(
                     reports[reports.len() - 1].Narrative = scat(reports[reports.len() - 1].Narrative, sfmt(" %s's line shattered in retreat%s!%s", atk.Name, capNote, pursuitNote));
                 }
                 brokeEarly = true;
-                break;
             }
         }
 
@@ -1184,12 +1193,16 @@ BattleResult ResolveBattle(
             real milWeight = (real)defMil * 1.15;
             real regWeight = (real)defReg;
             real milShare = milWeight / fmax2(1.0, milWeight + regWeight);
-            defMilLoss = (Int)goRound((real)defTotalLoss * milShare);
-            defMilLoss = Clamp<Int>(defMilLoss, imax(0, defTotalLoss - defReg), imin(defMil, defTotalLoss));
+            defMilLoss = realToInt(goRound((real)defTotalLoss * milShare));
+            defMilLoss = ClampInt(defMilLoss, imax(0, defTotalLoss - defReg), imin(defMil, defTotalLoss));
             if (defTotalCaptured > 0) {
                 Int defRegLoss = defTotalLoss - defMilLoss;
+#if defined(KALYRIA_FIXED)
+                defMilCap = realToInt(goRound((real)defTotalCaptured * ((real)defMilLoss / (real)imax(1, defTotalLoss))));
+#else
                 defMilCap = (Int)goRound((real)defTotalCaptured * (real)defMilLoss / (real)imax(1, defTotalLoss));
-                defMilCap = Clamp<Int>(defMilCap, imax(0, defTotalCaptured - defRegLoss), imin(defMilLoss, defTotalCaptured));
+#endif
+                defMilCap = ClampInt(defMilCap, imax(0, defTotalCaptured - defRegLoss), imin(defMilLoss, defTotalCaptured));
             }
         }
     }

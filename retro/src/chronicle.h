@@ -46,6 +46,7 @@ Str fmtK(real v);
 Str deltaTone(real before, real after, real slack);
 List<Delta> buildDeltas(YearStart *ys, WorldState *w, Nation *p);
 Story *BuildStory(WorldState *w, Nation *p, YearStart *ys, YearSummary sum);
+Story *BuildCLIStory(WorldState *w, Nation *p, YearStart *ys, YearSummary sum);
 Str storyHeadline(WorldState *w, Nation *p, YearStart *ys, YearSummary sum, Story *st);
 Int rankMoment(Str raw);
 Epitaph *BuildEpitaph(WorldState *w, Nation *p);

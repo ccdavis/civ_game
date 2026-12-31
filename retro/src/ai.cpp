@@ -172,10 +172,10 @@ StrList RunAIDomesticPolicy(Nation *nation, WorldState *world, RNG *rng) {
     Int maxPool = nation->MaxLevyPool(doc);
     Int sustCap = nation->SustainableTroops(world);
     Int effCap = imin(maxPool, imax(sustCap, 2500));
-    Int desiredTroops = (Int)(fmin2((real)effCap * 0.75, (real)(3500 + nation->Warlikeness * 800 + (Int)world->EnemiesOf(nation->ID).len() * 2500)));
+    Int desiredTroops = realToInt(fmin2((real)effCap * 0.75, (real)(3500 + nation->Warlikeness * 800 + (Int)world->EnemiesOf(nation->ID).len() * 2500)));
     if (nation->IsChastened(world)) {
         // Beaten three times running by someone: build a larger army before trying again.
-        desiredTroops = (Int)(fmin2((real)effCap * 0.9, (real)(desiredTroops + 3000)));
+        desiredTroops = realToInt(fmin2((real)effCap * 0.9, (real)(desiredTroops + 3000)));
     }
     if (nation->StandingTroops < desiredTroops && nation->Treasury > 95.0 && nation->GrainStores > 45.0) {
         Int recruit = imin(1500, desiredTroops - nation->StandingTroops);
@@ -202,7 +202,7 @@ StrList RunAIDomesticPolicy(Nation *nation, WorldState *world, RNG *rng) {
         if (doc.Cavalry >= 1.10 || seq(nation->ID, "ardasha") || seq(nation->ID, "qart_melqart")) {
             cavRatio = 0.72;
         }
-        Int desiredCav = (Int)((real)maxCav * cavRatio);
+        Int desiredCav = realToInt((real)maxCav * cavRatio);
         if (nation->FastCavalry + 150 <= desiredCav) {
             Int addCav = imin(300, desiredCav - nation->FastCavalry);
             real costC, costG;
@@ -213,7 +213,7 @@ StrList RunAIDomesticPolicy(Nation *nation, WorldState *world, RNG *rng) {
         }
         if (seq(nation->ID, "ardasha") || seq(nation->ID, "solyma") || seq(nation->ID, "veldria")) {
             Int maxCh = MaxChariots(nation);
-            Int desiredCh = (Int)((real)maxCh * 0.65);
+            Int desiredCh = realToInt((real)maxCh * 0.65);
             if (nation->Chariots + 3 <= desiredCh && g->Forests > 30.0 && g->MineReserves > 20.0) {
                 Int addCh = imin(5, desiredCh - nation->Chariots);
                 if (nation->Treasury > (real)addCh * ChariotBuildCoin + 110.0 && nation->GrainStores > (real)addCh * ChariotBuildGrain + 50.0) {
@@ -236,12 +236,12 @@ StrList RunAIDomesticPolicy(Nation *nation, WorldState *world, RNG *rng) {
     bool underBlockade = blockadeSev >= 0.20;
     if (nation->IsCoastal && g->Forests > minShipForests) {
         if (underBlockade && nation->Fleet < 30 && nation->Treasury > 80.0) {
-            Int ships = imin(6, (Int)((nation->Treasury - 40.0) / 16.0));
+            Int ships = imin(6, realToInt((nation->Treasury - 40.0) / 16.0));
             if (ships > 0) {
                 BuildWarships(nation, ships, world);
             }
         } else if (doc.Naval >= 1.2 && nation->Fleet < 40 && nation->Treasury > 140.0) {
-            Int ships = imin(6, (Int)((nation->Treasury - 100.0) / 16.0));
+            Int ships = imin(6, realToInt((nation->Treasury - 100.0) / 16.0));
             if (ships > 0) {
                 BuildWarships(nation, ships, world);
             }
@@ -523,7 +523,7 @@ void ResolveAITransit(WorldState *world, Str nid, Str enemyID, Int commit, Int a
                 nation->Warlikeness >= 7 &&
                 world->Relations.get(nid, playerID) <= -5 &&
                 world->EnemiesOf(nid).len() <= 2 &&
-                commit >= imax(2000, (Int)((real)playerHome * 0.90));
+                commit >= imax(2000, realToInt((real)playerHome * 0.90));
             real forceProb = 0.30;
             if (world->Relations.get(nid, playerID) <= -25) {
                 forceProb = 0.55;
@@ -560,7 +560,7 @@ void ResolveAITransit(WorldState *world, Str nid, Str enemyID, Int commit, Int a
                 !world->IsAllied(nid, blockerID) &&
                 world->TruceYears(nid, blockerID) == 0 &&
                 world->Relations.get(nid, blockerID) <= -15 &&
-                commit >= imax(2500, (Int)((real)blocker->StandingTroops * 1.25))) {
+                commit >= imax(2500, realToInt((real)blocker->StandingTroops * 1.25))) {
                 RouteInfo bRoute = GetRouteInfo(nid, blockerID);
                 if ((!seq(bRoute.Route, "sea") || availShips >= ShipsNeeded(commit)) && rng->Float64() < 0.20) {
                     StrList allyNotes = declareAIWar(world, nid, blockerID);
@@ -608,7 +608,7 @@ LOCAL bool RunAIDiplomacyAndCampaigns_targetLess(const scoredTarget &a, const sc
 
 // RunAIDiplomacyAndCampaigns handles AI trade pacts, alliances, war declarations, campaigns, and peace treaties.
 StrList RunAIDiplomacyAndCampaigns(WorldState *world, RNG *rng, TransitPromptFn transitPrompt, EnvoyPromptFn envoyPrompt) {
-    StrList chronicleNotes;
+    StrList allNotes;
     // PORT-NOTE: Go's map[NationPair]bool and map[[2]string]bool are NationMatrix<bool> scratch
     // tables here: m[pair] is m.get(pair.a, pair.b), and m[{who, whom}] is m.get(who, whom).
     NationMatrix<bool> newlyDeclared;
@@ -646,8 +646,12 @@ StrList RunAIDiplomacyAndCampaigns(WorldState *world, RNG *rng, TransitPromptFn 
         if (neighbors.len() == 0) {
             continue;
         }
+        StrList nationNotes;
+        {
+            TmpCarry carry;
+            StrList chronicleNotes;
 
-        // 0. Envoys and agents: gifts, proposals, ransom, and covert work (see envoys.go).
+            // 0. Envoys and agents: gifts, proposals, ransom, and covert work (see envoys.go).
         List<NationPair> warsBefore = world->Wars.toList();
         StrList envoyNotes = runAIEnvoys(world, nation, neighbors, rng, envoyPrompt);
         chronicleNotes.append(envoyNotes);
@@ -832,7 +836,7 @@ StrList RunAIDiplomacyAndCampaigns(WorldState *world, RNG *rng, TransitPromptFn 
                     Int rel = world->Relations.get(nid, nb);
                     Nation *targetN = world->Nations.get(nb);
                     // Beaten three times running by this neighbour: no new war until the army can face it.
-                    Int couldLand = world->canLand(nid, nb, (Int)((real)nation->StandingTroops * 0.8), nation->Fleet);
+                    Int couldLand = world->canLand(nid, nb, realToInt((real)nation->StandingTroops * 0.8), nation->Fleet);
                     if (!ReadyToAttack(world, nation, targetN, couldLand)) {
                         continue;
                     }
@@ -960,7 +964,7 @@ StrList RunAIDiplomacyAndCampaigns(WorldState *world, RNG *rng, TransitPromptFn 
                             surpriseChance = 0.12;
                         }
                         if (canStrikeNow && rng->Float64() < surpriseChance) {
-                            Int commit = (Int)((real)availTroops * rng->Uniform(0.55, 0.78));
+                            Int commit = realToInt((real)availTroops * rng->Uniform(0.55, 0.78));
                             Int fleetCommit = 0;
                             if (seq(route.Route, "sea")) {
                                 Int carried, sent;
@@ -1066,7 +1070,7 @@ StrList RunAIDiplomacyAndCampaigns(WorldState *world, RNG *rng, TransitPromptFn 
                         marching = true;
                     }
                 }
-                Int strikeTroops = (Int)((real)world->HomeTroops(nid) * 0.85);
+                Int strikeTroops = realToInt((real)world->HomeTroops(nid) * 0.85);
                 Int strikeShips = world->FleetAtHome(nid);
                 Int strike = world->canLand(nid, enemyID, strikeTroops, strikeShips);
                 bool thinksItCanWin = strike >= 2500 && BelievesReadyToAttack(world, nation, enemy, strike, rng);
@@ -1190,7 +1194,7 @@ StrList RunAIDiplomacyAndCampaigns(WorldState *world, RNG *rng, TransitPromptFn 
                     continue;
                 }
                 Int availShips = imax(0, nation->Fleet - alreadyShips);
-                Int commit = (Int)((real)availTroops * rng->Uniform(0.55, 0.78));
+                Int commit = realToInt((real)availTroops * rng->Uniform(0.55, 0.78));
                 // A realm that has failed three times running against this enemy holds back until its
                 // soldiers are nearly as well drilled and clearly outnumber the enemy's home army; then
                 // it comes in strength.
@@ -1198,7 +1202,7 @@ StrList RunAIDiplomacyAndCampaigns(WorldState *world, RNG *rng, TransitPromptFn 
                     if (!willReengage.get(nid, enemyID)) {
                         continue;
                     }
-                    commit = (Int)((real)availTroops * 0.85);
+                    commit = realToInt((real)availTroops * 0.85);
                 }
 
                 Str effTargetID = enemyID;
@@ -1293,7 +1297,10 @@ StrList RunAIDiplomacyAndCampaigns(WorldState *world, RNG *rng, TransitPromptFn 
                 }
             }
         }
+            nationNotes = carry.out(chronicleNotes);
+        }
+        allNotes.append(nationNotes);
     }
 
-    return chronicleNotes;
+    return allNotes;
 }

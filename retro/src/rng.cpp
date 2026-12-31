@@ -1,6 +1,51 @@
 // rng.cpp - see rng.h. Follows math/rand/v2 (pcg.go, rand.go) exactly.
 #include "rng.h"
 
+#if defined(KALYRIA_COMPACT)
+// Fast 32-bit xorshift* PRNG under KALYRIA_COMPACT to avoid 128-bit software multiplies on 8086.
+void RNG::reseed(i64 seed) {
+#if defined(__TURBOC__)
+    u32 s = (u32)seed ^ 0x9E3779B9UL;
+#else
+    u32 s = (u32)((u64)seed ^ ((u64)seed >> 32)) ^ 0x9E3779B9UL;
+#endif
+    if (s == 0) s = 0x12345678UL;
+    lo = s;
+    hi = s ^ 0xA5A55A5AUL;
+}
+
+LOCAL u32 nextU32(RNG *r) {
+    u32 x = (u32)r->lo;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    r->lo = x;
+    return x * 0x2545F491UL;
+}
+
+u64 RNG::Uint64() {
+    u32 a = nextU32(this);
+#if defined(__TURBOC__)
+    return a;
+#else
+    u32 b = nextU32(this);
+    return ((u64)a << 32) | (u64)b;
+#endif
+}
+
+Int RNG::IntN(Int n) {
+    if (n <= 0) fatal("IntN: n must be positive");
+    return (Int)(nextU32(this) % (u32)n);
+}
+
+real RNG::Float64() {
+#if defined(KALYRIA_FIXED)
+    return fxRaw((long)((nextU32(this) >> 16) & 1023UL));
+#else
+    return (real)(nextU32(this) >> 8) * (1.0f / 16777216.0f);
+#endif
+}
+#else
 // mul64 is bits.Mul64: the 128-bit product of a and b.
 LOCAL void mul64(u64 a, u64 b, u64 *hi, u64 *lo) {
     u64 a0 = a & 0xffffffffUL, a1 = a >> 32;
@@ -90,8 +135,15 @@ real RNG::Float64() {
     u64 v = Uint64() << 11 >> 11;
     return (real)(i64)v / 9007199254740992.0;
 }
+#endif
 
-real RNG::Uniform(real lo_, real hi_) { return lo_ + Float64() * (hi_ - lo_); }
+real RNG::Uniform(real lo_, real hi_) {
+#if defined(KALYRIA_FIXED) && !defined(KALYRIA_FIXED_AST)
+    return lo_ + fxMul(Float64(), hi_ - lo_);
+#else
+    return lo_ + Float64() * (hi_ - lo_);
+#endif
+}
 
 Int RNG::Range(Int lo_, Int hi_) {
     if (hi_ <= lo_) return lo_;
@@ -100,16 +152,20 @@ Int RNG::Range(Int lo_, Int hi_) {
 
 int rngWeightedIndex(RNG *r, int nItems, const real *weights, int nWeights) {
     if (nItems == 0) return -1;
-    real total = 0.0;
+    real total = 0;
     int i;
     for (i = 0; i < nItems; i++) {
-        real w = 0.0;
+        real w = 0;
         if (i < nWeights && weights[i] > 0) w = weights[i];
         total += w;
     }
     if (total <= 0) return 0;
+#if defined(KALYRIA_FIXED) && !defined(KALYRIA_FIXED_AST)
+    real target = fxMul(r->Float64(), total);
+#else
     real target = r->Float64() * total;
-    real acc = 0.0;
+#endif
+    real acc = 0;
     for (i = 0; i < nItems; i++) {
         if (i < nWeights && weights[i] > 0) acc += weights[i];
         if (target < acc) return i;

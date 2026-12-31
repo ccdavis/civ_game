@@ -41,11 +41,12 @@ struct optionChoice {
 // Config configures a CLI instance.
 struct Config {
     bool UseColor;
+    bool Verbose;
     Str SaveDir;
     FILE *In;
     FILE *Out;
 
-    Config() : UseColor(false), SaveDir(""), In(0), Out(0) {}
+    Config() : UseColor(false), Verbose(true), SaveDir(""), In(0), Out(0) {}
 };
 
 // CLI runs the interactive text interface for Kalyria.
@@ -60,8 +61,9 @@ struct CLI {
     FILE *in;
     FILE *out;
     bool isTTYIn;
+    bool Verbose;
 
-    CLI() : SaveDir(""), World(0), in(0), out(0), isTTYIn(false) {}
+    CLI() : SaveDir(""), World(0), in(0), out(0), isTTYIn(false), Verbose(true) {}
 
     void outf(const char *format, ...) PRINTF_LIKE(2, 3);
     void outln(Str line);

@@ -1,8 +1,16 @@
 // core.cpp - arena, kept strings, and the string helpers of core.h.
 #include "core.h"
+#if defined(KALYRIA_EXTSTR)
+#include "strpool.h"
+#define RESOLVE(s) strResolve(s)
+#else
+#define RESOLVE(s) (s)
+#endif
 
 #include <ctype.h>
+#if !defined(KALYRIA_FIXED)
 #include <math.h>
+#endif
 
 void fatal(const char *msg) {
     if (strcmp(msg, "out of memory") == 0) memStats(stderr);
@@ -75,8 +83,25 @@ void Arena::commit(unsigned n) {
 
 void *Arena::alloc(unsigned n) {
     if (n == 0) n = 1;
+    // Align current offset before reserving for structured allocations.
+    if (head) {
+        unsigned align = (8u - (head->used & 7u)) & 7u;
+        if (head->used + align <= head->cap) {
+            head->used += align;
+            total += align;
+        }
+    }
     char *p = reserve(n);
     commit(n);
+    return p;
+}
+
+char *Arena::allocStr(unsigned n) {
+    if (n == 0) n = 1;
+    char *p = reserve(n);
+    head->used += n;
+    total += n;
+    if (total > peak) peak = total;
     return p;
 }
 
@@ -138,12 +163,58 @@ bool Arena::owns(const void *p) const {
     return false;
 }
 
-Arena g_tmp = {0, 0, 4096, 0, 0, 0};
+#if defined(KALYRIA_COMPACT)
+Arena g_tmp = {0, 0, 512, 0, 0, 0};
+#else
+Arena g_tmp = {0, 0, 2048, 0, 0, 0};
+#endif
 
 void tmpReset() { g_tmp.reset(); }
 void tmpGiveBack() { g_tmp.trim(); }
 void *tmpAlloc(unsigned n) { return g_tmp.alloc(n); }
 bool isTmp(Str s) { return g_tmp.owns(s); }
+
+void *rawListGrow(void *p, int n, int *cap, int want, unsigned elemSize) {
+    int c = *cap < 4 ? 4 : *cap * 2;
+    if (c < want) c = want;
+    void *np = tmpAlloc((unsigned)c * elemSize);
+    if (n > 0) memcpy(np, p, (size_t)n * elemSize);
+    *cap = c;
+    return np;
+}
+
+void rawListAppend(void **p, int *n, int *cap, const void *op, int on, unsigned elemSize) {
+    int want = *n + on;
+    if (want > *cap) *p = rawListGrow(*p, *n, cap, want, elemSize);
+    memcpy((char *)(*p) + (size_t)(*n) * elemSize, op, (size_t)on * elemSize);
+    *n = want;
+}
+
+void rawVecRemoveAt(void *p, int *n, int i, unsigned elemSize) {
+    int count = *n;
+    if (i < 0 || i >= count) return;
+    if (i + 1 < count) {
+        memmove((char *)p + (size_t)i * elemSize,
+                (char *)p + (size_t)(i + 1) * elemSize,
+                (size_t)(count - i - 1) * elemSize);
+    }
+    *n = count - 1;
+}
+
+void *rawHeapReserve(void *p, int *cap, int want, unsigned elemSize) {
+    int c = *cap < 4 ? 4 : *cap * 2;
+    if (c < want) c = want;
+    void *np = realloc(p, (size_t)c * elemSize);
+    if (!np) fatal("out of memory");
+    *cap = c;
+    return np;
+}
+
+int smapFind(const Str *keys, int n, Str k) {
+    for (int i = 0; i < n; i++)
+        if (keys[i] == k || strcmp(keys[i], k) == 0) return i;
+    return -1;
+}
 
 StrList TmpCarry::out(const StrList &l) {
     // The strings are copied aside, the temporaries freed, and the list made again.
@@ -168,7 +239,7 @@ StrList TmpCarry::out(const StrList &l) {
     p = aside;
     for (i = 0; i < count; i++) {
         size_t n = strlen(p) + 1;
-        char *copy = (char *)tmpAlloc((unsigned)n);
+        char *copy = g_tmp.allocStr((unsigned)n);
         memcpy(copy, p, n);
         r.push(copy);
         p += n;
@@ -186,7 +257,11 @@ struct KeepNode {
     // the text follows
 };
 
+#if defined(KALYRIA_COMPACT)
+enum { KEEP_BUCKETS = 61 };
+#else
 enum { KEEP_BUCKETS = 127 };
+#endif
 static KeepNode *g_keepTable[KEEP_BUCKETS];
 // PORT-NOTE: the table is cleared by hand on first use, and not left to start as zeros: a
 // precaution taken for the 16-bit build (set aside on the git branch retro-dos16) and kept.
@@ -198,7 +273,11 @@ LOCAL void keepTableInit() {
         g_keepTableReady = true;
     }
 }
+#if defined(KALYRIA_COMPACT)
+static Arena g_keepArena = {0, 0, 512, 0, 0, 0};
+#else
 static Arena g_keepArena = {0, 0, 2048, 0, 0, 0};
+#endif
 
 LOCAL unsigned hashStr(Str s) {
     unsigned h = 5381u;
@@ -207,15 +286,17 @@ LOCAL unsigned hashStr(Str s) {
 }
 
 Str keep(Str s) {
+    s = RESOLVE(s);
     if (s[0] == 0) return "";
     keepTableInit();
     unsigned b = hashStr(s) % KEEP_BUCKETS;
-    for (KeepNode *k = g_keepTable[b]; k; k = k->next) {
+    KeepNode *k;
+    for (k = g_keepTable[b]; k; k = k->next) {
         Str text = (Str)(k + 1);
         if (strcmp(text, s) == 0) return text;
     }
     unsigned len = (unsigned)strlen(s);
-    KeepNode *k = (KeepNode *)g_keepArena.alloc((unsigned)sizeof(KeepNode) + len + 1);
+    k = (KeepNode *)g_keepArena.alloc((unsigned)sizeof(KeepNode) + len + 1);
     memcpy(k + 1, s, len + 1);
     k->next = g_keepTable[b];
     g_keepTable[b] = k;
@@ -240,9 +321,232 @@ void memStats(FILE *f) {
 // ---------------------------------------------------------------------------------------------
 
 // One formatting buffer for the program; the result is copied out at its true length.
-enum { FMT_ROOM = 4096 };
+#if defined(KALYRIA_COMPACT)
+enum { FMT_ROOM = 768 };
+#else
+enum { FMT_ROOM = 2048 };
+#endif
 static char g_fmtBuf[FMT_ROOM];
 
+#if defined(KALYRIA_FIXED)
+// Pure integer formatter for Q21.10 fixed-point values (eliminates FP printf runtime).
+LOCAL int fmtFixed(char *out, int room, long raw, int prec, bool plus, bool space,
+                   bool left, bool zero, int width, bool trimTrail) {
+    bool neg = raw < 0;
+    unsigned long u = neg ? (unsigned long)(-(raw + 1L)) + 1UL : (unsigned long)raw;
+    unsigned long ip = u >> 10;
+    unsigned long fp = u & 1023UL;
+    if (prec < 0) prec = trimTrail ? 3 : 6;
+    if (prec > 4) prec = 4;
+    static const unsigned long pow10[5] = {1UL, 10UL, 100UL, 1000UL, 10000UL};
+    unsigned long scale = pow10[prec];
+    unsigned long fd = (fp * scale + 512UL) >> 10;
+    if (fd >= scale) {
+        fd -= scale;
+        ip++;
+    }
+    if (ip == 0 && fd == 0) neg = false;
+
+    char num[32];
+    int nl = sprintf(num, "%lu", ip);
+    if (prec > 0) {
+        num[nl++] = '.';
+        char fbuf[8];
+        int i;
+        for (i = prec - 1; i >= 0; i--) {
+            fbuf[i] = (char)('0' + (fd % 10UL));
+            fd /= 10UL;
+        }
+        memcpy(num + nl, fbuf, (size_t)prec);
+        nl += prec;
+        if (trimTrail) {
+            while (nl > 0 && num[nl - 1] == '0') nl--;
+            if (nl > 0 && num[nl - 1] == '.') nl--;
+        }
+    }
+    num[nl] = 0;
+
+    char signCh = 0;
+    if (neg) signCh = '-';
+    else if (plus) signCh = '+';
+    else if (space) signCh = ' ';
+    int blen = nl + (signCh ? 1 : 0);
+    int pad = width > blen ? width - blen : 0;
+    if (pad > 40) pad = 40;
+    int n = 0;
+    if (left) {
+        if (signCh && n < room) out[n++] = signCh;
+        int cpy = nl < room - n ? nl : room - n;
+        if (cpy > 0) { memcpy(out + n, num, (size_t)cpy); n += cpy; }
+        while (pad-- > 0 && n < room) out[n++] = ' ';
+    } else if (zero) {
+        if (signCh && n < room) out[n++] = signCh;
+        while (pad-- > 0 && n < room) out[n++] = '0';
+        int cpy = nl < room - n ? nl : room - n;
+        if (cpy > 0) { memcpy(out + n, num, (size_t)cpy); n += cpy; }
+    } else {
+        while (pad-- > 0 && n < room) out[n++] = ' ';
+        if (signCh && n < room) out[n++] = signCh;
+        int cpy = nl < room - n ? nl : room - n;
+        if (cpy > 0) { memcpy(out + n, num, (size_t)cpy); n += cpy; }
+    }
+    return n;
+}
+
+LOCAL int fmtFixedSpec(char *out, int room, const char *spec, char conv, long raw) {
+    bool left = false, plus = false, space = false, zero = false;
+    int width = 0, prec = -1;
+    const char *q = spec + 1;
+    while (*q == '-' || *q == '+' || *q == ' ' || *q == '0' || *q == '#') {
+        if (*q == '-') left = true;
+        else if (*q == '+') plus = true;
+        else if (*q == ' ') space = true;
+        else if (*q == '0') zero = true;
+        q++;
+    }
+    while (*q >= '0' && *q <= '9') { width = width * 10 + (*q - '0'); q++; }
+    if (*q == '.') {
+        q++;
+        prec = 0;
+        while (*q >= '0' && *q <= '9') { prec = prec * 10 + (*q - '0'); q++; }
+    }
+    bool trimTrail = (conv == 'g' || conv == 'G');
+    return fmtFixed(out, room, raw, prec, plus, space, left, zero, width, trimTrail);
+}
+#endif
+
+#if defined(KALYRIA_COMPACT)
+Str svfmt(const char *fmt, va_list ap) {
+    fmt = RESOLVE(fmt);
+#if !defined(KALYRIA_EXTSTR) && !defined(KALYRIA_FIXED)
+    int n = vsnprintf(g_fmtBuf, FMT_ROOM, fmt, ap);
+    if (n < 0) n = 0;
+    if (n >= FMT_ROOM) n = FMT_ROOM - 1;
+    g_fmtBuf[n] = 0;
+    char *r = g_tmp.allocStr((unsigned)n + 1);
+    memcpy(r, g_fmtBuf, (size_t)n + 1);
+    return r;
+#else
+    char *o = g_fmtBuf;
+    char *limit = g_fmtBuf + FMT_ROOM - 1;
+    const char *p = fmt;
+    while (*p && o < limit) {
+        if (*p != '%') {
+            *o++ = *p++;
+            continue;
+        }
+        p++;
+        if (*p == '%') {
+            *o++ = '%';
+            p++;
+            continue;
+        }
+        char spec[24];
+        char *sp = spec;
+        *sp++ = '%';
+        while (*p == '-' || *p == '+' || *p == ' ' || *p == '0' || *p == '#') *sp++ = *p++;
+        if (*p == '*') {
+            sp += sprintf(sp, "%d", va_arg(ap, int));
+            p++;
+        } else {
+            while (*p >= '0' && *p <= '9') *sp++ = *p++;
+        }
+        if (*p == '.') {
+            *sp++ = *p++;
+            if (*p == '*') {
+                sp += sprintf(sp, "%d", va_arg(ap, int));
+                p++;
+            } else {
+                while (*p >= '0' && *p <= '9') *sp++ = *p++;
+            }
+        }
+        bool isLong = false;
+        while (*p == 'l' || *p == 'h' || *p == 'L') {
+            if (*p == 'l') isLong = true;
+            *sp++ = *p++;
+        }
+        char conv = *p;
+        if (!conv) break;
+        p++;
+        *sp++ = conv;
+        *sp = 0;
+        int room = (int)(limit - o);
+        int n = 0;
+#if defined(__TURBOC__)
+        if (conv == 's') {
+            const char *str = va_arg(ap, const char *);
+            str = str ? RESOLVE(str) : "(null)";
+            int sl = (int)strlen(str);
+            // Parse optional width and left-align from spec (e.g. "%-13s", "%6s").
+            bool left = false;
+            int width = 0;
+            const char *q = spec + 1;
+            if (*q == '-') { left = true; q++; }
+            while (*q >= '0' && *q <= '9') { width = width * 10 + (*q - '0'); q++; }
+            int pad = width > sl ? width - sl : 0;
+            if (!left) {
+                while (pad > 0 && n < room) { o[n++] = ' '; pad--; }
+            }
+            int take = sl < (room - n) ? sl : (room - n);
+            if (take > 0) { memcpy(o + n, str, (size_t)take); n += take; }
+            if (left) {
+                while (pad > 0 && n < room) { o[n++] = ' '; pad--; }
+            }
+        } else {
+            char nb[80];
+            int nl = 0;
+            if (conv == 'd' || conv == 'i') {
+                nl = isLong ? sprintf(nb, spec, va_arg(ap, long))
+                            : sprintf(nb, spec, va_arg(ap, int));
+            } else if (conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o') {
+                nl = isLong ? sprintf(nb, spec, va_arg(ap, unsigned long))
+                            : sprintf(nb, spec, va_arg(ap, unsigned));
+            } else if (conv == 'c') {
+                nl = sprintf(nb, spec, va_arg(ap, int));
+            } else if (conv == 'f' || conv == 'F' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G') {
+#if defined(KALYRIA_FIXED)
+                nl = fmtFixedSpec(nb, (int)sizeof(nb) - 1, spec, conv, va_arg(ap, long));
+#else
+                nl = sprintf(nb, spec, va_arg(ap, double));
+#endif
+            }
+            if (nl < 0) nl = 0;
+            n = nl < room ? nl : room;
+            if (n > 0) memcpy(o, nb, (size_t)n);
+        }
+#else
+        if (conv == 's') {
+            const char *str = va_arg(ap, const char *);
+            str = str ? RESOLVE(str) : "(null)";
+            n = snprintf(o, (size_t)room + 1, spec, str);
+        } else if (conv == 'd' || conv == 'i') {
+            n = isLong ? snprintf(o, (size_t)room + 1, spec, va_arg(ap, long))
+                       : snprintf(o, (size_t)room + 1, spec, va_arg(ap, int));
+        } else if (conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o') {
+            n = isLong ? snprintf(o, (size_t)room + 1, spec, va_arg(ap, unsigned long))
+                       : snprintf(o, (size_t)room + 1, spec, va_arg(ap, unsigned));
+        } else if (conv == 'c') {
+            n = snprintf(o, (size_t)room + 1, spec, va_arg(ap, int));
+        } else if (conv == 'f' || conv == 'F' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G') {
+#if defined(KALYRIA_FIXED)
+            n = fmtFixedSpec(o, room, spec, conv, va_arg(ap, long));
+#else
+            n = snprintf(o, (size_t)room + 1, spec, va_arg(ap, double));
+#endif
+        }
+#endif
+        if (n < 0) n = 0;
+        if (n > room) n = room;
+        o += n;
+    }
+    *o = 0;
+    int total = (int)(o - g_fmtBuf);
+    char *r = g_tmp.allocStr((unsigned)total + 1);
+    memcpy(r, g_fmtBuf, (size_t)total + 1);
+    return r;
+#endif
+}
+#else
 // fixedTie formats v with prec decimals when v lies exactly half way between two such numbers,
 // rounding to the even one as Go does, and returns the length; otherwise it returns -1 and the
 // C library formats the number. (C libraries differ on exact halves: Open Watcom rounds 6.5 up
@@ -392,44 +696,48 @@ Str svfmt(const char *fmt, va_list ap) {
             n = snprintf(o, (size_t)room + 1, spec, va_arg(ap, int));
         } else if (conv == 'f' || conv == 'F') {
             real v = va_arg(ap, double);
-            // The digits are formatted without sign or padding, which are then added by hand:
-            // that way a negative number that rounds to zero keeps its sign, as in Go ("-0.0").
+            // The digits are formatted without sign or padding, which are then added directly into o:
+            // that way a negative number that rounds to zero keeps its sign, as in Go ("-0.0"),
+            // without large stack buffers.
             u64 vbits;
             memcpy(&vbits, &v, sizeof vbits);
             bool neg = (vbits >> 63) != 0 && v == v;
             real mag = neg ? -v : v;
-            char num[400];
+            char num[96];
             int p2 = prec < 0 ? 6 : prec;
-            if (fixedTie(num, mag, p2) < 0) snprintf(num, sizeof num, "%.*f", p2, mag);
-            char body[404];
-            char *b = body;
-            if (neg) *b++ = '-';
-            else if (plus) *b++ = '+';
-            else if (space) *b++ = ' ';
-            strcpy(b, num);
-            int blen = (int)strlen(body);
+            int numLen = fixedTie(num, mag, p2);
+            if (numLen < 0) numLen = snprintf(num, sizeof num, "%.*f", p2, mag);
+            if (numLen < 0) numLen = 0;
+            if (numLen >= (int)sizeof num) numLen = (int)sizeof num - 1;
+            char signCh = 0;
+            if (neg) signCh = '-';
+            else if (plus) signCh = '+';
+            else if (space) signCh = ' ';
+            int signLen = signCh ? 1 : 0;
+            int blen = signLen + numLen;
             int pad = width > blen ? width - blen : 0;
             if (pad > 80) pad = 80;
-            char padded[500];
-            char *q = padded;
+            int avail = room;
+            n = 0;
             if (left) {
-                memcpy(q, body, (size_t)blen);
-                q += blen;
-                for (int z = 0; z < pad; z++) *q++ = ' ';
+                if (signCh && n < avail) o[n++] = signCh;
+                int cpy = numLen < avail - n ? numLen : avail - n;
+                memcpy(o + n, num, (size_t)cpy);
+                n += cpy;
+                for (int z = 0; z < pad && n < avail; z++) o[n++] = ' ';
             } else if (zero) {
-                int signLen = (body[0] == '-' || body[0] == '+' || body[0] == ' ') ? 1 : 0;
-                memcpy(q, body, (size_t)signLen);
-                q += signLen;
-                for (int z = 0; z < pad; z++) *q++ = '0';
-                memcpy(q, body + signLen, (size_t)(blen - signLen));
-                q += blen - signLen;
+                if (signCh && n < avail) o[n++] = signCh;
+                for (int z = 0; z < pad && n < avail; z++) o[n++] = '0';
+                int cpy = numLen < avail - n ? numLen : avail - n;
+                memcpy(o + n, num, (size_t)cpy);
+                n += cpy;
             } else {
-                for (int z = 0; z < pad; z++) *q++ = ' ';
-                memcpy(q, body, (size_t)blen);
-                q += blen;
+                for (int z = 0; z < pad && n < avail; z++) o[n++] = ' ';
+                if (signCh && n < avail) o[n++] = signCh;
+                int cpy = numLen < avail - n ? numLen : avail - n;
+                memcpy(o + n, num, (size_t)cpy);
+                n += cpy;
             }
-            *q = 0;
-            n = snprintf(o, (size_t)room + 1, "%s", padded);
         } else if (conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G') {
             *sp++ = conv;
             *sp = 0;
@@ -444,10 +752,11 @@ Str svfmt(const char *fmt, va_list ap) {
     }
     *o = 0;
     int total = (int)(o - g_fmtBuf);
-    char *r = (char *)g_tmp.alloc((unsigned)total + 1);
+    char *r = g_tmp.allocStr((unsigned)total + 1);
     memcpy(r, g_fmtBuf, (size_t)total + 1);
     return r;
 }
+#endif
 
 Str sfmt(const char *fmt, ...) {
     va_list ap;
@@ -457,28 +766,38 @@ Str sfmt(const char *fmt, ...) {
     return s;
 }
 
-LOCAL char *tmpChars(int n) { return (char *)g_tmp.alloc((unsigned)n + 1); }
+LOCAL char *tmpChars(int n) { return g_tmp.allocStr((unsigned)n + 1); }
 
 int scmp(Str a, Str b) {
     int c = strcmp(a, b);
     return c < 0 ? -1 : (c > 0 ? 1 : 0);
 }
 
-bool scontains(Str s, Str sub) { return strstr(s, sub) != 0; }
+bool scontains(Str s, Str sub) { return strstr(RESOLVE(s), RESOLVE(sub)) != 0; }
 
-bool shasPrefix(Str s, Str prefix) { return strncmp(s, prefix, strlen(prefix)) == 0; }
+bool shasPrefix(Str s, Str prefix) {
+    s = RESOLVE(s);
+    prefix = RESOLVE(prefix);
+    return strncmp(s, prefix, strlen(prefix)) == 0;
+}
 
 bool shasSuffix(Str s, Str suffix) {
+    s = RESOLVE(s);
+    suffix = RESOLVE(suffix);
     size_t ls = strlen(s), lx = strlen(suffix);
     return lx <= ls && memcmp(s + (ls - lx), suffix, lx) == 0;
 }
 
 int sindex(Str s, Str sub) {
+    s = RESOLVE(s);
+    sub = RESOLVE(sub);
     const char *p = strstr(s, sub);
     return p ? (int)(p - s) : -1;
 }
 
 int slastIndex(Str s, Str sub) {
+    s = RESOLVE(s);
+    sub = RESOLVE(sub);
     int ls = slen(s), lx = slen(sub);
     for (int i = ls - lx; i >= 0; i--)
         if (memcmp(s + i, sub, (size_t)lx) == 0) return i;
@@ -486,6 +805,7 @@ int slastIndex(Str s, Str sub) {
 }
 
 Str ssub(Str s, int from, int to) {
+    s = RESOLVE(s);
     int n = to - from;
     if (n <= 0) return "";
     char *r = tmpChars(n);
@@ -494,9 +814,11 @@ Str ssub(Str s, int from, int to) {
     return r;
 }
 
-Str sfrom(Str s, int from) { return s + from; }
+Str sfrom(Str s, int from) { return RESOLVE(s) + from; }
 
 Str scat(Str a, Str b) {
+    a = RESOLVE(a);
+    b = RESOLVE(b);
     int la = slen(a), lb = slen(b);
     char *r = tmpChars(la + lb);
     memcpy(r, a, (size_t)la);
@@ -505,6 +827,9 @@ Str scat(Str a, Str b) {
 }
 
 Str scat3(Str a, Str b, Str c) {
+    a = RESOLVE(a);
+    b = RESOLVE(b);
+    c = RESOLVE(c);
     int la = slen(a), lb = slen(b), lc = slen(c);
     char *r = tmpChars(la + lb + lc);
     memcpy(r, a, (size_t)la);
@@ -523,6 +848,7 @@ Str srepeat(Str s, int count) {
 }
 
 Str supper(Str s) {
+    s = RESOLVE(s);
     int n = slen(s);
     char *r = tmpChars(n);
     for (int i = 0; i <= n; i++) r[i] = (char)toupper((unsigned char)s[i]);
@@ -530,6 +856,7 @@ Str supper(Str s) {
 }
 
 Str slower(Str s) {
+    s = RESOLVE(s);
     int n = slen(s);
     char *r = tmpChars(n);
     for (int i = 0; i <= n; i++) r[i] = (char)tolower((unsigned char)s[i]);
@@ -537,6 +864,7 @@ Str slower(Str s) {
 }
 
 Str scapitalize(Str s) {
+    s = RESOLVE(s);
     if (s[0] == 0) return "";
     int n = slen(s);
     char *r = tmpChars(n);
@@ -548,6 +876,7 @@ Str scapitalize(Str s) {
 LOCAL bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; }
 
 Str strimSpace(Str s) {
+    s = RESOLVE(s);
     while (isSpace(*s)) s++;
     int n = slen(s);
     while (n > 0 && isSpace(s[n - 1])) n--;
@@ -555,19 +884,31 @@ Str strimSpace(Str s) {
     return ssub(s, 0, n);
 }
 
-Str strimPrefix(Str s, Str prefix) { return shasPrefix(s, prefix) ? s + strlen(prefix) : s; }
+Str strimPrefix(Str s, Str prefix) {
+    s = RESOLVE(s);
+    prefix = RESOLVE(prefix);
+    return shasPrefix(s, prefix) ? s + strlen(prefix) : s;
+}
 
-Str strimSuffix(Str s, Str suffix) { return shasSuffix(s, suffix) ? ssub(s, 0, slen(s) - slen(suffix)) : s; }
+Str strimSuffix(Str s, Str suffix) {
+    s = RESOLVE(s);
+    suffix = RESOLVE(suffix);
+    return shasSuffix(s, suffix) ? ssub(s, 0, slen(s) - slen(suffix)) : s;
+}
 
 Str sreplaceAll(Str s, Str from, Str to) {
+    s = RESOLVE(s);
+    from = RESOLVE(from);
+    to = RESOLVE(to);
     int lf = slen(from), lt = slen(to);
     if (lf == 0) return s;
     int count = 0;
-    for (const char *p = strstr(s, from); p; p = strstr(p + lf, from)) count++;
+    const char *p;
+    for (p = strstr(s, from); p; p = strstr(p + lf, from)) count++;
     if (count == 0) return s;
     char *r = tmpChars(slen(s) + count * (lt - lf));
     char *w = r;
-    const char *p = s;
+    p = s;
     for (;;) {
         const char *hit = strstr(p, from);
         if (!hit) break;
@@ -600,6 +941,14 @@ Str fmtComma(Int n) {
 // fmtV: Go's %v for a float64 is %g with the shortest digits that read back exactly; the
 // exponent form is used when the decimal exponent is below -4 or at least 6.
 Str fmtV(real v) {
+#if defined(KALYRIA_FIXED)
+    char buf[40];
+    int n = fmtFixed(buf, (int)sizeof(buf) - 1, v, 3, false, false, false, false, 0, true);
+    buf[n] = 0;
+    return scat(buf, "");
+#elif defined(KALYRIA_COMPACT)
+    return sfmt("%g", (double)v);
+#else
     if (v != v) return "NaN";
     if (v == 0) {
         u64 b;
@@ -655,6 +1004,7 @@ Str fmtV(real v) {
         *w = 0;
     }
     return scat(out, "");
+#endif
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -671,18 +1021,23 @@ bool slContains(const StrList &l, Str s) { return slIndex(l, s) >= 0; }
 
 Str sjoin(const StrList &l, Str sep) {
     if (l.n == 0) return "";
-    int ls = slen(sep), total = 0;
-    for (int i = 0; i < l.n; i++) total += slen(l.p[i]);
+    sep = RESOLVE(sep);
+    int ls = slen(sep), total = 0, i;
+    for (i = 0; i < l.n; i++) {
+        Str p = RESOLVE(l.p[i]);
+        total += slen(p);
+    }
     total += ls * (l.n - 1);
     char *r = tmpChars(total);
     char *w = r;
-    for (int i = 0; i < l.n; i++) {
+    for (i = 0; i < l.n; i++) {
         if (i > 0) {
             memcpy(w, sep, (size_t)ls);
             w += ls;
         }
-        int n = slen(l.p[i]);
-        memcpy(w, l.p[i], (size_t)n);
+        Str p = RESOLVE(l.p[i]);
+        int n = slen(p);
+        memcpy(w, p, (size_t)n);
         w += n;
     }
     *w = 0;

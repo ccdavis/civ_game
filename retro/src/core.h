@@ -10,6 +10,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__TURBOC__)
+typedef unsigned char bool;
+enum { false = 0, true = 1 };
+inline void *operator new(size_t, void *p) { return p; }
+#else
+#include <new>
+#endif
 
 // ---------------------------------------------------------------------------------------------
 // Numbers
@@ -17,12 +24,98 @@
 
 // Int is Go's int: 64 bits on Linux, 32 bits under DOS. Always print it with %ld.
 typedef long Int;
-// real is Go's float64.
+// real is Go's float64 by default, 32-bit float under KALYRIA_COMPACT, or Q21.10 fixed-point
+// under KALYRIA_FIXED (zero FPU, zero FP runtime library).
+// Under KALYRIA_FIXED_AST (used only by clang++ in tools/mkfixed.py to type-check and lower
+// operations), real is a strict struct Fixed; in actual DOS builds (KALYRIA_FIXED), real is a
+// native 32-bit scalar `long` so 16-bit compilers keep values in DX:AX with zero wrapper bloat.
+#if defined(KALYRIA_FIXED) && defined(KALYRIA_FIXED_AST)
+enum { FX_SHIFT = 10, FX_ONE = 1024, FX_HALF = 512, FX_MASK = 1023 };
+typedef long FixedRaw;
+enum FxRawTag { FX_RAW_TAG = 0 };
+
+struct Fixed {
+    long r;
+    Fixed() : r(0) {}
+    Fixed(int v) : r((long)v << FX_SHIFT) {}
+    Fixed(long v) : r(v << FX_SHIFT) {}
+    Fixed(unsigned v) : r((long)v << FX_SHIFT) {}
+    Fixed(unsigned long v) : r((long)v << FX_SHIFT) {}
+    Fixed(long x, FxRawTag) : r(x) {}
+    long toLong() const { return r >= 0 ? (r >> FX_SHIFT) : -((-r) >> FX_SHIFT); }
+
+    Fixed operator-() const { return Fixed(-r, FX_RAW_TAG); }
+    Fixed operator+() const { return *this; }
+    Fixed &operator+=(Fixed o) { r += o.r; return *this; }
+    Fixed &operator-=(Fixed o) { r -= o.r; return *this; }
+    Fixed &operator*=(Fixed o);
+    Fixed &operator/=(Fixed o);
+};
+
+inline Fixed fxRaw(long x) { return Fixed(x, FX_RAW_TAG); }
+inline Fixed fromFixedRaw(FixedRaw x) { return Fixed(x, FX_RAW_TAG); }
+inline Int realToInt(Fixed x) { return x.toLong(); }
+inline Int fxKToHeadcount(Fixed k) {
+    if (k.r <= 0) return 0;
+    long ip = k.r >> FX_SHIFT;
+    long fp = k.r & FX_MASK;
+    return ip * 1000L + ((fp * 1000L) >> FX_SHIFT);
+}
+
+inline Fixed operator+(Fixed a, Fixed b) { return Fixed(a.r + b.r, FX_RAW_TAG); }
+inline Fixed operator-(Fixed a, Fixed b) { return Fixed(a.r - b.r, FX_RAW_TAG); }
+Fixed operator*(Fixed a, Fixed b);
+Fixed operator/(Fixed a, Fixed b);
+inline Fixed operator*(Fixed a, int n) { return Fixed(a.r * (long)n, FX_RAW_TAG); }
+inline Fixed operator*(int n, Fixed a) { return Fixed(a.r * (long)n, FX_RAW_TAG); }
+inline Fixed operator*(Fixed a, long n) { return Fixed(a.r * n, FX_RAW_TAG); }
+inline Fixed operator*(long n, Fixed a) { return Fixed(a.r * n, FX_RAW_TAG); }
+inline bool operator==(Fixed a, Fixed b) { return a.r == b.r; }
+inline bool operator!=(Fixed a, Fixed b) { return a.r != b.r; }
+inline bool operator<(Fixed a, Fixed b) { return a.r < b.r; }
+inline bool operator<=(Fixed a, Fixed b) { return a.r <= b.r; }
+inline bool operator>(Fixed a, Fixed b) { return a.r > b.r; }
+inline bool operator>=(Fixed a, Fixed b) { return a.r >= b.r; }
+
+typedef Fixed real;
+#elif defined(KALYRIA_FIXED)
+enum { FX_SHIFT = 10, FX_ONE = 1024, FX_HALF = 512, FX_MASK = 1023 };
+typedef long real;
+typedef long FixedRaw;
+
+long fxMul(long a, long b);
+long fxDiv(long a, long b);
+inline long &fxMulEq(long &a, long b) { a = fxMul(a, b); return a; }
+inline long &fxDivEq(long &a, long b) { a = fxDiv(a, b); return a; }
+#define fxRaw(x) ((long)(x))
+#define fromFixedRaw(x) ((long)(x))
+#define fxI(n) (((long)(n)) << FX_SHIFT)
+inline Int realToInt(long x) { return x >= 0 ? (x >> FX_SHIFT) : -((-x) >> FX_SHIFT); }
+inline Int fxKToHeadcount(long k) {
+    if (k <= 0) return 0;
+    long ip = k >> FX_SHIFT;
+    long fp = k & FX_MASK;
+    return ip * 1000L + ((fp * 1000L) >> FX_SHIFT);
+}
+#elif defined(KALYRIA_COMPACT)
+typedef float real;
+typedef float FixedRaw;
+inline real fromFixedRaw(FixedRaw x) { return x; }
+inline Int realToInt(real x) { return (Int)x; }
+#else
 typedef double real;
+typedef double FixedRaw;
+inline real fromFixedRaw(FixedRaw x) { return x; }
+inline Int realToInt(real x) { return (Int)x; }
+#endif
 
 #if defined(__WATCOMC__)
 typedef __int64 i64;
 typedef unsigned __int64 u64;
+typedef unsigned long u32;
+#elif defined(__TURBOC__)
+typedef long i64;
+typedef unsigned long u64;
 typedef unsigned long u32;
 #else
 typedef long long i64;
@@ -42,9 +135,23 @@ typedef unsigned int u32;
 // across the program, so that build can be taken up again.
 #define LOCAL static
 
+#if defined(__WATCOMC__) && defined(__MEDIUM__)
+#define STATIC_FAR __far
+#elif defined(__TURBOC__) && defined(__MEDIUM__)
+#define STATIC_FAR far
+#else
+#define STATIC_FAR
+#endif
+
 template <class T> inline T Min(T a, T b) { return b < a ? b : a; }
 template <class T> inline T Max(T a, T b) { return a < b ? b : a; }
 template <class T> inline T Clamp(T v, T lo, T hi) { return v < lo ? lo : (hi < v ? hi : v); }
+inline Int ClampInt(Int v, Int lo, Int hi) { return v < lo ? lo : (hi < v ? hi : v); }
+#if defined(KALYRIA_COMPACT)
+inline real Min(real a, real b) { return b < a ? b : a; }
+inline real Max(real a, real b) { return a < b ? b : a; }
+inline real Clamp(real v, real lo, real hi) { return v < lo ? lo : (hi < v ? hi : v); }
+#endif
 
 // Go's min and max over mixed int widths come up often enough to want plain overloads.
 inline Int imin(Int a, Int b) { return b < a ? b : a; }
@@ -56,9 +163,29 @@ void fatal(const char *msg);
 void overflowed(const char *kind, int capacity);
 
 // goZero gives Go's zero value for a type: T() for most, but "" for a string (never null).
-// Call it as goZero((T *)0).
+// Call it as goZero((T *)0). goZeroAt constructs the zero value in place without a stack temporary.
+// Primitive overloads are explicit because Open Watcom (C++98) leaves `new (p) T()` uninitialized
+// for scalar types.
 template <class T> inline T goZero(T *) { return T(); }
+template <class T> inline bool goEq(const T *a, const T *b) { return memcmp(a, b, sizeof(T)) == 0; }
 inline const char *goZero(const char **) { return ""; }
+#if !(defined(KALYRIA_FIXED) && !defined(KALYRIA_FIXED_AST))
+inline real goZero(real *) { return 0; }
+#endif
+inline Int goZero(Int *) { return 0; }
+inline int goZero(int *) { return 0; }
+inline bool goZero(bool *) { return false; }
+template <class T> inline void goZeroAt(T *p) { new (p) T(); }
+inline void goZeroAt(const char **p) { *p = ""; }
+#if !(defined(KALYRIA_FIXED) && !defined(KALYRIA_FIXED_AST))
+inline void goZeroAt(real *p) { *p = 0; }
+#endif
+inline void goZeroAt(Int *p) { *p = 0; }
+inline void goZeroAt(int *p) { *p = 0; }
+inline void goZeroAt(bool *p) { *p = false; }
+#if !defined(__TURBOC__)
+inline void goZeroAt(i64 *p) { *p = 0; }
+#endif
 
 // RawArr<T, N> is room for N items of T that the compiler does not construct. The containers
 // below keep their items in one, and give each item a value by assignment before it is read.
@@ -71,7 +198,9 @@ inline const char *goZero(const char **) { return ""; }
 template <class T, int N> struct RawArr {
     union {
         char bytes[N * sizeof(T)];
-        double alignReal;
+#if !defined(KALYRIA_FIXED)
+        real alignReal;
+#endif
         long alignLong;
         void *alignPtr;
     } raw;
@@ -115,6 +244,8 @@ struct Arena {
     Mark mark() const;
     void release(const Mark &m);
     void *alloc(unsigned n);
+    // allocStr allocates unaligned bytes for strings without wasting alignment padding.
+    char *allocStr(unsigned n);
     // reserve returns room for at least n bytes without taking it; commit then takes what was used.
     char *reserve(unsigned n);
     void commit(unsigned n);
@@ -140,7 +271,7 @@ void *tmpAlloc(unsigned n);
 // after the scope ends: a string that must survive is made before the scope, or kept.
 struct TmpScope {
     Arena::Mark m;
-    TmpScope() : m(g_tmp.mark()) {}
+    TmpScope() { m = g_tmp.mark(); }
     ~TmpScope() { g_tmp.release(m); }
 
   private:
@@ -189,6 +320,12 @@ Str fmtComma(Int n);
 // shares storage as copying a slice does.
 // ---------------------------------------------------------------------------------------------
 
+void *rawListGrow(void *p, int n, int *cap, int want, unsigned elemSize);
+void rawListAppend(void **p, int *n, int *cap, const void *op, int on, unsigned elemSize);
+void rawVecRemoveAt(void *p, int *n, int i, unsigned elemSize);
+void *rawHeapReserve(void *p, int *cap, int want, unsigned elemSize);
+int smapFind(const Str *keys, int n, Str k);
+
 template <class T> struct List {
     T *p;
     int n;
@@ -204,32 +341,23 @@ template <class T> struct List {
 
     void grow(int want) {
         if (want <= cap) return;
-        int c = cap < 4 ? 4 : cap * 2;
-        if (c < want) c = want;
-        T *np = (T *)tmpAlloc((unsigned)(c * sizeof(T)));
-        for (int i = 0; i < n; i++) np[i] = p[i];
-        p = np;
-        cap = c;
+        p = (T *)rawListGrow(p, n, &cap, want, (unsigned)sizeof(T));
     }
     void push(const T &v) {
         if (n == cap) grow(n + 1);
         p[n++] = v;
     }
     void append(const List<T> &o) {
-        grow(n + o.n);
-        for (int i = 0; i < o.n; i++) p[n++] = o.p[i];
+        if (o.n > 0) rawListAppend((void **)&p, &n, &cap, o.p, o.n, (unsigned)sizeof(T));
     }
     void clear() { n = 0; }
     // resize makes the list count items long; new items take T's zero value (Go: make([]T, count)).
     void resize(int count) {
         grow(count);
-        for (int i = n; i < count; i++) p[i] = goZero((T *)0);
+        for (int i = n; i < count; i++) goZeroAt(&p[i]);
         n = count;
     }
-    void removeAt(int i) {
-        for (int j = i + 1; j < n; j++) p[j - 1] = p[j];
-        n--;
-    }
+    void removeAt(int i) { rawVecRemoveAt(p, &n, i, (unsigned)sizeof(T)); }
     void insertAt(int i, const T &v) {
         grow(n + 1);
         for (int j = n; j > i; j--) p[j] = p[j - 1];
@@ -253,7 +381,7 @@ template <class T> struct List {
     }
     int indexOf(const T &v) const {
         for (int i = 0; i < n; i++)
-            if (p[i] == v) return i;
+            if (goEq((const T *)&p[i], &v)) return i;
         return -1;
     }
     bool contains(const T &v) const { return indexOf(v) >= 0; }
@@ -276,7 +404,7 @@ typedef List<Str> StrList;
 // a list's items to new room that out() then frees.
 struct TmpCarry {
     Arena::Mark m;
-    TmpCarry() : m(g_tmp.mark()) {}
+    TmpCarry() { m = g_tmp.mark(); }
     StrList out(const StrList &l);
 
   private:
@@ -287,6 +415,13 @@ struct TmpCarry {
 // listOfN copies an array into a List (for Go slice literals).
 template <class T> List<T> listOfN(const T *items, int count) {
     List<T> r;
+    r.grow(count);
+    for (int i = 0; i < count; i++) r.p[i] = items[i];
+    r.n = count;
+    return r;
+}
+inline StrList listOfN(const Str *items, int count) {
+    StrList r;
     r.grow(count);
     for (int i = 0; i < count; i++) r.p[i] = items[i];
     r.n = count;
@@ -341,6 +476,85 @@ template <class T> void sortStableCtx(T *p, int n, bool (*less)(const T &, const
 void sortStrs(StrList &l);
 
 // ---------------------------------------------------------------------------------------------
+// HeapVec<T>: a growable heap-allocated list for world structs. Holds 0 bytes on the heap when
+// empty, freeing memory in its destructor. Elements must be trivially destructible (POD-like).
+// ---------------------------------------------------------------------------------------------
+
+template <class T> struct HeapVec {
+    T *p;
+    int n;
+    int cap;
+
+    HeapVec() : p(0), n(0), cap(0) {}
+    HeapVec(const HeapVec<T> &o) : p(0), n(0), cap(0) {
+        if (o.n > 0) {
+            p = (T *)malloc((size_t)o.n * sizeof(T));
+            if (!p) fatal("out of memory");
+            for (int i = 0; i < o.n; i++) p[i] = o.p[i];
+            n = o.n;
+            cap = o.n;
+        }
+    }
+    ~HeapVec() { free(p); }
+    HeapVec<T> &operator=(const HeapVec<T> &o) {
+        if (this == &o) return *this;
+        if (o.n == 0) {
+            n = 0;
+            return *this;
+        }
+        if (o.n > cap) {
+            T *np = (T *)realloc(p, (size_t)o.n * sizeof(T));
+            if (!np) fatal("out of memory");
+            p = np;
+            cap = o.n;
+        }
+        for (int i = 0; i < o.n; i++) p[i] = o.p[i];
+        n = o.n;
+        return *this;
+    }
+
+    int len() const { return n; }
+    bool empty() const { return n == 0; }
+    T &operator[](int i) { return p[i]; }
+    const T &operator[](int i) const { return p[i]; }
+    T &last() { return p[n - 1]; }
+    void reserve(int want) {
+        if (want <= cap) return;
+        p = (T *)rawHeapReserve(p, &cap, want, (unsigned)sizeof(T));
+    }
+    void push(const T &v) {
+        if (n == cap) reserve(n + 1);
+        p[n++] = v;
+    }
+    void clear() { n = 0; }
+    void removeAt(int i) { rawVecRemoveAt(p, &n, i, (unsigned)sizeof(T)); }
+    int indexOf(const T &v) const {
+        for (int i = 0; i < n; i++)
+            if (goEq((const T *)&p[i], &v)) return i;
+        return -1;
+    }
+    bool contains(const T &v) const { return indexOf(v) >= 0; }
+    void insertAt(int i, const T &v) {
+        if (n == cap) reserve(n + 1);
+        for (int j = n; j > i; j--) p[j] = p[j - 1];
+        p[i] = v;
+        n++;
+    }
+    List<T> toList() const {
+        List<T> r;
+        r.grow(n);
+        for (int i = 0; i < n; i++) r.p[i] = p[i];
+        r.n = n;
+        return r;
+    }
+    void assign(const List<T> &l) {
+        if (l.n > cap) reserve(l.n);
+        for (int i = 0; i < l.n; i++) p[i] = l.p[i];
+        n = l.n;
+    }
+};
+
+// ---------------------------------------------------------------------------------------------
 // FixedVec<T, N>: a list with room for N items held in place, for lists kept in the world.
 // ---------------------------------------------------------------------------------------------
 
@@ -351,6 +565,7 @@ template <class T, int N> struct FixedVec {
     FixedVec() : n(0) {}
 
     int len() const { return n; }
+    int cap() const { return N; }
     bool empty() const { return n == 0; }
     bool full() const { return n >= N; }
     T &operator[](int i) { return items[i]; }
@@ -368,7 +583,7 @@ template <class T, int N> struct FixedVec {
     }
     int indexOf(const T &v) const {
         for (int i = 0; i < n; i++)
-            if (items[i] == v) return i;
+            if (goEq((const T *)&items[i], &v)) return i;
         return -1;
     }
     bool contains(const T &v) const { return indexOf(v) >= 0; }
@@ -403,13 +618,14 @@ template <class T, int N> struct FixedVec {
 // key makes the map. With the third template argument true, the map keeps its keys.
 // ---------------------------------------------------------------------------------------------
 
-template <class V, int N, bool KEEPS = false> struct SMap {
+template <class V, int N> struct SMap {
     Str keys[N];
     RawArr<V, N> vals; // only the first n are in use
     int n;
     bool made;
+    bool keeps;
 
-    SMap() : n(0), made(false) {}
+    SMap() : n(0), made(false), keeps(false) {}
 
     void make() {
         n = 0;
@@ -421,11 +637,8 @@ template <class V, int N, bool KEEPS = false> struct SMap {
     }
     bool isNil() const { return !made; }
     int len() const { return n; }
-    int find(Str k) const {
-        for (int i = 0; i < n; i++)
-            if (keys[i] == k || seq(keys[i], k)) return i;
-        return -1;
-    }
+    int cap() const { return N; }
+    int find(Str k) const { return smapFind(keys, n, k); }
     bool has(Str k) const { return find(k) >= 0; }
     // get returns the value for k, or V's zero value when k is absent, as a Go map does.
     V get(Str k) const {
@@ -439,8 +652,8 @@ template <class V, int N, bool KEEPS = false> struct SMap {
         if (i >= 0) return vals[i];
         if (n >= N) overflowed("SMap", N);
         made = true;
-        keys[n] = KEEPS ? keep(k) : k;
-        vals[n] = goZero((V *)0);
+        keys[n] = keeps ? keep(k) : k;
+        goZeroAt(&vals[n]);
         return vals[n++];
     }
     void set(Str k, const V &v) { at(k) = v; }
@@ -457,10 +670,10 @@ template <class V, int N, bool KEEPS = false> struct SMap {
 };
 
 // KMap<V, N> is an SMap that keeps (see keep) each new key, for maps stored in the world whose
-// keys are built at run time. It adds nothing of its own to SMap<V, N, true>: an earlier
-// version that overrode at() and set() was miscompiled by Open Watcom for 16-bit DOS (a build
-// now set aside on the git branch retro-dos16).
-template <class V, int N> struct KMap : SMap<V, N, true> {};
+// keys are built at run time.
+template <class V, int N> struct KMap : public SMap<V, N> {
+    KMap() { this->keeps = true; }
+};
 
 // OkMsg is Go's common (bool, string) result.
 struct OkMsg {

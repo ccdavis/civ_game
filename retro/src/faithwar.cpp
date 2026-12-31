@@ -129,7 +129,7 @@ void fifthColumn(WorldState *world, Nation *attacker, Nation *defender, Int *def
     } else if (act == 2) { // the barracks fired
         Int lost = 0;
         if (defRegulars != 0 && *defRegulars > 0) {
-            lost = imin(*defRegulars, imax(100, (Int)((real)(*defRegulars) * rng->Uniform(0.04, 0.08))));
+            lost = imin(*defRegulars, imax(100, realToInt((real)(*defRegulars) * rng->Uniform(0.04, 0.08))));
             *defRegulars -= lost;
             defender->StandingTroops = imax(0, defender->StandingTroops - lost);
             defender->RemoveTroopsProportionally(lost);

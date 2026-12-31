@@ -6,6 +6,8 @@
 #include <errno.h>
 #if defined(__WATCOMC__)
 #include <direct.h>
+#elif defined(__TURBOC__)
+#include <dir.h>
 #else
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -62,13 +64,13 @@ Str SaveWorld(WorldState *world, Str path, Str *err) {
     *err = "";
     // Written beside the old save and then moved over it, so that a failure cannot destroy it.
     int slash = slastIndex(path, "/");
-#if defined(__WATCOMC__)
+#if defined(__WATCOMC__) || defined(__TURBOC__)
     int back = slastIndex(path, "\\");
     if (back > slash) slash = back;
 #endif
     if (slash > 0) {
         Str dir = ssub(path, 0, slash);
-#if defined(__WATCOMC__)
+#if defined(__WATCOMC__) || defined(__TURBOC__)
         mkdir(dir);
 #else
         mkdir(dir, 0755);

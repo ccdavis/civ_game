@@ -89,8 +89,8 @@ void WorldState::campaignSickness(StrList *player, StrList *news) {
             laidUp = rng->Uniform(0.05, 0.18);
         }
         Int before = c->TroopsCommitted;
-        Int dead = (Int)((real)before * share * care);
-        c->unfit = (Int)((real)(before - dead) * laidUp * care);
+        Int dead = realToInt((real)before * share * care);
+        c->unfit = realToInt((real)(before - dead) * laidUp * care);
         if (dead <= 0) {
             continue;
         }
@@ -182,11 +182,11 @@ void Nation::loseToDisease(Int dead) {
 // them, as they did from Athens to the camp at Potidaea. It returns how many died.
 Int WorldState::plagueInTheRanks(Nation *n, real share) {
     int i;
-    Int dead = (Int)(goRound((real)n->StandingTroops * share));
+    Int dead = realToInt(goRound((real)n->StandingTroops * share));
     for (i = 0; i < Campaigns.len(); i++) {
         Campaign *c = Campaigns[i];
         if (seq(c->AttackerID, n->ID)) {
-            Int lost = (Int)(goRound((real)c->TroopsCommitted * share));
+            Int lost = realToInt(goRound((real)c->TroopsCommitted * share));
             c->TroopsCommitted -= lost;
             c->DeadOfSickness += lost;
         }
@@ -194,7 +194,7 @@ Int WorldState::plagueInTheRanks(Nation *n, real share) {
     for (i = 0; i < ReturningArmies.len(); i++) {
         ReturningArmy *r = &ReturningArmies[i];
         if (seq(r->NationID, n->ID)) {
-            r->Troops -= (Int)(goRound((real)r->Troops * share));
+            r->Troops -= realToInt(goRound((real)r->Troops * share));
         }
     }
     n->loseToDisease(dead);

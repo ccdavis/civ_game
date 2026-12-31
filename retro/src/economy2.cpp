@@ -3,6 +3,10 @@
 // on the git branch retro-dos16, where a file's code had to fit in 64K.)
 #include "api.h"
 
+LOCAL void runAnnualEconomyPart2(Nation *nation, WorldState *world, RNG *rng, real weatherMult, Str weatherName,
+                                 Int activeWars, Int deployedTroops, bool famine, real famineDeathsK,
+                                 real capLimit, real preOverflowNet, real popNeed, StrList &notes);
+
 // RunAnnualEconomy executes one year of Greer resource/capital flows, agriculture, coin, society, and tech.
 StrList RunAnnualEconomy(Nation *nation, WorldState *world, RNG *rng, real weatherMult, Str weatherName) {
     StrList notes;
@@ -34,7 +38,11 @@ StrList RunAnnualEconomy(Nation *nation, WorldState *world, RNG *rng, real weath
     }
     real soilDrain = estateErosion + popPressure + punitiveDrain;
     real soilRegen = 1.85 + (real)t->Agronomy * 0.38 + (g->VirginLand / 100.0) * 1.15 +
-                     (real)world->ProvinceCountsByKind(nation->ID).get("breadbasket") * 0.25;
+#if defined(KALYRIA_COMPACT)
+        (real)world->ProvinceKindCount(nation->ID, PK_BREADBASKET) * 0.25;
+#else
+        (real)world->ProvinceCountsByKind(nation->ID).get("breadbasket") * 0.25;
+#endif
     if (seq(p->LandPolicy, "fallow_restoration")) {
         soilRegen += 2.2;
         soilDrain *= 0.72;
@@ -170,7 +178,11 @@ StrList RunAnnualEconomy(Nation *nation, WorldState *world, RNG *rng, real weath
     real urbanCoin = nation->UrbanFree * (0.175 + 0.022 * (real)t->Mechanics) * (0.45 + 0.55 * nation->Monetization) * indMult * (1.0 + harborBonus) * urbanCraftMult;
     real estateCoin = nation->Slaves * nation->EstateShare * 0.115 * (0.35 + 0.65 * nation->Monetization);
     real mineCoin = (g->MineReserves / 75.0) * 42.0 * (0.5 + 0.5 * nation->Monetization) * (1.0 + roadBonus) +
-                    (real)world->ProvinceCountsByKind(nation->ID).get("mining") * 3.5;
+            #if defined(KALYRIA_COMPACT)
+        (real)world->ProvinceKindCount(nation->ID, PK_MINING) * 3.5;
+#else
+        (real)world->ProvinceCountsByKind(nation->ID).get("mining") * 3.5;
+#endif
     NationTradeFlow tradeFlow = nationTradeFlow(nation, world, weatherMult);
     real tradeCoin = tradeFlow.TotalCoin;
     real lostTradeCoin = tradeFlow.LostCoin;
@@ -378,7 +390,7 @@ StrList RunAnnualEconomy(Nation *nation, WorldState *world, RNG *rng, real weath
         nation->Stability = Clamp(nation->Stability - 4.5, 0.0, 100.0);
         nation->ArmyTraining = Clamp(nation->ArmyTraining - 4.0, 20.0, 100.0);
         if (doc.MercenaryReliance >= 0.4 && nation->StandingTroops > 0) {
-            Int deserted = imin(nation->StandingTroops, imax(100, (Int)((real)nation->StandingTroops * 0.14)));
+            Int deserted = imin(nation->StandingTroops, imax(100, realToInt((real)nation->StandingTroops * 0.14)));
             nation->StandingTroops = imax(0, nation->StandingTroops - deserted);
             nation->RemoveTroopsProportionally(deserted);
             notes.push(sfmt(
@@ -395,12 +407,12 @@ StrList RunAnnualEconomy(Nation *nation, WorldState *world, RNG *rng, real weath
     if ((famine || insolvent) && (nation->FastCavalry > 0 || nation->Chariots > 0)) {
         Int lostCav = 0;
         if (nation->FastCavalry > 0) {
-            lostCav = imin(nation->FastCavalry, imax(1, (Int)(goRound((real)nation->FastCavalry * 0.12))));
+            lostCav = imin(nation->FastCavalry, imax(1, realToInt(goRound((real)nation->FastCavalry * 0.12))));
             nation->FastCavalry -= lostCav;
         }
         Int lostCh = 0;
         if (nation->Chariots > 0) {
-            lostCh = imin(nation->Chariots, imax(1, (Int)(goRound((real)nation->Chariots * 0.15))));
+            lostCh = imin(nation->Chariots, imax(1, realToInt(goRound((real)nation->Chariots * 0.15))));
             nation->Chariots -= lostCh;
         }
         world->ReconcileCampaignForces();
@@ -422,6 +434,18 @@ StrList RunAnnualEconomy(Nation *nation, WorldState *world, RNG *rng, real weath
         }
     }
 
+    runAnnualEconomyPart2(nation, world, rng, weatherMult, weatherName, activeWars, deployedTroops,
+                          famine, famineDeathsK, capLimit, preOverflowNet, grainEst.PopNeed, notes);
+    return notes;
+}
+
+LOCAL void runAnnualEconomyPart2(Nation *nation, WorldState *world, RNG *rng, real weatherMult, Str weatherName,
+                                 Int activeWars, Int deployedTroops, bool famine, real famineDeathsK,
+                                 real capLimit, real preOverflowNet, real popNeed, StrList &notes) {
+    GreerState *g = &nation->Greer;
+    PolicyState *p = &nation->Policy;
+    TechState *t = &nation->Tech;
+
     // 5. BASIC DEMOGRAPHICS (BIRTHS & DEATHS), SOCIAL DYNAMICS, SLAVERY & MONETIZATION
     real freeBirthRate = 0.031;
     real freeDeathRate = fmax2(0.014, 0.022 - (real)t->Philosophy * 0.0012);
@@ -441,7 +465,7 @@ StrList RunAnnualEconomy(Nation *nation, WorldState *world, RNG *rng, real weath
     real abundanceBirthBoost = 0.0;
     if (!famine) {
         real fillRatio = Clamp(nation->GrainStores / fmax2(1.0, capLimit), 0.0, 1.0);
-        real surplusRatio = preOverflowNet / fmax2(20.0, grainEst.PopNeed);
+        real surplusRatio = preOverflowNet / fmax2(20.0, popNeed);
         if (surplusRatio > 0.06 || fillRatio > 0.55) {
             abundanceBirthBoost = Clamp(fmax2(0.0, surplusRatio - 0.06) * 0.028, 0.0, 0.012) +
                                   Clamp(fmax2(0.0, fillRatio - 0.55) * 0.015, 0.0, 0.006);
@@ -457,7 +481,11 @@ StrList RunAnnualEconomy(Nation *nation, WorldState *world, RNG *rng, real weath
     // further natural increase rather than exploding exponentially into sudden carrying-capacity collapse.
     real popPerProv = nation->TotalPopulation() / fmax2(1.0, (real)imax(1, nation->Provinces));
     if (popPerProv > 520.0) {
+#if defined(KALYRIA_FIXED)
+        real crowdDrag = Clamp(((popPerProv - 520.0) * 0.038) / 1000.0, 0.0, 0.018);
+#else
         real crowdDrag = Clamp((popPerProv - 520.0) * 0.000038, 0.0, 0.018);
+#endif
         freeBirthRate = fmax2(0.016, freeBirthRate - crowdDrag);
     }
     if (famine) {
@@ -469,7 +497,11 @@ StrList RunAnnualEconomy(Nation *nation, WorldState *world, RNG *rng, real weath
     }
     real slaveBirthRate = 0.020 + abundanceBirthBoost * 0.25;
     if (popPerProv > 520.0) {
+#if defined(KALYRIA_FIXED)
+        slaveBirthRate = fmax2(0.014, slaveBirthRate - Clamp(((popPerProv - 520.0) * 0.015) / 1000.0, 0.0, 0.006));
+#else
         slaveBirthRate = fmax2(0.014, slaveBirthRate - Clamp((popPerProv - 520.0) * 0.000015, 0.0, 0.006));
+#endif
     }
     real slaveDeathRate = 0.019;
     if (seq(p->SlaveryPolicy, "expand_slavery")) {
@@ -500,7 +532,11 @@ StrList RunAnnualEconomy(Nation *nation, WorldState *world, RNG *rng, real weath
             migRate += abundanceBirthBoost * 0.65;
         }
         if (ruralDensity > 240.0) {
+#if defined(KALYRIA_FIXED)
+            migRate += fmin2(0.014, ((ruralDensity - 240.0) * 0.12) / 1000.0);
+#else
             migRate += fmin2(0.014, (ruralDensity - 240.0) * 0.00012);
+#endif
         }
         if (seq(p->LandPolicy, "urban_crafts")) {
             migRate += 0.022;
@@ -777,7 +813,7 @@ StrList RunAnnualEconomy(Nation *nation, WorldState *world, RNG *rng, real weath
             } else if (c.YearsServed >= 10) {
                 mortRate = 0.025;
             }
-            Int died = imin(c.Count, (Int)(goRound((real)c.Count * mortRate)));
+            Int died = imin(c.Count, realToInt(goRound((real)c.Count * mortRate)));
             c.Count -= died;
             milDeaths += died;
             if (c.Count <= 0) {
@@ -855,7 +891,6 @@ StrList RunAnnualEconomy(Nation *nation, WorldState *world, RNG *rng, real weath
     }
 
     notes.append(RunAnnualPolitics(nation, world, rng));
-    return notes;
 }
 
 void techFieldPointers(TechState *t, Str focus, Int **out1, real **out2) {

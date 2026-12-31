@@ -18,6 +18,7 @@ struct NationPair {
     bool operator==(const NationPair &o) const { return seq(a, o.a) && seq(b, o.b); }
     bool operator!=(const NationPair &o) const { return !(*this == o); }
 };
+inline bool goEq(const NationPair *x, const NationPair *y) { return *x == *y; }
 
 // MakePair returns the pair in canonical order, holding lasting strings (safe to store).
 NationPair MakePair(Str a, Str b);
@@ -47,6 +48,32 @@ struct NationTable {
 
 // ChronicleLog is the world's Chronicle ([]string in Go): lines of history, oldest first.
 // It copies what it is given, so a temporary string may be pushed.
+// Under 16-bit Medium model (__MEDIUM__), line strings are kept in far memory (_fmalloc)
+// so a 50-year chronicle consumes almost zero DGROUP space.
+#if (defined(__WATCOMC__) || defined(__TURBOC__)) && defined(__MEDIUM__)
+#if defined(__TURBOC__)
+#define CHRON_FAR far
+#else
+#define CHRON_FAR __far
+#endif
+struct ChronicleLog {
+    char CHRON_FAR **lines;
+    int n;
+    int cap;
+
+    ChronicleLog() : lines(0), n(0), cap(0) {}
+    ~ChronicleLog() { clear(); free(lines); }
+    int len() const { return n; }
+    Str operator[](int i) const;
+    void push(Str line);
+    void deleteFront(int count);
+    void clear();
+
+  private:
+    ChronicleLog(const ChronicleLog &);
+    ChronicleLog &operator=(const ChronicleLog &);
+};
+#else
 struct ChronicleLog {
     char **lines;
     int n;
@@ -65,5 +92,6 @@ struct ChronicleLog {
     ChronicleLog(const ChronicleLog &);
     ChronicleLog &operator=(const ChronicleLog &);
 };
+#endif
 
 #endif

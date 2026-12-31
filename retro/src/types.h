@@ -70,13 +70,7 @@ struct WorksNetworkItem;
 struct WorksReport;
 struct RouteInfo;
 
-// Callbacks the front end gives the simulation. They are plain function pointers with the
-// Go signatures; a front end that needs its own state keeps it in a global.
-typedef bool (*TransitPromptFn)(Str attackerID, Str targetID, Int troops, bool canGoAround);
-typedef bool (*EnvoyPromptFn)(EnvoyProposal p);
-typedef Str (*TacticChooserFn)(BattleSideState me, BattleSideState enemy, Str terrain, Int roundNum, List<BattleRoundReport> prevReports);
-typedef void (*PreBattleBriefFn)(Str modifiersSummary, Str navalReport);
-typedef Int (*MilitiaPromptFn)(BattleEvent ev, Campaign *camp, MilitiaCapability cap);
+// Callbacks are declared below once BattleRoundReport, BattleEvent, and MilitiaCapability are defined.
 
 // internal/game/counsel.go
 struct Counsel {
@@ -657,11 +651,13 @@ struct ReligiousRequest {
 
     ReligiousRequest() : Kind(""), Title(""), Description(""), TargetNationID(""), CoinCost(0), TimberCost(0), YearsLeft(0), Accepted(false) {}
 };
+inline ReligiousRequest *goZero(ReligiousRequest **) { return 0; }
+inline void goZeroAt(ReligiousRequest **p) { *p = 0; }
 
 // internal/game/religion.go
 struct TempleState {
     Str StateReligionID; // json:"state_religion_id"
-    KMap<real, 12> FaithShares; // json:"faith_shares"
+    KMap<real, 8> FaithShares; // json:"faith_shares"
     Str PriesthoodName; // json:"priesthood_name"
     real PriesthoodInfluence; // json:"priesthood_influence"
     real PriesthoodSatisfaction; // json:"priesthood_satisfaction"
@@ -705,7 +701,7 @@ struct Nation : NationIdentity, NationTraits {
     Str DoctrineID; // json:"doctrine_id"
     Str ServiceTerm; // json:"service_term,omitempty"
     Int StandingTroops; // json:"standing_troops"
-    FixedVec<TroopCohort, 40> TroopCohorts; // json:"troop_cohorts,omitempty"
+    HeapVec<TroopCohort> TroopCohorts; // json:"troop_cohorts,omitempty"
     Int ShortTermRaisedThisYear; // json:"short_term_raised_this_year,omitempty"
     Int LastShortTermMustered; // json:"last_short_term_mustered,omitempty"
     Int LastCareerRetired; // json:"last_career_retired,omitempty"
@@ -720,7 +716,7 @@ struct Nation : NationIdentity, NationTraits {
     NationMap<Int> PeaceRefusedUntil; // json:"peace_refused_until,omitempty"
     WarDesign *Design;      // 0 when none; points at DesignStore when set // json:"design,omitempty"
     WarDesign DesignStore;
-    KMap<Int, 24> EnvoyMemory; // json:"envoy_memory,omitempty"
+    KMap<Int, 12> EnvoyMemory; // json:"envoy_memory,omitempty"
     real Fortifications; // json:"fortifications"
     ::General General; // json:"general"
     ::Deputy Deputy; // json:"deputy"
@@ -730,7 +726,7 @@ struct Nation : NationIdentity, NationTraits {
     real SlaveUnrest; // json:"slave_unrest"
     real AssimilationUnrest; // json:"assimilation_unrest,omitempty"
     real Prestige; // json:"prestige"
-    FixedVec<CaptiveCohort, 64> Captives; // json:"captives,omitempty"
+    HeapVec<CaptiveCohort> Captives; // json:"captives,omitempty"
     GreerState Greer; // json:"greer"
     TechState Tech; // json:"tech"
     PolicyState Policy; // json:"policy"
@@ -794,6 +790,38 @@ struct MilitiaCapability {
     MilitiaCapability() : MaxPopFraction(0), ScopePopK(0), MaxTroops(0), Training(0), Effectiveness(0), Objective(""), Summary("") {}
 };
 
+// Callbacks the front end gives the simulation.
+typedef bool (*TransitPromptFn)(Str attackerID, Str targetID, Int troops, bool canGoAround);
+typedef bool (*EnvoyPromptFn)(EnvoyProposal p);
+typedef Str (*TacticChooserFn)(BattleSideState me, BattleSideState enemy, Str terrain, Int roundNum, List<BattleRoundReport> prevReports);
+typedef void (*PreBattleBriefFn)(Str modifiersSummary, Str navalReport);
+typedef Int (*MilitiaPromptFn)(BattleEvent ev, Campaign *camp, MilitiaCapability cap);
+
+// Province specialty kind indices for O(1) cached counts under KALYRIA_COMPACT.
+enum {
+    PK_BREADBASKET = 0,
+    PK_PORT = 1,
+    PK_MINING = 2,
+    PK_TIMBER = 3,
+    PK_FORTRESS = 4,
+    PK_STEPPE = 5,
+    PK_COUNT = 6
+};
+
+// internal/game/provinces.go
+struct ProvinceSpec {
+    Str ID;
+    Str Name;
+    Str Kind;
+    Str InitialOwner;
+    bool IsCapital;
+    FixedVec<Str, 10> Neighbors;
+
+    ProvinceSpec() : ID(""), Name(""), Kind(""), InitialOwner(""), IsCapital(false) {}
+
+    Str landmass() const; // provinces.go
+};
+
 // internal/game/models.go
 struct Tribute {
     Str Overlord; // json:"overlord"
@@ -812,29 +840,28 @@ struct WorldState {
     Int ClimateYearsLeft; // json:"climate_years_left"
     NationTable Nations; // json:"nations"
     NationMatrix<Int> Relations; // json:"relations"
-    FixedVec<NationPair, 21> Wars; // json:"wars"
-    FixedVec<NationPair, 21> TradePacts; // json:"trade_pacts"
-    FixedVec<NationPair, 21> Alliances; // json:"alliances"
+    HeapVec<NationPair> Wars; // json:"wars"
+    HeapVec<NationPair> TradePacts; // json:"trade_pacts"
+    HeapVec<NationPair> Alliances; // json:"alliances"
     NationMap<Tribute> Tributes; // json:"tributes"
-    KMap<Int, 24> Truces; // json:"truces"
-    KMap<Int, 24> UnderminedAlliances; // json:"undermined_alliances"
+    KMap<Int, 16> Truces; // json:"truces"
+    KMap<Int, 16> UnderminedAlliances; // json:"undermined_alliances"
     NationMatrix<Int> MilitaryPrisoners; // json:"military_prisoners"
     NationMatrix<real> CivilianCaptives; // json:"civilian_captives"
     NationMatrix<Int> CapturedPriests; // json:"captured_priests,omitempty"
     KMap<Str, 32> ProvinceOwners; // json:"province_owners,omitempty"
-    FixedVec<Str, 64> TurnActionsUsed; // json:"turn_actions_used"
-    FixedVec<Campaign *, 32> Campaigns; // json:"campaigns"
-    RawArr<Campaign, 48> campaignPool; // storage for campaigns; see allocCampaign
-    bool campaignPoolUsed[48];
+    HeapVec<Str> TurnActionsUsed; // json:"turn_actions_used"
+    HeapVec<Campaign *> Campaigns; // json:"campaigns"
+    HeapVec<Campaign *> ownedCampaigns; // owns all allocated campaigns; freed by sweepCampaigns / ~WorldState
     ChronicleLog Chronicle; // json:"chronicle"
     i64 RNGSeed; // json:"rng_seed"
     Int NextCampaignNum; // json:"next_campaign_num"
     bool GameOver; // json:"game_over"
     bool EndlessMode; // json:"endless_mode"
     Int DeputyYear; // json:"deputy_year,omitempty"
-    FixedVec<Str, 40> DeputyLetter; // json:"deputy_letter,omitempty"
+    HeapVec<Str> DeputyLetter; // json:"deputy_letter,omitempty"
     Int RulesVersion; // json:"rules_version,omitempty"
-    FixedVec<ReturningArmy, 32> ReturningArmies; // json:"returning_armies,omitempty"
+    HeapVec<ReturningArmy> ReturningArmies; // json:"returning_armies,omitempty"
     NationMap<Int> seasonGarrison;
     NationMap<Int> seasonFleet;
     NationMap<Int> seasonCavalry;
@@ -842,11 +869,22 @@ struct WorldState {
     NationMap<real> tributePaid;
     NationMap<real> unfitAtHome;
     Int tributeYear;
-    NationMap<NationTradeFlow> annualTrade;
+    NationMap<NationTradeFlow> *annualTrade;
+#if defined(KALYRIA_COMPACT)
+    unsigned char provKindCache[NATION_COUNT][PK_COUNT];
+    bool provCacheDirty;
+#endif
 
-    WorldState() : Year(0), MaxYears(0), PlayerID(""), RulerName(""), ClimatePhase(""), ClimateYearsLeft(0), RNGSeed(0), NextCampaignNum(0), GameOver(false), EndlessMode(false), DeputyYear(0), RulesVersion(0), tributeYear(0) {
-        for (int i = 0; i < 48; i++) campaignPoolUsed[i] = false;
-    }
+#if defined(KALYRIA_COMPACT)
+    WorldState() : Year(0), MaxYears(0), PlayerID(""), RulerName(""), ClimatePhase(""), ClimateYearsLeft(0), RNGSeed(0), NextCampaignNum(0), GameOver(false), EndlessMode(false), DeputyYear(0), RulesVersion(0), tributeYear(0), annualTrade(0), provCacheDirty(true) {}
+#else
+    WorldState() : Year(0), MaxYears(0), PlayerID(""), RulerName(""), ClimatePhase(""), ClimateYearsLeft(0), RNGSeed(0), NextCampaignNum(0), GameOver(false), EndlessMode(false), DeputyYear(0), RulesVersion(0), tributeYear(0), annualTrade(0) {}
+#endif
+    ~WorldState();
+#if defined(KALYRIA_COMPACT)
+    void InvalidateProvCache() { provCacheDirty = true; }
+    Int ProvinceKindCount(Str nationID, int kindIdx); // provinces.cpp
+#endif
 
     void PrepareAnnualTrade(const NationMap<real> &weatherMap); // economy.go
     void ClearAnnualTrade(); // economy.go
@@ -949,20 +987,6 @@ struct ReturnedPrisoners {
     Int PriestsToB;
 
     ReturnedPrisoners() : MilToA(0), MilToAArm(0), MilToACiv(0), MilToB(0), MilToBArm(0), MilToBCiv(0), CivToA(0), CivToB(0), PriestsToA(0), PriestsToB(0) {}
-};
-
-// internal/game/provinces.go
-struct ProvinceSpec {
-    Str ID;
-    Str Name;
-    Str Kind;
-    Str InitialOwner;
-    bool IsCapital;
-    FixedVec<Str, 10> Neighbors;
-
-    ProvinceSpec() : ID(""), Name(""), Kind(""), InitialOwner(""), IsCapital(false) {}
-
-    Str landmass() const; // provinces.go
 };
 
 // internal/game/religion.go

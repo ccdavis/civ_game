@@ -16,201 +16,127 @@ const Str DoctrineOrder[DOCTRINE_COUNT] = {
 // PORT-NOTE: the Go map literal is a table filled on first use, in DoctrineOrder order;
 // Doctrines(id) is Doctrines[id] (a zero-valued doctrine when absent) and HasDoctrine(id) is the
 // presence test.
+struct DocInit {
+    Str id, name, insp, org, desc, strengths, weaknesses;
+    FixedRaw heavy, light, cav, naval, siege, standRatio, merc, coinK, grainK, train;
+    Int reformYears;
+    FixedRaw reformCost;
+    Str tbKey[4];
+    FixedRaw tbVal[4];
+};
+
 LOCAL const MilitaryDoctrine *doctrineTable() {
-    // PORT-NOTE: a RawArr, not an array (see RawArr in core.h).
+    static const DocInit STATIC_FAR init[DOCTRINE_COUNT] = {
+        {
+            "athenian", "Civic Hoplite & Trireme Fleet (Athenian)", "Classical Athens",
+            "Citizen Hoplite Levy & Paid Oarsmen",
+            "A citizen levy of bronze-clad spearmen backed by swift trireme squadrons and walled harbors. "
+            "Master of the sea lanes and sudden descents upon a hostile coast, "
+            "it fields few horsemen and depends ashore upon husbandmen who must return to their harvests.",
+            "Mastery at sea, swift coastal raids, stout harbor defenses, and modest peacetime land upkeep.",
+            "Thin cavalry on open plains; citizen levies chafe when campaigns drag past the harvest.",
+            1.05, 0.95, 0.70, 1.45, 1.00, 0.35, 0.15, 8.5, 1.8, 68.0, 5, 260.0,
+            {"coastal", "hills", "plain", 0}, {0.25, 0.05, -0.05, 0},
+        },
+        {
+            "spartan", "Warrior-Caste Phalanx (Spartan)", "Classical Sparta",
+            "Sworn Brotherhood of Heavy Spearmen",
+            "A sworn brotherhood bred from boyhood to war and drilled into an unbroken wall of bronze shields. "
+            "Peerless in close battle and narrow defiles, it is ever straitened for citizen numbers, "
+            "ships, and horse, since its warriors live off the labor of bound helots at home.",
+            "Unmatched discipline and nerve in the heavy line; formidable in defiles and pitched battle.",
+            "Scant citizen reserves, weak fleet and siegecraft, few horsemen, and grave peril at home when the army marches afar.",
+            1.48, 0.75, 0.55, 0.55, 0.75, 0.80, 0.05, 6.0, 2.4, 90.0, 7, 320.0,
+            {"pass", "river", "plain", "siege"}, {0.30, 0.15, 0.10, -0.15},
+        },
+        {
+            "roman", "Manipular Citizen-Levy & Engineers (Roman)", "Mid-to-Late Roman Republic",
+            "Citizen Cohorts & Camp Engineers",
+            "Supple lines of heavy infantry drawn from freeholding farmers, schooled as thoroughly with pick and spade "
+            "as with javelin and sword. Though lacking the dash of eastern horsemen, these cohorts fortify every camp, "
+            "press sieges methodically, and endure long wars that break flashier hosts.",
+            "Steady on every ground, masterful in siegeworks and entrenched camps, and sustained by deep citizen reserves.",
+            "Modest cavalry; its recruiting base withers if great latifundia estates swallow the freeholding peasantry.",
+            1.28, 1.05, 0.85, 0.85, 1.35, 0.45, 0.05, 7.5, 2.1, 78.0, 6, 280.0,
+            {"hills", "siege", "river", "plain"}, {0.20, 0.25, 0.10, 0.08},
+        },
+        {
+            "carthaginian", "Mercenary & Naval Combine (Carthaginian)", "Carthage",
+            "Sacred Citizen Band, Hired Auxiliaries & War Fleet",
+            "A rich seafaring armament uniting a great fleet of war-galleys with hired companies from every shore: "
+            "steppe horsemen, island slingers, veteran spearmen, and war beasts. "
+            "So long as silver flows from the counting-houses it strikes hard, but an empty chest turns its own camps mutinous.",
+            "Supple combined arms and formidable sea power that spare citizen husbandmen from the ranks.",
+            "Costly in coin; hired companies waver or mutiny when pay falls into arrears or the coinage is debased.",
+            1.00, 1.20, 1.25, 1.40, 1.10, 0.55, 0.70, 12.5, 1.9, 72.0, 5, 300.0,
+            {"coastal", "plain", "hills", 0}, {0.22, 0.15, 0.05, 0},
+        },
+        {
+            "persian", "Imperial Cavalry & Provincial Levies (Persian)", "Achaemenid Persia",
+            "Standing Royal Guard, Noble Cavalry & Satrapal Levies",
+            "A vast imperial host built around an armored royal guard, clouds of horse-archers, "
+            "noble lancers, and the levies of many provinces. On wide plains it sweeps lesser armies from the field, "
+            "though its baggage trains are heavy to feed and its multitudes crowd awkwardly in narrow mountain passes.",
+            "Commanding cavalry and archery, deep provincial levies, and ample engineers for a siege.",
+            "Cramped and vulnerable in mountain passes; demands heavy stores of grain and coin to keep the field.",
+            0.92, 1.22, 1.45, 0.95, 1.12, 0.50, 0.25, 9.5, 2.3, 66.0, 6, 310.0,
+            {"plain", "river", "pass", 0}, {0.28, 0.05, -0.18, 0},
+        },
+        {
+            "macedonian", "Pike Phalanx & Companion Cavalry (Macedonian)", "Philip II & Alexander",
+            "Standing Pike Phalanx & Noble Companion Horse",
+            "A standing royal army drilled to fight as hammer and anvil: dense syntagmata of long pikes pin the enemy line "
+            "while heavy companion cavalry drive home the decisive blow. Costly to maintain and slow to school, "
+            "it is unmatched in a set-piece battle on open ground.",
+            "Deadly concert of pike and heavy horse, seasoned regular ranks, and formidable siege engines.",
+            "Heavy standing outlay in silver, long years required to train, and only a modest war fleet.",
+            1.32, 1.00, 1.35, 0.75, 1.22, 0.75, 0.20, 11.0, 2.2, 84.0, 7, 350.0,
+            {"plain", "river", "hills", 0}, {0.22, 0.12, -0.05, 0},
+        },
+        {
+            "frontier", "Frontier Militia & Forest Skirmishers", "Thracian / Samnite / Highland Confederacies",
+            "Clan Warbands, Woodsmen & Highland Skirmishers",
+            "Hardy clan warbands, bowmen, and javelineers who know every timbered ridge, hollow road, and river ford. "
+            "Light upon the treasury and ruinous to invaders in broken country, "
+            "they lack the weight of armor to stand before a heavy phalanx on level ground.",
+            "Lightest upkeep of all traditions, deadly in hills, woods, and passes, and sparing of the harvest.",
+            "Ill-suited to pitched battle on open plains or the slow reduction of walled cities.",
+            0.80, 1.35, 0.95, 0.65, 0.70, 0.20, 0.05, 4.5, 1.5, 62.0, 4, 190.0,
+            {"hills", "pass", "river", "plain"}, {0.28, 0.22, 0.15, -0.15},
+        },
+    };
     static RawArr<MilitaryDoctrine, DOCTRINE_COUNT> table;
     static bool filled = false;
-    if (filled) {
-        return table.ptr();
-    }
+    if (filled) return table.ptr();
     filled = true;
-    for (int z = 0; z < DOCTRINE_COUNT; z++) table[z] = MilitaryDoctrine();
-    MilitaryDoctrine *d;
-
-    d = &table[0]; // "athenian"
-    d->ID = "athenian";
-    d->Name = "Civic Hoplite & Trireme Fleet (Athenian)";
-    d->HistoricalInspiration = "Classical Athens";
-    d->Organization = "Citizen Hoplite Levy & Paid Oarsmen";
-    d->Description = "A citizen levy of bronze-clad spearmen backed by swift trireme squadrons and walled harbors. "
-                     "Master of the sea lanes and sudden descents upon a hostile coast, "
-                     "it fields few horsemen and depends ashore upon husbandmen who must return to their harvests.";
-    d->HeavyInfantry = 1.05;
-    d->LightInfantry = 0.95;
-    d->Cavalry = 0.70;
-    d->Naval = 1.45;
-    d->Siege = 1.00;
-    d->StandingRatio = 0.35;
-    d->MercenaryReliance = 0.15;
-    d->UpkeepCoinPerK = 8.5;
-    d->UpkeepGrainPerK = 1.8;
-    d->TrainingBase = 68.0;
-    d->TerrainBonuses.set("coastal", 0.25);
-    d->TerrainBonuses.set("hills", 0.05);
-    d->TerrainBonuses.set("plain", -0.05);
-    d->ReformYears = 5;
-    d->ReformCostCoin = 260.0;
-    d->Strengths = "Mastery at sea, swift coastal raids, stout harbor defenses, and modest peacetime land upkeep.";
-    d->Weaknesses = "Thin cavalry on open plains; citizen levies chafe when campaigns drag past the harvest.";
-
-    d = &table[1]; // "spartan"
-    d->ID = "spartan";
-    d->Name = "Warrior-Caste Phalanx (Spartan)";
-    d->HistoricalInspiration = "Classical Sparta";
-    d->Organization = "Sworn Brotherhood of Heavy Spearmen";
-    d->Description = "A sworn brotherhood bred from boyhood to war and drilled into an unbroken wall of bronze shields. "
-                     "Peerless in close battle and narrow defiles, it is ever straitened for citizen numbers, "
-                     "ships, and horse, since its warriors live off the labor of bound helots at home.";
-    d->HeavyInfantry = 1.48;
-    d->LightInfantry = 0.75;
-    d->Cavalry = 0.55;
-    d->Naval = 0.55;
-    d->Siege = 0.75;
-    d->StandingRatio = 0.80;
-    d->MercenaryReliance = 0.05;
-    d->UpkeepCoinPerK = 6.0;
-    d->UpkeepGrainPerK = 2.4;
-    d->TrainingBase = 90.0;
-    d->TerrainBonuses.set("pass", 0.30);
-    d->TerrainBonuses.set("river", 0.15);
-    d->TerrainBonuses.set("plain", 0.10);
-    d->TerrainBonuses.set("siege", -0.15);
-    d->ReformYears = 7;
-    d->ReformCostCoin = 320.0;
-    d->Strengths = "Unmatched discipline and nerve in the heavy line; formidable in defiles and pitched battle.";
-    d->Weaknesses = "Scant citizen reserves, weak fleet and siegecraft, few horsemen, and grave peril at home when the army marches afar.";
-
-    d = &table[2]; // "roman"
-    d->ID = "roman";
-    d->Name = "Manipular Citizen-Levy & Engineers (Roman)";
-    d->HistoricalInspiration = "Mid-to-Late Roman Republic";
-    d->Organization = "Citizen Cohorts & Camp Engineers";
-    d->Description = "Supple lines of heavy infantry drawn from freeholding farmers, schooled as thoroughly with pick and spade "
-                     "as with javelin and sword. Though lacking the dash of eastern horsemen, these cohorts fortify every camp, "
-                     "press sieges methodically, and endure long wars that break flashier hosts.";
-    d->HeavyInfantry = 1.28;
-    d->LightInfantry = 1.05;
-    d->Cavalry = 0.85;
-    d->Naval = 0.85;
-    d->Siege = 1.35;
-    d->StandingRatio = 0.45;
-    d->MercenaryReliance = 0.05;
-    d->UpkeepCoinPerK = 7.5;
-    d->UpkeepGrainPerK = 2.1;
-    d->TrainingBase = 78.0;
-    d->TerrainBonuses.set("hills", 0.20);
-    d->TerrainBonuses.set("siege", 0.25);
-    d->TerrainBonuses.set("river", 0.10);
-    d->TerrainBonuses.set("plain", 0.08);
-    d->ReformYears = 6;
-    d->ReformCostCoin = 280.0;
-    d->Strengths = "Steady on every ground, masterful in siegeworks and entrenched camps, and sustained by deep citizen reserves.";
-    d->Weaknesses = "Modest cavalry; its recruiting base withers if great latifundia estates swallow the freeholding peasantry.";
-
-    d = &table[3]; // "carthaginian"
-    d->ID = "carthaginian";
-    d->Name = "Mercenary & Naval Combine (Carthaginian)";
-    d->HistoricalInspiration = "Carthage";
-    d->Organization = "Sacred Citizen Band, Hired Auxiliaries & War Fleet";
-    d->Description = "A rich seafaring armament uniting a great fleet of war-galleys with hired companies from every shore: "
-                     "steppe horsemen, island slingers, veteran spearmen, and war beasts. "
-                     "So long as silver flows from the counting-houses it strikes hard, but an empty chest turns its own camps mutinous.";
-    d->HeavyInfantry = 1.00;
-    d->LightInfantry = 1.20;
-    d->Cavalry = 1.25;
-    d->Naval = 1.40;
-    d->Siege = 1.10;
-    d->StandingRatio = 0.55;
-    d->MercenaryReliance = 0.70;
-    d->UpkeepCoinPerK = 12.5;
-    d->UpkeepGrainPerK = 1.9;
-    d->TrainingBase = 72.0;
-    d->TerrainBonuses.set("coastal", 0.22);
-    d->TerrainBonuses.set("plain", 0.15);
-    d->TerrainBonuses.set("hills", 0.05);
-    d->ReformYears = 5;
-    d->ReformCostCoin = 300.0;
-    d->Strengths = "Supple combined arms and formidable sea power that spare citizen husbandmen from the ranks.";
-    d->Weaknesses = "Costly in coin; hired companies waver or mutiny when pay falls into arrears or the coinage is debased.";
-
-    d = &table[4]; // "persian"
-    d->ID = "persian";
-    d->Name = "Imperial Cavalry & Provincial Levies (Persian)";
-    d->HistoricalInspiration = "Achaemenid Persia";
-    d->Organization = "Standing Royal Guard, Noble Cavalry & Satrapal Levies";
-    d->Description = "A vast imperial host built around an armored royal guard, clouds of horse-archers, "
-                     "noble lancers, and the levies of many provinces. On wide plains it sweeps lesser armies from the field, "
-                     "though its baggage trains are heavy to feed and its multitudes crowd awkwardly in narrow mountain passes.";
-    d->HeavyInfantry = 0.92;
-    d->LightInfantry = 1.22;
-    d->Cavalry = 1.45;
-    d->Naval = 0.95;
-    d->Siege = 1.12;
-    d->StandingRatio = 0.50;
-    d->MercenaryReliance = 0.25;
-    d->UpkeepCoinPerK = 9.5;
-    d->UpkeepGrainPerK = 2.3;
-    d->TrainingBase = 66.0;
-    d->TerrainBonuses.set("plain", 0.28);
-    d->TerrainBonuses.set("river", 0.05);
-    d->TerrainBonuses.set("pass", -0.18);
-    d->ReformYears = 6;
-    d->ReformCostCoin = 310.0;
-    d->Strengths = "Commanding cavalry and archery, deep provincial levies, and ample engineers for a siege.";
-    d->Weaknesses = "Cramped and vulnerable in mountain passes; demands heavy stores of grain and coin to keep the field.";
-
-    d = &table[5]; // "macedonian"
-    d->ID = "macedonian";
-    d->Name = "Pike Phalanx & Companion Cavalry (Macedonian)";
-    d->HistoricalInspiration = "Philip II & Alexander";
-    d->Organization = "Standing Pike Phalanx & Noble Companion Horse";
-    d->Description = "A standing royal army drilled to fight as hammer and anvil: dense syntagmata of long pikes pin the enemy line "
-                     "while heavy companion cavalry drive home the decisive blow. Costly to maintain and slow to school, "
-                     "it is unmatched in a set-piece battle on open ground.";
-    d->HeavyInfantry = 1.32;
-    d->LightInfantry = 1.00;
-    d->Cavalry = 1.35;
-    d->Naval = 0.75;
-    d->Siege = 1.22;
-    d->StandingRatio = 0.75;
-    d->MercenaryReliance = 0.20;
-    d->UpkeepCoinPerK = 11.0;
-    d->UpkeepGrainPerK = 2.2;
-    d->TrainingBase = 84.0;
-    d->TerrainBonuses.set("plain", 0.22);
-    d->TerrainBonuses.set("river", 0.12);
-    d->TerrainBonuses.set("hills", -0.05);
-    d->ReformYears = 7;
-    d->ReformCostCoin = 350.0;
-    d->Strengths = "Deadly concert of pike and heavy horse, seasoned regular ranks, and formidable siege engines.";
-    d->Weaknesses = "Heavy standing outlay in silver, long years required to train, and only a modest war fleet.";
-
-    d = &table[6]; // "frontier"
-    d->ID = "frontier";
-    d->Name = "Frontier Militia & Forest Skirmishers";
-    d->HistoricalInspiration = "Thracian / Samnite / Highland Confederacies";
-    d->Organization = "Clan Warbands, Woodsmen & Highland Skirmishers";
-    d->Description = "Hardy clan warbands, bowmen, and javelineers who know every timbered ridge, hollow road, and river ford. "
-                     "Light upon the treasury and ruinous to invaders in broken country, "
-                     "they lack the weight of armor to stand before a heavy phalanx on level ground.";
-    d->HeavyInfantry = 0.80;
-    d->LightInfantry = 1.35;
-    d->Cavalry = 0.95;
-    d->Naval = 0.65;
-    d->Siege = 0.70;
-    d->StandingRatio = 0.20;
-    d->MercenaryReliance = 0.05;
-    d->UpkeepCoinPerK = 4.5;
-    d->UpkeepGrainPerK = 1.5;
-    d->TrainingBase = 62.0;
-    d->TerrainBonuses.set("hills", 0.28);
-    d->TerrainBonuses.set("pass", 0.22);
-    d->TerrainBonuses.set("river", 0.15);
-    d->TerrainBonuses.set("plain", -0.15);
-    d->ReformYears = 4;
-    d->ReformCostCoin = 190.0;
-    d->Strengths = "Lightest upkeep of all traditions, deadly in hills, woods, and passes, and sparing of the harvest.";
-    d->Weaknesses = "Ill-suited to pitched battle on open plains or the slow reduction of walled cities.";
+    for (int i = 0; i < DOCTRINE_COUNT; i++) {
+        table[i] = MilitaryDoctrine();
+        MilitaryDoctrine *d = &table[i];
+        const DocInit STATIC_FAR &s = init[i];
+        d->ID = s.id;
+        d->Name = s.name;
+        d->HistoricalInspiration = s.insp;
+        d->Organization = s.org;
+        d->Description = s.desc;
+        d->Strengths = s.strengths;
+        d->Weaknesses = s.weaknesses;
+        d->HeavyInfantry = fromFixedRaw(s.heavy);
+        d->LightInfantry = fromFixedRaw(s.light);
+        d->Cavalry = fromFixedRaw(s.cav);
+        d->Naval = fromFixedRaw(s.naval);
+        d->Siege = fromFixedRaw(s.siege);
+        d->StandingRatio = fromFixedRaw(s.standRatio);
+        d->MercenaryReliance = fromFixedRaw(s.merc);
+        d->UpkeepCoinPerK = fromFixedRaw(s.coinK);
+        d->UpkeepGrainPerK = fromFixedRaw(s.grainK);
+        d->TrainingBase = fromFixedRaw(s.train);
+        d->ReformYears = s.reformYears;
+        d->ReformCostCoin = fromFixedRaw(s.reformCost);
+        for (int j = 0; j < 4 && s.tbKey[j]; j++) {
+            real tv = fromFixedRaw(s.tbVal[j]);
+            d->TerrainBonuses.set(s.tbKey[j], tv);
+        }
+    }
     return table.ptr();
 }
 
@@ -239,94 +165,69 @@ bool HasDoctrine(Str id) {
 
 // Geography maps each realm to its direct neighbors and route metadata. A bordering realm, or one
 // a single voyage away, is reached and fought within the year (Distance 1); see marches.go.
-// PORT-NOTE: the Go map of maps is a table indexed by each realm's place in NationOrder, filled
-// on first use. Geography(src, dst) is the entry Geography[src][dst], or 0 when there is none;
-// HasGeography(src) says whether Geography[src] exists.
-struct geographyTable {
-    // PORT-NOTE: a RawArr, not an array (see RawArr in core.h); entry [i][j] is at i * NATION_COUNT + j.
-    RawArr<RouteInfo, NATION_COUNT * NATION_COUNT> routes;
-    bool present[NATION_COUNT][NATION_COUNT];
-    bool hasSrc[NATION_COUNT];
-
-    geographyTable() {
-        for (int i = 0; i < NATION_COUNT; i++) {
-            hasSrc[i] = false;
-            for (int j = 0; j < NATION_COUNT; j++) {
-                present[i][j] = false;
-                routes[i * NATION_COUNT + j] = RouteInfo();
-            }
-        }
-    }
+// PORT-NOTE: stored in FAR_CONST (GeoInit) and copied into a single RouteInfo on lookup so that
+// 49 RouteInfo structs (~1.2 KB) do not occupy DGROUP BSS on 16-bit targets.
+struct GeoInit {
+    Str src, dst;
+    Int dist;
+    Str terrain, route;
+    bool sea;
 };
 
-LOCAL void geographySet(geographyTable *g, Str src, Str dst, Int distance, Str terrain, Str route, bool needsSea) {
-    int i = nationIndex(src);
-    int j = nationIndex(dst);
-    RouteInfo *r = &g->routes[i * NATION_COUNT + j];
-    r->Distance = distance;
-    r->Terrain = terrain;
-    r->Route = route;
-    r->NeedsSea = needsSea;
-    g->present[i][j] = true;
-    g->hasSrc[i] = true;
-}
-
-LOCAL const geographyTable *geographyData() {
-    static geographyTable table;
-    static bool filled = false;
-    if (filled) {
-        return &table;
-    }
-    filled = true;
-    geographyTable *g = &table;
-
-    geographySet(g, "thalassos", "veldria", 1, "coastal", "sea", true);
-    geographySet(g, "thalassos", "orestia", 1, "coastal", "sea", true);
-    geographySet(g, "thalassos", "kratos", 1, "coastal", "sea", true);
-    geographySet(g, "thalassos", "qart_melqart", 1, "coastal", "sea", true);
-    geographySet(g, "thalassos", "solyma", 1, "coastal", "sea", true);
-    geographySet(g, "veldria", "thalassos", 1, "coastal", "sea", true);
-    geographySet(g, "veldria", "orestia", 1, "river", "land", false);
-    geographySet(g, "veldria", "ardasha", 1, "hills", "land", false);
-    geographySet(g, "orestia", "thalassos", 1, "coastal", "sea", true);
-    geographySet(g, "orestia", "veldria", 1, "river", "land", false);
-    geographySet(g, "orestia", "ardasha", 1, "plain", "land", false);
-    geographySet(g, "orestia", "kratos", 1, "pass", "land", false);
-    geographySet(g, "orestia", "solyma", 1, "river", "land", false);
-    geographySet(g, "kratos", "orestia", 1, "pass", "land", false);
-    geographySet(g, "kratos", "thalassos", 1, "coastal", "sea", true);
-    geographySet(g, "kratos", "qart_melqart", 1, "coastal", "sea", true);
-    geographySet(g, "kratos", "solyma", 1, "pass", "land", false);
-    geographySet(g, "ardasha", "veldria", 1, "hills", "land", false);
-    geographySet(g, "ardasha", "orestia", 1, "plain", "land", false);
-    geographySet(g, "ardasha", "solyma", 1, "plain", "land", false);
-    geographySet(g, "ardasha", "qart_melqart", 1, "coastal", "sea", true);
-    geographySet(g, "qart_melqart", "thalassos", 1, "coastal", "sea", true);
-    geographySet(g, "qart_melqart", "kratos", 1, "coastal", "sea", true);
-    geographySet(g, "qart_melqart", "solyma", 1, "coastal", "sea", true);
-    geographySet(g, "qart_melqart", "ardasha", 1, "coastal", "sea", true);
-    geographySet(g, "solyma", "orestia", 1, "river", "land", false);
-    geographySet(g, "solyma", "kratos", 1, "pass", "land", false);
-    geographySet(g, "solyma", "ardasha", 1, "plain", "land", false);
-    geographySet(g, "solyma", "qart_melqart", 1, "coastal", "sea", true);
-    geographySet(g, "solyma", "thalassos", 1, "coastal", "sea", true);
-    return &table;
-}
+static const GeoInit STATIC_FAR geoInit[] = {
+    {"thalassos", "veldria", 1, "coastal", "sea", true},
+    {"thalassos", "orestia", 1, "coastal", "sea", true},
+    {"thalassos", "kratos", 1, "coastal", "sea", true},
+    {"thalassos", "qart_melqart", 1, "coastal", "sea", true},
+    {"thalassos", "solyma", 1, "coastal", "sea", true},
+    {"veldria", "thalassos", 1, "coastal", "sea", true},
+    {"veldria", "orestia", 1, "river", "land", false},
+    {"veldria", "ardasha", 1, "hills", "land", false},
+    {"orestia", "thalassos", 1, "coastal", "sea", true},
+    {"orestia", "veldria", 1, "river", "land", false},
+    {"orestia", "ardasha", 1, "plain", "land", false},
+    {"orestia", "kratos", 1, "pass", "land", false},
+    {"orestia", "solyma", 1, "river", "land", false},
+    {"kratos", "orestia", 1, "pass", "land", false},
+    {"kratos", "thalassos", 1, "coastal", "sea", true},
+    {"kratos", "qart_melqart", 1, "coastal", "sea", true},
+    {"kratos", "solyma", 1, "pass", "land", false},
+    {"ardasha", "veldria", 1, "hills", "land", false},
+    {"ardasha", "orestia", 1, "plain", "land", false},
+    {"ardasha", "solyma", 1, "plain", "land", false},
+    {"ardasha", "qart_melqart", 1, "coastal", "sea", true},
+    {"qart_melqart", "thalassos", 1, "coastal", "sea", true},
+    {"qart_melqart", "kratos", 1, "coastal", "sea", true},
+    {"qart_melqart", "solyma", 1, "coastal", "sea", true},
+    {"qart_melqart", "ardasha", 1, "coastal", "sea", true},
+    {"solyma", "orestia", 1, "river", "land", false},
+    {"solyma", "kratos", 1, "pass", "land", false},
+    {"solyma", "ardasha", 1, "plain", "land", false},
+    {"solyma", "qart_melqart", 1, "coastal", "sea", true},
+    {"solyma", "thalassos", 1, "coastal", "sea", true},
+};
+enum { GEO_INIT_COUNT = (int)(sizeof(geoInit) / sizeof(geoInit[0])) };
 
 const RouteInfo *Geography(Str src, Str dst) {
-    const geographyTable *g = geographyData();
-    int i = nationIndex(src);
-    int j = nationIndex(dst);
-    if (i < 0 || j < 0 || !g->present[i][j]) {
-        return 0;
+    static RawArr<RouteInfo, 1> slot;
+    for (int i = 0; i < GEO_INIT_COUNT; i++) {
+        if (seq(geoInit[i].src, src) && seq(geoInit[i].dst, dst)) {
+            slot[0] = RouteInfo();
+            slot[0].Distance = geoInit[i].dist;
+            slot[0].Terrain = geoInit[i].terrain;
+            slot[0].Route = geoInit[i].route;
+            slot[0].NeedsSea = geoInit[i].sea;
+            return &slot[0];
+        }
     }
-    return &g->routes[i * NATION_COUNT + j];
+    return 0;
 }
 
 bool HasGeography(Str src) {
-    const geographyTable *g = geographyData();
-    int i = nationIndex(src);
-    return i >= 0 && g->hasSrc[i];
+    for (int i = 0; i < GEO_INIT_COUNT; i++) {
+        if (seq(geoInit[i].src, src)) return true;
+    }
+    return false;
 }
 
 // PORT-NOTE: geographyValue is Geography[src][dst] read as a value, as Go reads a map: a
@@ -377,58 +278,76 @@ LOCAL bool FindTransitRoutes_less(const RouteInfo &a, const RouteInfo &b) {
     return FindTransitRoutes_compare(a, b) < 0;
 }
 
+struct bfsPath {
+    unsigned char nodes[NATION_COUNT];
+    unsigned char len;
+};
+
 // FindTransitRoutes returns shortest transit routes between non-adjacent nations (empty if direct neighbors).
 List<RouteInfo> FindTransitRoutes(Str src, Str dst, bool allowSea) {
     if (seq(src, dst) || IsDirectNeighbor(src, dst)) {
         return List<RouteInfo>();
     }
-    if (!HasGeography(src)) {
-        return List<RouteInfo>();
-    }
-    if (!HasGeography(dst)) {
+    int srcIdx = nationIndex(src);
+    int dstIdx = nationIndex(dst);
+    if (srcIdx < 0 || dstIdx < 0 || !HasGeography(src) || !HasGeography(dst)) {
         return List<RouteInfo>();
     }
 
-    List<StrList> queue;
-    queue.push(strList(src, (Str)0));
-    List<StrList> found;
+    HeapVec<bfsPath> queue;
+    HeapVec<bfsPath> found;
+    {
+        bfsPath start;
+        start.nodes[0] = (unsigned char)srcIdx;
+        start.len = 1;
+        queue.push(start);
+    }
+    int head = 0;
     int bestLen = -1;
 
-    while (queue.len() > 0) {
-        StrList path = queue[0];
-        queue = queue.slice(1, queue.len());
-        if (bestLen >= 0 && path.len() > bestLen) {
+    while (head < queue.len()) {
+        bfsPath path = queue[head++];
+        if (bestLen >= 0 && (int)path.len > bestLen) {
             break;
         }
-        Str cur = path[path.len() - 1];
-        if (seq(cur, dst)) {
-            bestLen = path.len();
+        unsigned char curIdx = path.nodes[path.len - 1];
+        if ((int)curIdx == dstIdx) {
+            bestLen = (int)path.len;
             found.push(path);
             continue;
         }
-        StrList neighbors = OrderedNeighbors(cur);
-        for (int i = 0; i < neighbors.len(); i++) {
-            Str nb = neighbors[i];
-            if (slContains(path, nb)) {
+        if (bestLen >= 0 && (int)path.len >= bestLen) {
+            continue;
+        }
+        Str cur = NationOrder[curIdx];
+        for (int i = 0; i < NATION_COUNT; i++) {
+            const RouteInfo *info = Geography(cur, NationOrder[i]);
+            if (info == 0) continue;
+            bool seen = false;
+            for (int j = 0; j < (int)path.len; j++) {
+                if (path.nodes[j] == (unsigned char)i) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (seen) continue;
+            if (!allowSea && seq(info->Route, "sea")) {
                 continue;
             }
-            RouteInfo info = geographyValue(cur, nb);
-            if (!allowSea && seq(info.Route, "sea")) {
-                continue;
-            }
-            StrList nextPath;
-            nextPath.resize(path.len() + 1);
-            for (int j = 0; j < path.len(); j++) {
-                nextPath[j] = path[j];
-            }
-            nextPath[path.len()] = nb;
+            bfsPath nextPath = path;
+            nextPath.nodes[nextPath.len++] = (unsigned char)i;
             queue.push(nextPath);
         }
     }
 
     List<RouteInfo> routes;
     for (int f = 0; f < found.len(); f++) {
-        StrList path = found[f];
+        const bfsPath &bp = found[f];
+        StrList path;
+        path.resize((int)bp.len);
+        for (int j = 0; j < (int)bp.len; j++) {
+            path[j] = NationOrder[bp.nodes[j]];
+        }
         bool needsSea = false;
         Int landLegs = 0;
         RouteInfo lastLeg;
@@ -535,512 +454,181 @@ void CreateInitialNations(NationTable *nations) {
     }
 }
 
+struct NationInit {
+    Str id, name, shortName, capital, regionDesc, societyDesc, currency;
+    bool isIsland;
+    Int attr, friendly, warlike, ind;
+    FixedRaw smallholders, urbanFree, slaves, estateShare;
+    FixedRaw mon, treasury, coinPurity, grainStores;
+    Int provinces;
+    Str docID;
+    Int troops, cav, chariots, fleet;
+    FixedRaw train, forts;
+    Str genName, genTrait;
+    Int genComp;
+    Str depName, depTitle, depPers;
+    Int depComp;
+    FixedRaw stab, slaveUnrest, prestige;
+    FixedRaw soil, forests, mines, virgin, cap, lastProd, lastMaint, lastSurp;
+    Int tAgro, tMech, tCiv, tPhil;
+    Str tFocus, pTax, pLand, pCap, pPatr;
+};
+
 void initialNations(NationTable *nations) {
-    Nation *n;
-
-    n = nations->add("thalassos");
-    n->ID = "thalassos";
-    n->Name = "The League of Thalassos";
-    n->ShortName = "Thalassos";
-    n->Capital = "Kyme-on-the-Sound";
-    n->RegionDesc = "Western Archipelago & Rocky Headlands on the Gulf of Saron";
-    n->SocietyDesc = "A seafaring merchant league of shipwrights, potters, and silver-changers. Though rich in coin and civic pride, its stony headlands cannot feed its crowded ports; Thalassos lives by its oars, its trade pacts, and grain brought over the water.";
-    n->CurrencyName = "Silver Staters";
-    n->IsCoastal = true;
-    n->IsIsland = true;
-
-    n->Attractiveness = 9;
-    n->Friendliness = 6;
-    n->Warlikeness = 5;
-    n->Industriousness = 9;
-
-    n->Smallholders = 520.0;
-    n->UrbanFree = 620.0;
-    n->Slaves = 340.0;
-    n->EstateShare = 0.25;
-
-    n->Monetization = 0.68;
-    n->Treasury = 340.0;
-    n->CoinPurity = 0.98;
-    n->GrainStores = 95.0;
-    n->Provinces = 4;
-
-    n->DoctrineID = "athenian";
-    n->StandingTroops = 4500;
-    n->FastCavalry = 200;
-    n->Chariots = 0;
-    n->Fleet = 65;
-    n->ArmyTraining = 70.0;
-    n->Fortifications = 65.0;
-    n->General.Name = "Nikandros of Kyme";
-    n->General.Competence = 7;
-    n->General.Trait = "Tactician";
-    n->General.Loyalty = 75.0;
-    n->Deputy.Name = "Kallias";
-    n->Deputy.Title = "First Archon";
-    n->Deputy.Competence = 7;
-    n->Deputy.Personality = "Scholarly Patron";
-    n->Deputy.Loyalty = 75.0;
-
-    n->Stability = 74.0;
-    n->SlaveUnrest = 18.0;
-    n->Prestige = 66.0;
-
-    n->Greer.SoilFertility = 66.0;
-    n->Greer.Forests = 62.0;
-    n->Greer.MineReserves = 68.0;
-    n->Greer.VirginLand = 24.0;
-    n->Greer.Capital = 66.0;
-    n->Greer.LastProduction = 69.0;
-    n->Greer.LastMaintenance = 63.0;
-    n->Greer.LastSurplus = 6.0;
-    n->Greer.CrisisType = "none";
-    n->Tech.Agronomy = 0;
-    n->Tech.Mechanics = 1;
-    n->Tech.Civic = 1;
-    n->Tech.Philosophy = 1;
-    n->Tech.Focus = "mechanics";
-    n->Policy.TaxLevel = "moderate";
-    n->Policy.LandPolicy = "balanced";
-    n->Policy.CapitalStance = "maintain";
-    n->Policy.TechPatronage = "modest";
-    n->Policy.SlaveryPolicy = "status_quo";
-    n->Policy.CoinPolicy = "sound_coin";
-    n->RulerLocation = "capital";
-    n->Alive = true;
-    n->LastWeather = "Normal";
-
-    n = nations->add("orestia");
-    n->ID = "orestia";
-    n->Name = "The Republic of Orestia";
-    n->ShortName = "Orestia";
-    n->Capital = "Orestium";
-    n->RegionDesc = "Fertile Central Valley of the Great River Halyx";
-    n->SocietyDesc = "A vigorous civic republic raised upon freeholding country towns along the Halyx. Its legions draw their strength from those small farms, even as senatorial grandees buy up debt-burdened plots to work broad estates with captives of war.";
-    n->CurrencyName = "Silver Drachms";
-    n->IsCoastal = true;
-    n->IsIsland = false;
-
-    n->Attractiveness = 8;
-    n->Friendliness = 6;
-    n->Warlikeness = 7;
-    n->Industriousness = 8;
-
-    n->Smallholders = 980.0;
-    n->UrbanFree = 400.0;
-    n->Slaves = 380.0;
-    n->EstateShare = 0.35;
-
-    n->Monetization = 0.45;
-    n->Treasury = 240.0;
-    n->CoinPurity = 0.95;
-    n->GrainStores = 145.0;
-    n->Provinces = 5;
-
-    n->DoctrineID = "roman";
-    n->StandingTroops = 6500;
-    n->FastCavalry = 500;
-    n->Chariots = 0;
-    n->Fleet = 22;
-    n->ArmyTraining = 76.0;
-    n->Fortifications = 62.0;
-    n->General.Name = "Marcus Valerios";
-    n->General.Competence = 8;
-    n->General.Trait = "Siegecraft";
-    n->General.Loyalty = 75.0;
-    n->Deputy.Name = "Gaius Tellenus";
-    n->Deputy.Title = "Proconsul";
-    n->Deputy.Competence = 7;
-    n->Deputy.Personality = "Cautious Steward";
-    n->Deputy.Loyalty = 75.0;
-
-    n->Stability = 76.0;
-    n->SlaveUnrest = 20.0;
-    n->Prestige = 60.0;
-
-    n->Greer.SoilFertility = 92.0;
-    n->Greer.Forests = 78.0;
-    n->Greer.MineReserves = 72.0;
-    n->Greer.VirginLand = 48.0;
-    n->Greer.Capital = 56.0;
-    n->Greer.LastProduction = 66.0;
-    n->Greer.LastMaintenance = 53.0;
-    n->Greer.LastSurplus = 13.0;
-    n->Greer.CrisisType = "none";
-    n->Tech.Agronomy = 1;
-    n->Tech.Mechanics = 0;
-    n->Tech.Civic = 1;
-    n->Tech.Philosophy = 0;
-    n->Tech.Focus = "agronomy";
-    n->Policy.TaxLevel = "moderate";
-    n->Policy.LandPolicy = "balanced";
-    n->Policy.CapitalStance = "expand";
-    n->Policy.TechPatronage = "modest";
-    n->Policy.SlaveryPolicy = "status_quo";
-    n->Policy.CoinPolicy = "sound_coin";
-    n->RulerLocation = "capital";
-    n->Alive = true;
-    n->LastWeather = "Normal";
-
-    n = nations->add("kratos");
-    n->ID = "kratos";
-    n->Name = "The Iron Ephorate of Kratos";
-    n->ShortName = "Kratos";
-    n->Capital = "Lakedor";
-    n->RegionDesc = "Fortified Highland Basin & Southern Mountain Passes";
-    n->SocietyDesc = "A stern warrior oligarchy set over a subjected multitude of bound helots. Silver and foreign trade are spurned by law for iron spits and the discipline of the barracks; feared on every field of battle, Kratos rules in unceasing dread of a rising among its bondmen.";
-    n->CurrencyName = "Iron Obeloi";
-    n->IsCoastal = true;
-    n->IsIsland = false;
-
-    n->Attractiveness = 3;
-    n->Friendliness = 2;
-    n->Warlikeness = 9;
-    n->Industriousness = 5;
-
-    n->Smallholders = 320.0;
-    n->UrbanFree = 140.0;
-    n->Slaves = 780.0;
-    n->EstateShare = 0.62;
-
-    n->Monetization = 0.16;
-    n->Treasury = 120.0;
-    n->CoinPurity = 0.90;
-    n->GrainStores = 135.0;
-    n->Provinces = 4;
-
-    n->DoctrineID = "spartan";
-    n->StandingTroops = 8200;
-    n->FastCavalry = 150;
-    n->Chariots = 0;
-    n->Fleet = 10;
-    n->ArmyTraining = 92.0;
-    n->Fortifications = 58.0;
-    n->General.Name = "Leonydas the Stern";
-    n->General.Competence = 9;
-    n->General.Trait = "Inspirational";
-    n->General.Loyalty = 75.0;
-    n->Deputy.Name = "Ephor Theron";
-    n->Deputy.Title = "Chief Ephor";
-    n->Deputy.Competence = 6;
-    n->Deputy.Personality = "Warhawk";
-    n->Deputy.Loyalty = 75.0;
-
-    n->Stability = 70.0;
-    n->SlaveUnrest = 38.0;
-    n->Prestige = 68.0;
-
-    n->Greer.SoilFertility = 78.0;
-    n->Greer.Forests = 74.0;
-    n->Greer.MineReserves = 76.0;
-    n->Greer.VirginLand = 40.0;
-    n->Greer.Capital = 40.0;
-    n->Greer.LastProduction = 48.0;
-    n->Greer.LastMaintenance = 39.0;
-    n->Greer.LastSurplus = 9.0;
-    n->Greer.CrisisType = "none";
-    n->Tech.Agronomy = 0;
-    n->Tech.Mechanics = 0;
-    n->Tech.Civic = 0;
-    n->Tech.Philosophy = 0;
-    n->Tech.Focus = "none";
-    n->Policy.TaxLevel = "moderate";
-    n->Policy.LandPolicy = "favor_estates";
-    n->Policy.CapitalStance = "maintain";
-    n->Policy.TechPatronage = "none";
-    n->Policy.SlaveryPolicy = "status_quo";
-    n->Policy.CoinPolicy = "sound_coin";
-    n->RulerLocation = "capital";
-    n->Alive = true;
-    n->LastWeather = "Normal";
-
-    n = nations->add("ardasha");
-    n->ID = "ardasha";
-    n->Name = "The Golden Satrapy of Ardasha";
-    n->ShortName = "Ardasha";
-    n->Capital = "Susa-Kalyr";
-    n->RegionDesc = "Broad Eastern Plains, Royal Roads & Steppe Marches";
-    n->SocietyDesc = "A splendid eastern monarchy of royal post-roads, watered gardens, horse-breeding plains, and full tribute-chests. Its might and magnificence awe its neighbors, though the yearly upkeep of so many palaces, canals, and garrisons already strains even its wide domains.";
-    n->CurrencyName = "Gold Dariks";
-    n->IsCoastal = true;
-    n->IsIsland = false;
-
-    n->Attractiveness = 8;
-    n->Friendliness = 5;
-    n->Warlikeness = 7;
-    n->Industriousness = 7;
-
-    n->Smallholders = 1080.0;
-    n->UrbanFree = 580.0;
-    n->Slaves = 640.0;
-    n->EstateShare = 0.48;
-
-    n->Monetization = 0.52;
-    n->Treasury = 430.0;
-    n->CoinPurity = 0.97;
-    n->GrainStores = 185.0;
-    n->Provinces = 6;
-
-    n->DoctrineID = "persian";
-    n->StandingTroops = 10500;
-    n->FastCavalry = 1400;
-    n->Chariots = 24;
-    n->Fleet = 30;
-    n->ArmyTraining = 68.0;
-    n->Fortifications = 68.0;
-    n->General.Name = "Artaphernes";
-    n->General.Competence = 7;
-    n->General.Trait = "Aggressive";
-    n->General.Loyalty = 75.0;
-    n->Deputy.Name = "Mardonios";
-    n->Deputy.Title = "Grand Vizier";
-    n->Deputy.Competence = 6;
-    n->Deputy.Personality = "Ambitious Oligarch";
-    n->Deputy.Loyalty = 75.0;
-
-    n->Stability = 68.0;
-    n->SlaveUnrest = 24.0;
-    n->Prestige = 82.0;
-
-    n->Greer.SoilFertility = 82.0;
-    n->Greer.Forests = 56.0;
-    n->Greer.MineReserves = 78.0;
-    n->Greer.VirginLand = 30.0;
-    n->Greer.Capital = 92.0;
-    n->Greer.LastProduction = 93.0;
-    n->Greer.LastMaintenance = 90.0;
-    n->Greer.LastSurplus = 3.0;
-    n->Greer.CrisisType = "none";
-    n->Tech.Agronomy = 1;
-    n->Tech.Mechanics = 1;
-    n->Tech.Civic = 1;
-    n->Tech.Philosophy = 0;
-    n->Tech.Focus = "civic";
-    n->Policy.TaxLevel = "heavy";
-    n->Policy.LandPolicy = "favor_estates";
-    n->Policy.CapitalStance = "expand";
-    n->Policy.TechPatronage = "modest";
-    n->Policy.SlaveryPolicy = "status_quo";
-    n->Policy.CoinPolicy = "sound_coin";
-    n->RulerLocation = "capital";
-    n->Alive = true;
-    n->LastWeather = "Normal";
-
-    n = nations->add("qart_melqart");
-    n->ID = "qart_melqart";
-    n->Name = "The Suffetate of Qart-Melqart";
-    n->ShortName = "Qart-Melqart";
-    n->Capital = "Qart-Hadasht";
-    n->RegionDesc = "Southern Barrier Isles & Fertile Cape across the Gulf of Saron";
-    n->SocietyDesc = "A mercantile commonwealth of master mariners, silver-factors, and coastal planters. Foreign wares and hired soldiers throng its double harbors, while great slave-worked plantations ship oil and wheat abroad at a steady cost to the thin soils of the cape.";
-    n->CurrencyName = "Silver Shekels";
-    n->IsCoastal = true;
-    n->IsIsland = true;
-
-    n->Attractiveness = 8;
-    n->Friendliness = 6;
-    n->Warlikeness = 6;
-    n->Industriousness = 9;
-
-    n->Smallholders = 440.0;
-    n->UrbanFree = 560.0;
-    n->Slaves = 580.0;
-    n->EstateShare = 0.58;
-
-    n->Monetization = 0.72;
-    n->Treasury = 410.0;
-    n->CoinPurity = 0.96;
-    n->GrainStores = 120.0;
-    n->Provinces = 4;
-
-    n->DoctrineID = "carthaginian";
-    n->StandingTroops = 7000;
-    n->FastCavalry = 900;
-    n->Chariots = 0;
-    n->Fleet = 60;
-    n->ArmyTraining = 73.0;
-    n->Fortifications = 72.0;
-    n->General.Name = "Hamilcar Barqa";
-    n->General.Competence = 8;
-    n->General.Trait = "Tactician";
-    n->General.Loyalty = 75.0;
-    n->Deputy.Name = "Hanno the Elder";
-    n->Deputy.Title = "Senior Suffete";
-    n->Deputy.Competence = 8;
-    n->Deputy.Personality = "Cautious Steward";
-    n->Deputy.Loyalty = 75.0;
-
-    n->Stability = 72.0;
-    n->SlaveUnrest = 28.0;
-    n->Prestige = 70.0;
-
-    n->Greer.SoilFertility = 74.0;
-    n->Greer.Forests = 58.0;
-    n->Greer.MineReserves = 88.0;
-    n->Greer.VirginLand = 26.0;
-    n->Greer.Capital = 72.0;
-    n->Greer.LastProduction = 77.0;
-    n->Greer.LastMaintenance = 70.0;
-    n->Greer.LastSurplus = 7.0;
-    n->Greer.CrisisType = "none";
-    n->Tech.Agronomy = 1;
-    n->Tech.Mechanics = 1;
-    n->Tech.Civic = 1;
-    n->Tech.Philosophy = 0;
-    n->Tech.Focus = "civic";
-    n->Policy.TaxLevel = "moderate";
-    n->Policy.LandPolicy = "favor_estates";
-    n->Policy.CapitalStance = "maintain";
-    n->Policy.TechPatronage = "modest";
-    n->Policy.SlaveryPolicy = "status_quo";
-    n->Policy.CoinPolicy = "sound_coin";
-    n->RulerLocation = "capital";
-    n->Alive = true;
-    n->LastWeather = "Normal";
-
-    n = nations->add("veldria");
-    n->ID = "veldria";
-    n->Name = "The River Confederacy of Veldria";
-    n->ShortName = "Veldria";
-    n->Capital = "Branford";
-    n->RegionDesc = "Northern Timberlands, Twin Rivers & Copper Hills";
-    n->SocietyDesc = "A loose confederacy of freeholding clans, timber-rafters, and hill-miners in the north. Stamped coin is scarce beyond its market fords and great stone monuments are few, leaving Veldria rich in unbroken soil, tall timber, and room to grow unburdened by costly public works.";
-    n->CurrencyName = "Copper Talons";
-    n->IsCoastal = true;
-    n->IsIsland = false;
-
-    n->Attractiveness = 6;
-    n->Friendliness = 8;
-    n->Warlikeness = 4;
-    n->Industriousness = 7;
-
-    n->Smallholders = 940.0;
-    n->UrbanFree = 200.0;
-    n->Slaves = 100.0;
-    n->EstateShare = 0.12;
-
-    n->Monetization = 0.22;
-    n->Treasury = 130.0;
-    n->CoinPurity = 0.94;
-    n->GrainStores = 130.0;
-    n->Provinces = 4;
-
-    n->DoctrineID = "frontier";
-    n->StandingTroops = 4200;
-    n->FastCavalry = 450;
-    n->Chariots = 14;
-    n->Fleet = 12;
-    n->ArmyTraining = 62.0;
-    n->Fortifications = 48.0;
-    n->General.Name = "Brenn of the Ashwood";
-    n->General.Competence = 7;
-    n->General.Trait = "Cautious";
-    n->General.Loyalty = 75.0;
-    n->Deputy.Name = "Alden";
-    n->Deputy.Title = "High Elder";
-    n->Deputy.Competence = 7;
-    n->Deputy.Personality = "Populist Reformer";
-    n->Deputy.Loyalty = 75.0;
-
-    n->Stability = 82.0;
-    n->SlaveUnrest = 6.0;
-    n->Prestige = 42.0;
-
-    n->Greer.SoilFertility = 98.0;
-    n->Greer.Forests = 112.0;
-    n->Greer.MineReserves = 102.0;
-    n->Greer.VirginLand = 82.0;
-    n->Greer.Capital = 32.0;
-    n->Greer.LastProduction = 50.0;
-    n->Greer.LastMaintenance = 29.0;
-    n->Greer.LastSurplus = 21.0;
-    n->Greer.CrisisType = "none";
-    n->Tech.Agronomy = 0;
-    n->Tech.Mechanics = 0;
-    n->Tech.Civic = 0;
-    n->Tech.Philosophy = 0;
-    n->Tech.Focus = "agronomy";
-    n->Policy.TaxLevel = "low";
-    n->Policy.LandPolicy = "favor_smallholders";
-    n->Policy.CapitalStance = "expand";
-    n->Policy.TechPatronage = "modest";
-    n->Policy.SlaveryPolicy = "status_quo";
-    n->Policy.CoinPolicy = "sound_coin";
-    n->RulerLocation = "capital";
-    n->Alive = true;
-    n->LastWeather = "Normal";
-
-    n = nations->add("solyma");
-    n->ID = "solyma";
-    n->Name = "The Sun-Temples of Solyma";
-    n->ShortName = "Solyma";
-    n->Capital = "Heliopolis-Solyma";
-    n->RegionDesc = "Ancient Southern River Oasis & Terraced Foothills";
-    n->SocietyDesc = "The oldest seat of letters in Kalyria, governed from ancient temple-precincts by astronomers, physicians, canal-wardens, and scribes. Honored everywhere for learning and peace, it nonetheless tills fields grown salt from ages of irrigation and felled hillsides that leave scant margin for misfortune.";
-    n->CurrencyName = "Electrum Minas";
-    n->IsCoastal = true;
-    n->IsIsland = false;
-
-    n->Attractiveness = 9;
-    n->Friendliness = 8;
-    n->Warlikeness = 3;
-    n->Industriousness = 8;
-
-    n->Smallholders = 660.0;
-    n->UrbanFree = 480.0;
-    n->Slaves = 260.0;
-    n->EstateShare = 0.32;
-
-    n->Monetization = 0.50;
-    n->Treasury = 280.0;
-    n->CoinPurity = 0.96;
-    n->GrainStores = 135.0;
-    n->Provinces = 4;
-
-    n->DoctrineID = "macedonian";
-    n->StandingTroops = 5000;
-    n->FastCavalry = 400;
-    n->Chariots = 28;
-    n->Fleet = 18;
-    n->ArmyTraining = 74.0;
-    n->Fortifications = 70.0;
-    n->General.Name = "Philon the Guardian";
-    n->General.Competence = 6;
-    n->General.Trait = "Cautious";
-    n->General.Loyalty = 75.0;
-    n->Deputy.Name = "Amasis";
-    n->Deputy.Title = "High Scribe";
-    n->Deputy.Competence = 8;
-    n->Deputy.Personality = "Scholarly Patron";
-    n->Deputy.Loyalty = 75.0;
-
-    n->Stability = 78.0;
-    n->SlaveUnrest = 14.0;
-    n->Prestige = 78.0;
-
-    n->Greer.SoilFertility = 64.0;
-    n->Greer.Forests = 44.0;
-    n->Greer.MineReserves = 56.0;
-    n->Greer.VirginLand = 18.0;
-    n->Greer.Capital = 80.0;
-    n->Greer.LastProduction = 79.0;
-    n->Greer.LastMaintenance = 78.0;
-    n->Greer.LastSurplus = 1.0;
-    n->Greer.CrisisType = "none";
-    n->Tech.Agronomy = 1;
-    n->Tech.Mechanics = 1;
-    n->Tech.Civic = 1;
-    n->Tech.Philosophy = 2;
-    n->Tech.Focus = "philosophy";
-    n->Policy.TaxLevel = "moderate";
-    n->Policy.LandPolicy = "balanced";
-    n->Policy.CapitalStance = "maintain";
-    n->Policy.TechPatronage = "generous";
-    n->Policy.SlaveryPolicy = "status_quo";
-    n->Policy.CoinPolicy = "sound_coin";
-    n->RulerLocation = "capital";
-    n->Alive = true;
-    n->LastWeather = "Normal";
+    static const NationInit STATIC_FAR init[NATION_COUNT] = {
+        {
+            "thalassos", "The League of Thalassos", "Thalassos", "Kyme-on-the-Sound",
+            "Western Archipelago & Rocky Headlands on the Gulf of Saron",
+            "A seafaring merchant league of shipwrights, potters, and silver-changers. Though rich in coin and civic pride, its stony headlands cannot feed its crowded ports; Thalassos lives by its oars, its trade pacts, and grain brought over the water.",
+            "Silver Staters", true, 9, 6, 5, 9,
+            520.0, 620.0, 340.0, 0.25, 0.68, 340.0, 0.98, 95.0, 4,
+            "athenian", 4500, 200, 0, 65, 70.0, 65.0,
+            "Nikandros of Kyme", "Tactician", 7,
+            "Kallias", "First Archon", "Scholarly Patron", 7,
+            74.0, 18.0, 66.0, 66.0, 62.0, 68.0, 24.0, 66.0, 69.0, 63.0, 6.0,
+            0, 1, 1, 1, "mechanics", "moderate", "balanced", "maintain", "modest",
+        },
+        {
+            "orestia", "The Republic of Orestia", "Orestia", "Orestium",
+            "Fertile Central Valley of the Great River Halyx",
+            "A vigorous civic republic raised upon freeholding country towns along the Halyx. Its legions draw their strength from those small farms, even as senatorial grandees buy up debt-burdened plots to work broad estates with captives of war.",
+            "Silver Drachms", false, 8, 6, 7, 8,
+            980.0, 400.0, 380.0, 0.35, 0.45, 240.0, 0.95, 145.0, 5,
+            "roman", 6500, 500, 0, 22, 76.0, 62.0,
+            "Marcus Valerios", "Siegecraft", 8,
+            "Gaius Tellenus", "Proconsul", "Cautious Steward", 7,
+            76.0, 20.0, 60.0, 92.0, 78.0, 72.0, 48.0, 56.0, 66.0, 53.0, 13.0,
+            1, 0, 1, 0, "agronomy", "moderate", "balanced", "expand", "modest",
+        },
+        {
+            "kratos", "The Iron Ephorate of Kratos", "Kratos", "Lakedor",
+            "Fortified Highland Basin & Southern Mountain Passes",
+            "A stern warrior oligarchy set over a subjected multitude of bound helots. Silver and foreign trade are spurned by law for iron spits and the discipline of the barracks; feared on every field of battle, Kratos rules in unceasing dread of a rising among its bondmen.",
+            "Iron Obeloi", false, 3, 2, 9, 5,
+            320.0, 140.0, 780.0, 0.62, 0.16, 120.0, 0.90, 135.0, 4,
+            "spartan", 8200, 150, 0, 10, 92.0, 58.0,
+            "Leonydas the Stern", "Inspirational", 9,
+            "Ephor Theron", "Chief Ephor", "Warhawk", 6,
+            70.0, 38.0, 68.0, 78.0, 74.0, 76.0, 40.0, 40.0, 48.0, 39.0, 9.0,
+            0, 0, 0, 0, "none", "moderate", "favor_estates", "maintain", "none",
+        },
+        {
+            "ardasha", "The Golden Satrapy of Ardasha", "Ardasha", "Susa-Kalyr",
+            "Broad Eastern Plains, Royal Roads & Steppe Marches",
+            "A splendid eastern monarchy of royal post-roads, watered gardens, horse-breeding plains, and full tribute-chests. Its might and magnificence awe its neighbors, though the yearly upkeep of so many palaces, canals, and garrisons already strains even its wide domains.",
+            "Gold Dariks", false, 8, 5, 7, 7,
+            1080.0, 580.0, 640.0, 0.48, 0.52, 430.0, 0.97, 185.0, 6,
+            "persian", 10500, 1400, 24, 30, 68.0, 68.0,
+            "Artaphernes", "Aggressive", 7,
+            "Mardonios", "Grand Vizier", "Ambitious Oligarch", 6,
+            68.0, 24.0, 82.0, 82.0, 56.0, 78.0, 30.0, 92.0, 93.0, 90.0, 3.0,
+            1, 1, 1, 0, "civic", "heavy", "favor_estates", "expand", "modest",
+        },
+        {
+            "qart_melqart", "The Suffetate of Qart-Melqart", "Qart-Melqart", "Qart-Hadasht",
+            "Southern Barrier Isles & Fertile Cape across the Gulf of Saron",
+            "A mercantile commonwealth of master mariners, silver-factors, and coastal planters. Foreign wares and hired soldiers throng its double harbors, while great slave-worked plantations ship oil and wheat abroad at a steady cost to the thin soils of the cape.",
+            "Silver Shekels", true, 8, 6, 6, 9,
+            440.0, 560.0, 580.0, 0.58, 0.72, 410.0, 0.96, 120.0, 4,
+            "carthaginian", 7000, 900, 0, 60, 73.0, 72.0,
+            "Hamilcar Barqa", "Tactician", 8,
+            "Hanno the Elder", "Senior Suffete", "Cautious Steward", 8,
+            72.0, 28.0, 70.0, 74.0, 58.0, 88.0, 26.0, 72.0, 77.0, 70.0, 7.0,
+            1, 1, 1, 0, "civic", "moderate", "favor_estates", "maintain", "modest",
+        },
+        {
+            "veldria", "The River Confederacy of Veldria", "Veldria", "Branford",
+            "Northern Timberlands, Twin Rivers & Copper Hills",
+            "A loose confederacy of freeholding clans, timber-rafters, and hill-miners in the north. Stamped coin is scarce beyond its market fords and great stone monuments are few, leaving Veldria rich in unbroken soil, tall timber, and room to grow unburdened by costly public works.",
+            "Copper Talons", false, 6, 8, 4, 7,
+            940.0, 200.0, 100.0, 0.12, 0.22, 130.0, 0.94, 130.0, 4,
+            "frontier", 4200, 450, 14, 12, 62.0, 48.0,
+            "Brenn of the Ashwood", "Cautious", 7,
+            "Alden", "High Elder", "Populist Reformer", 7,
+            82.0, 6.0, 42.0, 98.0, 112.0, 102.0, 82.0, 32.0, 50.0, 29.0, 21.0,
+            0, 0, 0, 0, "agronomy", "low", "favor_smallholders", "expand", "modest",
+        },
+        {
+            "solyma", "The Sun-Temples of Solyma", "Solyma", "Heliopolis-Solyma",
+            "Ancient Southern River Oasis & Terraced Foothills",
+            "The oldest seat of letters in Kalyria, governed from ancient temple-precincts by astronomers, physicians, canal-wardens, and scribes. Honored everywhere for learning and peace, it nonetheless tills fields grown salt from ages of irrigation and felled hillsides that leave scant margin for misfortune.",
+            "Electrum Minas", false, 9, 8, 3, 8,
+            660.0, 480.0, 260.0, 0.32, 0.50, 280.0, 0.96, 135.0, 4,
+            "macedonian", 5000, 400, 28, 18, 74.0, 70.0,
+            "Philon the Guardian", "Cautious", 6,
+            "Amasis", "High Scribe", "Scholarly Patron", 8,
+            78.0, 14.0, 78.0, 64.0, 44.0, 56.0, 18.0, 80.0, 79.0, 78.0, 1.0,
+            1, 1, 1, 2, "philosophy", "moderate", "balanced", "maintain", "generous",
+        },
+    };
+    for (int i = 0; i < NATION_COUNT; i++) {
+        const NationInit STATIC_FAR &s = init[i];
+        Nation *n = nations->add(s.id);
+        n->ID = s.id;
+        n->Name = s.name;
+        n->ShortName = s.shortName;
+        n->Capital = s.capital;
+        n->RegionDesc = s.regionDesc;
+        n->SocietyDesc = s.societyDesc;
+        n->CurrencyName = s.currency;
+        n->IsCoastal = true;
+        n->IsIsland = s.isIsland;
+        n->Attractiveness = s.attr;
+        n->Friendliness = s.friendly;
+        n->Warlikeness = s.warlike;
+        n->Industriousness = s.ind;
+        n->Smallholders = fromFixedRaw(s.smallholders);
+        n->UrbanFree = fromFixedRaw(s.urbanFree);
+        n->Slaves = fromFixedRaw(s.slaves);
+        n->EstateShare = fromFixedRaw(s.estateShare);
+        n->Monetization = fromFixedRaw(s.mon);
+        n->Treasury = fromFixedRaw(s.treasury);
+        n->CoinPurity = fromFixedRaw(s.coinPurity);
+        n->GrainStores = fromFixedRaw(s.grainStores);
+        n->Provinces = s.provinces;
+        n->DoctrineID = s.docID;
+        n->StandingTroops = s.troops;
+        n->FastCavalry = s.cav;
+        n->Chariots = s.chariots;
+        n->Fleet = s.fleet;
+        n->ArmyTraining = fromFixedRaw(s.train);
+        n->Fortifications = fromFixedRaw(s.forts);
+        n->General.Name = s.genName;
+        n->General.Competence = s.genComp;
+        n->General.Trait = s.genTrait;
+        n->General.Loyalty = 75.0;
+        n->Deputy.Name = s.depName;
+        n->Deputy.Title = s.depTitle;
+        n->Deputy.Competence = s.depComp;
+        n->Deputy.Personality = s.depPers;
+        n->Deputy.Loyalty = 75.0;
+        n->Stability = fromFixedRaw(s.stab);
+        n->SlaveUnrest = fromFixedRaw(s.slaveUnrest);
+        n->Prestige = fromFixedRaw(s.prestige);
+        n->Greer.SoilFertility = fromFixedRaw(s.soil);
+        n->Greer.Forests = fromFixedRaw(s.forests);
+        n->Greer.MineReserves = fromFixedRaw(s.mines);
+        n->Greer.VirginLand = fromFixedRaw(s.virgin);
+        n->Greer.Capital = fromFixedRaw(s.cap);
+        n->Greer.LastProduction = fromFixedRaw(s.lastProd);
+        n->Greer.LastMaintenance = fromFixedRaw(s.lastMaint);
+        n->Greer.LastSurplus = fromFixedRaw(s.lastSurp);
+        n->Greer.CrisisType = "none";
+        n->Tech.Agronomy = s.tAgro;
+        n->Tech.Mechanics = s.tMech;
+        n->Tech.Civic = s.tCiv;
+        n->Tech.Philosophy = s.tPhil;
+        n->Tech.Focus = s.tFocus;
+        n->Policy.TaxLevel = s.pTax;
+        n->Policy.LandPolicy = s.pLand;
+        n->Policy.CapitalStance = s.pCap;
+        n->Policy.TechPatronage = s.pPatr;
+        n->Policy.SlaveryPolicy = "status_quo";
+        n->Policy.CoinPolicy = "sound_coin";
+        n->RulerLocation = "capital";
+        n->Alive = true;
+        n->LastWeather = "Normal";
+    }
 }
 
 // The setPair closure of CreateInitialRelations.

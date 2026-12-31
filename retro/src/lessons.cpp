@@ -121,8 +121,6 @@ bool Nation::IsChastened(WorldState *world) {
 // DrillCeiling is the best training a realm's doctrine can reach by drill.
 real DrillCeiling(Nation *nation) { return fmin2(98.0, Doctrines(nation->DoctrineID).TrainingBase + 14.0); }
 
-real drillCeiling(Nation *nation) { return DrillCeiling(nation); }
-
 // applyDrill pays for and applies one season of drill, returning the gain and the troops away on campaign.
 void applyDrill(Nation *nation, WorldState *world, real *gain, Int *deployed) {
     nation->Treasury -= drillCost;
@@ -133,7 +131,7 @@ void applyDrill(Nation *nation, WorldState *world, real *gain, Int *deployed) {
     *deployed = imax(0, nation->StandingTroops - home);
     real homeFrac = Clamp((real)home / (real)imax(1, nation->StandingTroops), 0.0, 1.0);
     *gain = 6.5 * (0.40 + 0.60 * homeFrac);
-    nation->ArmyTraining = Clamp(nation->ArmyTraining + *gain, 20.0, drillCeiling(nation));
+    nation->ArmyTraining = Clamp(nation->ArmyTraining + *gain, 20.0, DrillCeiling(nation));
 }
 
 // runAIDrill has a computer-run realm drill its army when it can afford to. In peace it keeps its
@@ -145,7 +143,7 @@ void runAIDrill(Nation *nation, WorldState *world) {
     }
     real target = Doctrines(nation->DoctrineID).TrainingBase;
     if (world->EnemiesOf(nation->ID).len() > 0 || nation->IsChastened(world)) {
-        target = drillCeiling(nation);
+        target = DrillCeiling(nation);
     }
     if (nation->ArmyTraining < target) {
         real gain;
