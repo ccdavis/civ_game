@@ -64,6 +64,11 @@ begin
   gCurNavRep := navRep;
 end;
 
+procedure GuiCbSeasonTick(season: Byte; const stageText: string);
+begin
+  GuiDrawSundial(gWorld, gWorld^.Nations[gWorld^.Core.PlayerId], season, stageText);
+end;
+
 function GuiCbVisitPrompt(const ev: TBattleEvent; camp: PCampaign): Boolean;
 var
   p: PNation;
@@ -654,6 +659,7 @@ begin
     opts.TransitPrompt := GuiCbTransit;
     opts.MilitiaPrompt := GuiCbMilitia;
     opts.EnvoyPrompt := GuiCbEnvoy;
+    opts.SeasonTick := GuiCbSeasonTick;
 
     New(sum);
     SimulateYear(gWorld, opts, sum^);

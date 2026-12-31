@@ -41,6 +41,7 @@ begin
     DeputySpring(w, summary.DeputyRep);
 
   { 2. Climate & regional weather }
+  if @opts.SeasonTick <> nil then opts.SeasonTick(0, 'Weather & Foreign Courts...');
   cMsg := AdvanceClimate(w, rng);
   summary.ClimateMsg := cMsg;
   if Length(cMsg) > 0 then
@@ -72,6 +73,7 @@ begin
   RunAIDiplomacyAndCamps(w, rng, opts.TransitPrompt, opts.EnvoyPrompt, summary.WorldNews);
 
   { 4. Marches, campaign supplies, sickness & battles }
+  if @opts.SeasonTick <> nil then opts.SeasonTick(1, 'Marches & Campaigns...');
   BeginCampaignSeason(w);
   AdvanceMarches(w, summary.PlayerNotes);
   UpdateCampaignSupplies(w, rng, summary.PlayerNotes, summary.WorldNews);
@@ -183,6 +185,7 @@ begin
   end;
 
   { 5. Refresh annual trade after AI/battles, then run economy, religion, politics, events }
+  if @opts.SeasonTick <> nil then opts.SeasonTick(2, 'Harvest, Trade & Granaries...');
   PrepareAnnualTrade(w, weaMults);
   tmpNotes.Init;
   for i := 0 to NATION_COUNT - 1 do
@@ -212,6 +215,7 @@ begin
   ClearAnnualTrade(w);
 
   { 6. Tick truces & alliance strain }
+  if @opts.SeasonTick <> nil then opts.SeasonTick(3, 'Temples, Laws & Reckoning...');
   for i := 0 to NATION_COUNT - 2 do
     for j := i + 1 to NATION_COUNT - 1 do
     begin

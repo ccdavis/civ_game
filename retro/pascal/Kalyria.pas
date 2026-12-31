@@ -146,6 +146,19 @@ begin
     if gDumpVram then gGfxDumpFile := tag + '_BAT.BIN';
     GfxShowBattle(ev);
     GfxShowArt(GFX_SC_ENVOYS, 'FOREIGN ENVOYS', 'Republic of Thalassos', 'Smoke Test');
+    if GfxUiActive then
+    begin
+      GfxEnter;
+      GuiDrawSundial(w, w^.Nations[NAT_THALASSOS], 0, 'Weather & Foreign Courts...');
+      if gDumpVram then GfxDumpVram(tag + '_SN0.BIN');
+      GuiDrawSundial(w, w^.Nations[NAT_THALASSOS], 1, 'Marches & Campaigns...');
+      if gDumpVram then GfxDumpVram(tag + '_SN1.BIN');
+      GuiDrawSundial(w, w^.Nations[NAT_THALASSOS], 2, 'Harvest, Trade & Granaries...');
+      if gDumpVram then GfxDumpVram(tag + '_SN2.BIN');
+      GuiDrawSundial(w, w^.Nations[NAT_THALASSOS], 3, 'Temples, Laws & Reckoning...');
+      if gDumpVram then GfxDumpVram(tag + '_SN3.BIN');
+      GfxLeave;
+    end;
   end;
   SfxTitle;
   SfxBattle;

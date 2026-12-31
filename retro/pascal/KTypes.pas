@@ -609,6 +609,7 @@ type
   TTransitPromptFn = function(atk, tgt: TNationId; troops: TTroops; canGoAround: Boolean): Boolean;
   TMilitiaPromptFn = function(const ev: TBattleEvent; camp: PCampaign; const cap: TMilitiaCap): TTroops;
   TEnvoyPromptFn   = function(const pr: TEnvoyProposal): Boolean;
+  TSeasonTickFn    = procedure(season: Byte; const stageText: string);
 
   TSimOptions = record
     VisitPrompt: TVisitPromptFn;
@@ -620,6 +621,7 @@ type
     TransitPrompt: TTransitPromptFn;
     MilitiaPrompt: TMilitiaPromptFn;
     EnvoyPrompt: TEnvoyPromptFn;
+    SeasonTick: TSeasonTickFn;
   end;
 
   PYearSummary = ^TYearSummary;

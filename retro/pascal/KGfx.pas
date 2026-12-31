@@ -55,9 +55,12 @@ procedure GfxDumpVram(const fname: string);
 
 { Persistent 320x200 graphical UI primitives }
 procedure GfxClear(col: Byte);
+procedure GfxPutPix(x, y: Integer; col: Byte);
 procedure GfxHLine(x0, x1, y: Integer; col: Byte);
+procedure GfxDrawLine(x0, y0, x1, y1: Integer; col: Byte);
 procedure GfxDrawBox(x0, y0, x1, y1: Integer; col: Byte);
 procedure GfxFillRect(x0, y0, x1, y1: Integer; col: Byte);
+procedure GfxWaitTicks(n: Word);
 procedure GfxShowBusy(on: Boolean);
 procedure GfxBeginFrame;
 procedure GfxEndFrame;
@@ -684,6 +687,11 @@ begin
   FillRect(0, 0, 319, 199, col);
 end;
 
+procedure GfxPutPix(x, y: Integer; col: Byte);
+begin
+  PutPix(x, y, col);
+end;
+
 procedure GfxHLine(x0, x1, y: Integer; col: Byte);
 begin
   DrawHLine(x0, x1, y, col);
@@ -697,6 +705,24 @@ end;
 procedure GfxFillRect(x0, y0, x1, y1: Integer; col: Byte);
 begin
   FillRect(x0, y0, x1, y1, col);
+end;
+
+procedure GfxWaitTicks(n: Word);
+var
+  t0, cur: LongInt;
+  left: Word;
+begin
+  if (n = 0) or gGfxNoWait or gPlayActive then Exit;
+  left := n;
+  t0 := MemL[$0040:$006C];
+  while left > 0 do
+  begin
+    repeat
+      cur := MemL[$0040:$006C];
+    until cur <> t0;
+    t0 := cur;
+    Dec(left);
+  end;
 end;
 
 { 7x7 amber hourglass wait badge in top-right corner of visible screen }
@@ -809,6 +835,11 @@ begin
     if e2 >= dy then begin Inc(err, dy); Inc(x0, sx); end;
     if e2 <= dx then begin Inc(err, dx); Inc(y0, sy); end;
   end;
+end;
+
+procedure GfxDrawLine(x0, y0, x1, y1: Integer; col: Byte);
+begin
+  DrawLine(x0, y0, x1, y1, col);
 end;
 
 procedure DrawChar8x8(x, y: Integer; ch: Char; fg: Byte);

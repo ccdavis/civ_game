@@ -66,12 +66,20 @@ end;
 procedure WaitTicks(n: Word);
 var
   t0, cur: LongInt;
+  left: Word;
 begin
   if n = 0 then Exit;
+  { Step tick-by-tick so WaitTicks(1) is always a full tick edge, never 1-2 ms }
+  left := n;
   t0 := MemL[$0040:$006C];
-  repeat
-    cur := MemL[$0040:$006C];
-  until (cur - t0 >= LongInt(n)) or (cur < t0);
+  while left > 0 do
+  begin
+    repeat
+      cur := MemL[$0040:$006C];
+    until cur <> t0;
+    t0 := cur;
+    Dec(left);
+  end;
 end;
 
 { ---- PC Speaker (PIT 8253 channel 2) ---- }
@@ -144,19 +152,41 @@ begin
   else if gSndMode = SND_SPEAKER then SpkOff;
 end;
 
-{ Play one chord step: f0/f1/f2 in Hz (0=off), noiseAtten (15=off), ticks in 55ms units }
+{ Play one chord step: f0/f1/f2 in Hz (0=off), noiseAtten (15=off), ticks in 55ms units.
+  On Tandy/PCjr SN76489, applies a warm per-tick volume decay envelope across held notes. }
 procedure PlayChord(f0, f1, f2: Word; noiseMode, noiseAtten: Byte; ticks: Word);
+var
+  step, a0, a1, a2, an: Byte;
 begin
-  if gSndMode = SND_NONE then Exit;
+  if (gSndMode = SND_NONE) or (ticks = 0) then Exit;
   if gSndMode = SND_TANDY then
   begin
     { On real 1983 IBM PCjr ($FD), route audio mux bits 5..6 to the SN76489 PSG }
     if Mem[$FFFF:$000E] = $FD then Port[$61] := Port[$61] or $60;
-    if f0 > 0 then TandyTone(0, f0, 2) else TandyTone(0, 0, 15);
-    if f1 > 0 then TandyTone(1, f1, 4) else TandyTone(1, 0, 15);
-    if f2 > 0 then TandyTone(2, f2, 5) else TandyTone(2, 0, 15);
+    if f0 > 0 then TandyTone(0, f0, 1) else TandyTone(0, 0, 15);
+    if f1 > 0 then TandyTone(1, f1, 3) else TandyTone(1, 0, 15);
+    if f2 > 0 then TandyTone(2, f2, 4) else TandyTone(2, 0, 15);
     TandyNoise(noiseMode, noiseAtten);
-    WaitTicks(ticks);
+    WaitTicks(1);
+    for step := 2 to Byte(ticks) do
+    begin
+      if ticks >= 3 then
+      begin
+        a0 := 1 + step; if a0 > 12 then a0 := 12;
+        a1 := 3 + step; if a1 > 13 then a1 := 13;
+        a2 := 4 + step; if a2 > 14 then a2 := 14;
+        if f0 > 0 then Port[TANDY_PORT] := $90 or a0;
+        if f1 > 0 then Port[TANDY_PORT] := $B0 or a1;
+        if f2 > 0 then Port[TANDY_PORT] := $D0 or a2;
+        if noiseAtten < 15 then
+        begin
+          an := noiseAtten + step * 2;
+          if an > 15 then an := 15;
+          Port[TANDY_PORT] := $F0 or an;
+        end;
+      end;
+      WaitTicks(1);
+    end;
   end
   else if gSndMode = SND_SPEAKER then
   begin
@@ -165,78 +195,86 @@ begin
   end;
 end;
 
-{ ---- Musical Motifs & Sound Effects ---- }
+procedure RestGap;
+begin
+  if gSndMode = SND_NONE then Exit;
+  SndSilence;
+  WaitTicks(1);
+end;
+
+{ ---- Musical Motifs & Sound Effects (true classical tempo ~110-120 BPM) ---- }
 
 procedure SfxTitle;
 begin
   if gSndMode = SND_NONE then Exit;
-  { Classical Dorian brass fanfare: D4 - A4 - D5 (3-voice chord on Tandy/PCjr) }
-  PlayChord(294, 147, 220, 0, 15, 2);
-  PlayChord(440, 220, 330, 0, 15, 2);
-  PlayChord(523, 262, 392, 0, 15, 2);
-  PlayChord(587, 294, 440, 0, 15, 5);
+  { Classical Dorian brass fanfare: D4 - A4 - C5 - D5 }
+  PlayChord(294, 147, 220, 0, 15, 4);
+  PlayChord(440, 220, 330, 0, 15, 4);
+  PlayChord(523, 262, 392, 0, 15, 3);
+  PlayChord(587, 294, 440, 0, 15, 8);
   SndSilence;
 end;
 
 procedure SfxNewYear;
 begin
   if gSndMode = SND_NONE then Exit;
-  PlayChord(440, 220, 0, 0, 15, 1);
-  PlayChord(587, 294, 440, 0, 15, 2);
+  PlayChord(440, 220, 0, 0, 15, 3);
+  PlayChord(587, 294, 440, 0, 15, 5);
   SndSilence;
 end;
 
 procedure SfxBattle;
 begin
   if gSndMode = SND_NONE then Exit;
-  { War-horn fifth + SN76489 white-noise snare percussion }
-  PlayChord(220, 147, 0, 5, 4, 2);
-  PlayChord(220, 147, 0, 6, 6, 1);
-  PlayChord(330, 220, 165, 5, 3, 3);
+  { War-horn fifth + SN76489 white-noise snare cadence }
+  PlayChord(220, 147, 0, 5, 3, 4);
+  RestGap;
+  PlayChord(220, 147, 0, 6, 4, 2);
+  PlayChord(330, 220, 165, 5, 2, 6);
   SndSilence;
 end;
 
 procedure SfxVictory;
 begin
   if gSndMode = SND_NONE then Exit;
-  PlayChord(392, 196, 294, 0, 15, 2);
-  PlayChord(494, 247, 392, 0, 15, 2);
-  PlayChord(587, 294, 440, 0, 15, 2);
-  PlayChord(784, 392, 587, 0, 15, 5);
+  PlayChord(392, 196, 294, 0, 15, 3);
+  PlayChord(494, 247, 392, 0, 15, 3);
+  PlayChord(587, 294, 440, 0, 15, 3);
+  PlayChord(784, 392, 587, 0, 15, 7);
   SndSilence;
 end;
 
 procedure SfxDefeat;
 begin
   if gSndMode = SND_NONE then Exit;
-  PlayChord(330, 220, 165, 0, 15, 3);
-  PlayChord(294, 196, 147, 0, 15, 3);
-  PlayChord(262, 165, 131, 0, 15, 5);
+  PlayChord(330, 220, 165, 0, 15, 5);
+  PlayChord(294, 196, 147, 0, 15, 5);
+  PlayChord(262, 165, 131, 0, 15, 8);
   SndSilence;
 end;
 
 procedure SfxBreakthrough;
 begin
   if gSndMode = SND_NONE then Exit;
-  PlayChord(440, 220, 0, 0, 15, 1);
-  PlayChord(554, 277, 440, 0, 15, 1);
-  PlayChord(659, 330, 440, 0, 15, 3);
+  PlayChord(440, 220, 0, 0, 15, 3);
+  PlayChord(554, 277, 440, 0, 15, 3);
+  PlayChord(659, 330, 440, 0, 15, 6);
   SndSilence;
 end;
 
 procedure SfxCalamity;
 begin
   if gSndMode = SND_NONE then Exit;
-  PlayChord(233, 165, 0, 6, 5, 3);
-  PlayChord(165, 123, 0, 6, 7, 4);
+  PlayChord(233, 165, 0, 6, 4, 5);
+  PlayChord(165, 123, 0, 6, 5, 7);
   SndSilence;
 end;
 
 procedure SfxEnvoy;
 begin
   if gSndMode = SND_NONE then Exit;
-  PlayChord(392, 196, 0, 0, 15, 1);
-  PlayChord(523, 262, 392, 0, 15, 2);
+  PlayChord(392, 196, 0, 0, 15, 3);
+  PlayChord(523, 262, 392, 0, 15, 5);
   SndSilence;
 end;
 

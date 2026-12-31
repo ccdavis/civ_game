@@ -76,6 +76,7 @@ function GuiSetupNewGame(hasSeed: Boolean; fixedSeed: LongInt): Boolean;
 procedure GuiSaveMenu(w: PWorld);
 function GuiLoadMenu: Boolean;
 function GuiSaveLoadModal(w: PWorld): Boolean;
+procedure GuiDrawSundial(w: PWorld; p: PNation; season: Byte; const stageText: string);
 
 implementation
 
@@ -846,6 +847,139 @@ begin
   ch := GuiMenuRun(m, '');
   if ch = '1' then GuiSaveMenu(w)
   else if ch = '2' then GuiSaveLoadModal := GuiLoadMenu;
+end;
+
+{ ---- Classical Hemicycle Sundial & Revolving Sun Arc (Year Passage) ---- }
+
+const
+  { 12 sun positions arcing East -> Zenith -> West across sky (cx=160, cy=92) }
+  SunArcX: array[0..11] of Integer = (60, 72, 90, 112, 136, 160, 184, 208, 230, 248, 260, 268);
+  SunArcY: array[0..11] of Integer = (82, 62, 46,  35,  29,  27,  29,  35,  46,  62,  82,  90);
+  { Shadow tip on marble dial face opposite the sun (gnomon base at 160, 146) }
+  ShadX: array[0..11] of Integer   = (224, 218, 206, 190, 174, 160, 146, 130, 114, 102,  96,  92);
+  ShadY: array[0..11] of Integer   = (142, 130, 118, 110, 105, 103, 105, 110, 118, 130, 142, 146);
+  SeasonNames: array[0..3] of string[8] = ('SPRING', 'SUMMER', 'AUTUMN', 'WINTER');
+
+procedure DrawSunDisc(cx, cy: Integer; col: Byte);
+var
+  dx, dy: Integer;
+begin
+  for dy := -5 to 5 do
+    for dx := -5 to 5 do
+      if dx * dx + dy * dy <= 25 then
+        GfxPutPix(cx + dx, cy + dy, col);
+  GfxDrawLine(cx - 8, cy, cx - 6, cy, col);
+  GfxDrawLine(cx + 6, cy, cx + 8, cy, col);
+  GfxDrawLine(cx, cy - 8, cx, cy - 6, col);
+  GfxDrawLine(cx, cy + 6, cx, cy + 8, col);
+  GfxPutPix(cx - 6, cy - 6, col); GfxPutPix(cx + 6, cy - 6, col);
+  GfxPutPix(cx - 6, cy + 6, col); GfxPutPix(cx + 6, cy + 6, col);
+end;
+
+procedure GuiDrawSundial(w: PWorld; p: PNation; season: Byte; const stageText: string);
+var
+  step, firstStep, lastStep, i, sx, sy: Integer;
+  skyCol, sunCol: Byte;
+  sFoot: string;
+begin
+  if season > 3 then season := 3;
+  gGuiLastArt := GUI_ART_NONE;
+
+  if gGfxMode = GFX_CGA4 then
+  begin
+    skyCol := 0;
+    sunCol := 14;
+  end
+  else
+  begin
+    case season of
+      0: begin skyCol := 3;  sunCol := 14; end; { Spring: fresh cyan morning }
+      1: begin skyCol := 9;  sunCol := 14; end; { Summer: bright azure zenith }
+      2: begin skyCol := 6;  sunCol := 14; end; { Autumn: warm golden amber }
+    else begin skyCol := 1;  sunCol := 15; end; { Winter: deep indigo twilight }
+    end;
+  end;
+
+  firstStep := Integer(season) * 3;
+  lastStep := firstStep + 2;
+  if lastStep > 11 then lastStep := 11;
+
+  for step := firstStep to lastStep do
+  begin
+    if (step = firstStep) or (gGfxMode = GFX_EGA320) then
+    begin
+      GfxBeginFrame;
+      GuiTopBar(w, p);
+      GfxFillRect(0, 10, 319, 187, 0);
+
+      { Outer classical frame }
+      GfxDrawBox(20, 16, 299, 158, 6);
+      GfxDrawBox(22, 18, 297, 156, 14);
+
+      { Sky dome }
+      GfxFillRect(23, 19, 296, 94, skyCol);
+      if (season = 3) and (gGfxMode <> GFX_CGA4) then
+      begin
+        { Winter twilight stars }
+        GfxPutPix(48, 30, 15); GfxPutPix(96, 24, 15); GfxPutPix(140, 42, 7);
+        GfxPutPix(212, 26, 15); GfxPutPix(268, 36, 15); GfxPutPix(244, 58, 7);
+      end;
+
+      { Horizon & stepped marble sundial pedestal }
+      GfxHLine(23, 296, 95, 14);
+      GfxFillRect(23, 96, 296, 155, 8);
+      GfxFillRect(84, 100, 236, 148, 7);
+      GfxDrawBox(84, 100, 236, 148, 15);
+      GfxFillRect(70, 149, 250, 154, 15);
+
+      { Season & activity caption }
+      GfxText88Center(164, 'YEAR ' + FmtInt(w^.Core.Year) + ' - ' + SeasonNames[season], 14);
+      GfxText57Center(177, Copy(stageText, 1, 50), 15);
+
+      case season of
+        0: sFoot := '[SPRING]  >   Summer    >   Autumn    >   Winter';
+        1: sFoot := ' Spring   >  [SUMMER]   >   Autumn    >   Winter';
+        2: sFoot := ' Spring   >   Summer    >  [AUTUMN]   >   Winter';
+      else sFoot := ' Spring   >   Summer    >   Autumn    >  [WINTER]';
+      end;
+      GuiFootBar(sFoot);
+    end
+    else
+    begin
+      { Zero-flicker incremental step on Tandy/PCjr/CGA4: erase prior sun & shadow only }
+      DrawSunDisc(SunArcX[step - 1], SunArcY[step - 1], skyCol);
+      GfxDrawLine(160, 146, ShadX[step - 1], ShadY[step - 1], 7);
+      GfxDrawLine(161, 146, ShadX[step - 1] + 1, ShadY[step - 1], 7);
+    end;
+
+    { Dotted celestial sun path + sun disc }
+    for i := 0 to 11 do
+    begin
+      GfxPutPix(SunArcX[i], SunArcY[i], 7);
+      GfxPutPix(SunArcX[i] + 1, SunArcY[i], 15);
+    end;
+    DrawSunDisc(SunArcX[step], SunArcY[step], sunCol);
+
+    { Carved radial hour marks on the hemicycle dial }
+    for i := 0 to 11 do
+    begin
+      sx := ShadX[i]; sy := ShadY[i];
+      GfxPutPix(sx, sy, 0);
+      GfxPutPix(sx, sy - 1, 8);
+    end;
+
+    { Sweeping gnomon shadow opposite the sun }
+    GfxDrawLine(160, 146, ShadX[step], ShadY[step], 0);
+    GfxDrawLine(161, 146, ShadX[step] + 1, ShadY[step], 0);
+
+    { Central bronze gnomon triangle }
+    GfxDrawLine(160, 146, 160, 114, 6);
+    GfxDrawLine(161, 146, 161, 114, 14);
+    GfxDrawLine(160, 114, 166, 146, 6);
+
+    GfxEndFrame;
+    GfxWaitTicks(2);
+  end;
 end;
 
 end.
