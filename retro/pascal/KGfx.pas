@@ -76,6 +76,7 @@ procedure GfxDrawMap(w: PWorld; yStart: Integer; hlNat: TNationId; fast: Boolean
 procedure GfxDrawCapDot(nat: TNationId; yStart: Integer; col, rimCol: Byte);
 function GfxKeyPressed: Boolean;
 function GfxReadKey(var isExt: Boolean): Char;
+procedure GfxFlushKeys;
 procedure GfxOpenPlayScript(const path: string);
 procedure GfxClosePlayScript;
 
@@ -388,6 +389,21 @@ begin
   gInGfx := False;
 end;
 
+procedure GfxFlushKeys;
+var
+  r: Registers;
+begin
+  if gPlayActive or gGfxNoWait then Exit;
+  while True do
+  begin
+    r.AH := $01;
+    Intr($16, r);
+    if (r.Flags and FZero) <> 0 then Break;
+    r.AH := $00;
+    Intr($16, r);
+  end;
+end;
+
 procedure GfxWaitKey;
 var
   r: Registers;
@@ -398,6 +414,7 @@ begin
     gGfxDumpFile := '';
   end;
   if gGfxNoWait then Exit;
+  GfxFlushKeys;
   r.AH := $00;
   Intr($16, r);
 end;
@@ -872,6 +889,8 @@ begin
     gEgaDrawOff := Word(gEgaVisPage) shl 13;
     gInFrame := False;
   end;
+  { Discard any keys queued in the BIOS buffer while the screen repainted }
+  GfxFlushKeys;
 end;
 
 procedure VenetianBlit(yStart: Integer; h: Word);

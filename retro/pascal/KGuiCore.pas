@@ -420,6 +420,7 @@ begin
       begin
         GuiMenuDrawItem(m, oldSel, False);
         GuiMenuDrawItem(m, m.Sel, True);
+        GfxFlushKeys;
       end;
       Continue;
     end;
