@@ -16,7 +16,8 @@ procedure AdviseBattleTactic(const me, enemy: TBattleSide; roundNum: Integer;
                              var recTac: TTactic; var reason: string);
 procedure ResolveBattle(w: PWorld; const ev: TBattleEvent; var rng: TRNG;
                         playerVisits: Boolean; tacticChooser: TTacticChooserFn;
-                        preBrief: TPreBriefFn; var res: TBattleResult);
+                        preBrief: TPreBriefFn; roundRep: TBattleRoundFn;
+                        var res: TBattleResult);
 
 implementation
 
@@ -211,7 +212,8 @@ end;
 
 procedure ResolveBattle(w: PWorld; const ev: TBattleEvent; var rng: TRNG;
                         playerVisits: Boolean; tacticChooser: TTacticChooserFn;
-                        preBrief: TPreBriefFn; var res: TBattleResult);
+                        preBrief: TPreBriefFn; roundRep: TBattleRoundFn;
+                        var res: TBattleResult);
 var
   atkN, dfnN: PNation;
   atkS, dfnS: TBattleSide;
@@ -223,6 +225,7 @@ var
   atkFLoss, dfnFLoss: TFleetCount;
   rep, prevRep: TBattleRoundRep;
   playerCtrl, pInv, pAtk, pHere: Boolean;
+  edgeTxt, extraTxt: string;
 begin
   FillChar(res, SizeOf(res), 0);
   res.Attacker := ev.Attacker;
@@ -388,6 +391,7 @@ begin
         Inc(res.RoundCount);
       end;
       res.RoundsFought := Byte(rd);
+      if pInv and (@roundRep <> nil) then roundRep(atkS, dfnS, rep, pAtk);
       Break;
     end;
 
@@ -467,12 +471,29 @@ begin
     rep.AtkCap := atkCap; rep.DfnCap := dfnCap;
     rep.AtkLost := atkCas + atkCap; rep.DfnLost := dfnCas + dfnCap;
     rep.AtkMorale := atkS.Morale; rep.DfnMorale := dfnS.Morale;
-    if ratio > FxPct(112) then rep.Edge := atkS.Name
-    else if ratio < FxPct(88) then rep.Edge := dfnS.Name
-    else rep.Edge := 'even';
-    rep.Narrative := 'Rd ' + FmtInt(rd) + ': ' + atkS.Name + ' (' + TacticName(atkTac) + ', -' +
-      FmtComma(atkCas + atkCap) + ') vs ' + dfnS.Name + ' (' + TacticName(dfnTac) + ', -' +
-      FmtComma(dfnCas + dfnCap) + ').';
+    if ratio > FxPct(115) then
+    begin
+      rep.Edge := atkS.Name;
+      edgeTxt := atkS.Name + PS(' seized the initiative and drove ') + dfnS.Name + PS(' back!');
+    end
+    else if ratio < FxPct(85) then
+    begin
+      rep.Edge := dfnS.Name;
+      edgeTxt := dfnS.Name + PS(' held the upper hand and bloodied ') + atkS.Name + PS('''s ranks!');
+    end
+    else
+    begin
+      rep.Edge := 'even';
+      edgeTxt := PS('Shield clashed on shield in a brutal, swaying struggle.');
+    end;
+    extraTxt := '';
+    if (atkTac = tacChariotShock) or (dfnTac = tacChariotShock) then
+      extraTxt := PS(' Chariot shock shook enemy cohesion.');
+    if playerVisits and (rd = 1) then
+      extraTxt := extraTxt + PS(' [General led Rd 1 while you rode out.]')
+    else if playerVisits and (rd = 2) then
+      extraTxt := extraTxt + PS(' [You rode onto the field and took command!]');
+    rep.Narrative := edgeTxt + extraTxt;
     if res.RoundCount < MAX_ROUNDS then
     begin
       res.Rounds[res.RoundCount] := rep;
@@ -480,6 +501,7 @@ begin
     end;
     prevRep := rep;
     res.RoundsFought := Byte(rd);
+    if pInv and (@roundRep <> nil) then roundRep(atkS, dfnS, rep, pAtk);
   end;
 
   { Determine winner & mounted losses }

@@ -11,8 +11,9 @@ uses Dos, KFixed, KCore, KStrPool, KTypes, KData, KProse, KProvs, KModels,
      KSave, KGfx, KSound, KCliBase;
 
 const
-  GUI_ART_NONE   = 65535;
-  GUI_PANE_Y     = 118;
+  GUI_ART_NONE    = 65535;
+  GUI_ART_SUNDIAL = 65534;
+  GUI_PANE_Y      = 118;
   GUI_FOOT_Y     = 189;
   GUI_COLS       = 51;
   MAX_MENU_ITEMS = 12;
@@ -35,6 +36,7 @@ type
 
 var
   gGuiLastArt: Word;
+  gGuiSundialStep: Integer;
   gGuiPageRow: Integer;
   gGuiPageTitle: string[52];
 
@@ -87,6 +89,7 @@ const
 procedure GuiResetArtCache;
 begin
   gGuiLastArt := GUI_ART_NONE;
+  gGuiSundialStep := -1;
 end;
 
 function GuiCityArtId(p: PNation): Word;
@@ -258,9 +261,147 @@ begin
     GuiMenuDrawItem(m, i, i = m.Sel);
 end;
 
+function MenuFindSpatial(const m: TGuiMenu; dir: Char): Integer;
+var
+  i, curCx, itCx, dy, dx, best, bestVal, sc: Integer;
+  curY: Integer;
+  sameCol: Boolean;
+begin
+  MenuFindSpatial := m.Sel;
+  if m.Count <= 1 then Exit;
+  curCx := m.Items[m.Sel].X + (m.Items[m.Sel].W shr 1);
+  curY := m.Items[m.Sel].Y;
+  best := -1;
+
+  if dir = #72 then { Up: nearest above in same column, else wrap to bottom of column }
+  begin
+    bestVal := -32000;
+    for i := 0 to m.Count - 1 do
+    begin
+      if i = m.Sel then Continue;
+      itCx := m.Items[i].X + (m.Items[i].W shr 1);
+      sameCol := (m.Cols = 1) or (Abs(itCx - curCx) <= 48);
+      if sameCol and (m.Items[i].Y < curY) and (m.Items[i].Y > bestVal) then
+      begin
+        bestVal := m.Items[i].Y;
+        best := i;
+      end;
+    end;
+    if best < 0 then
+    begin
+      bestVal := -32000;
+      for i := 0 to m.Count - 1 do
+      begin
+        if i = m.Sel then Continue;
+        itCx := m.Items[i].X + (m.Items[i].W shr 1);
+        sameCol := (m.Cols = 1) or (Abs(itCx - curCx) <= 48);
+        if sameCol and (m.Items[i].Y > bestVal) then
+        begin
+          bestVal := m.Items[i].Y;
+          best := i;
+        end;
+      end;
+    end;
+  end
+  else if dir = #80 then { Down: nearest below in same column, else wrap to top of column }
+  begin
+    bestVal := 32000;
+    for i := 0 to m.Count - 1 do
+    begin
+      if i = m.Sel then Continue;
+      itCx := m.Items[i].X + (m.Items[i].W shr 1);
+      sameCol := (m.Cols = 1) or (Abs(itCx - curCx) <= 48);
+      if sameCol and (m.Items[i].Y > curY) and (m.Items[i].Y < bestVal) then
+      begin
+        bestVal := m.Items[i].Y;
+        best := i;
+      end;
+    end;
+    if best < 0 then
+    begin
+      bestVal := 32000;
+      for i := 0 to m.Count - 1 do
+      begin
+        if i = m.Sel then Continue;
+        itCx := m.Items[i].X + (m.Items[i].W shr 1);
+        sameCol := (m.Cols = 1) or (Abs(itCx - curCx) <= 48);
+        if sameCol and (m.Items[i].Y < bestVal) then
+        begin
+          bestVal := m.Items[i].Y;
+          best := i;
+        end;
+      end;
+    end;
+  end
+  else if dir = #77 then { Right: strictly right column on nearest Y row, else wrap leftmost }
+  begin
+    bestVal := 32000;
+    for i := 0 to m.Count - 1 do
+    begin
+      if i = m.Sel then Continue;
+      itCx := m.Items[i].X + (m.Items[i].W shr 1);
+      dx := itCx - curCx;
+      if dx > 48 then
+      begin
+        dy := Abs(m.Items[i].Y - curY);
+        sc := dy * 8 + dx;
+        if sc < bestVal then begin bestVal := sc; best := i; end;
+      end;
+    end;
+    if best < 0 then
+    begin
+      bestVal := 32000;
+      for i := 0 to m.Count - 1 do
+      begin
+        if i = m.Sel then Continue;
+        itCx := m.Items[i].X + (m.Items[i].W shr 1);
+        if itCx < curCx - 48 then
+        begin
+          dy := Abs(m.Items[i].Y - curY);
+          sc := dy * 8 + itCx;
+          if sc < bestVal then begin bestVal := sc; best := i; end;
+        end;
+      end;
+    end;
+  end
+  else if dir = #75 then { Left: strictly left column on nearest Y row, else wrap rightmost }
+  begin
+    bestVal := 32000;
+    for i := 0 to m.Count - 1 do
+    begin
+      if i = m.Sel then Continue;
+      itCx := m.Items[i].X + (m.Items[i].W shr 1);
+      dx := curCx - itCx;
+      if dx > 48 then
+      begin
+        dy := Abs(m.Items[i].Y - curY);
+        sc := dy * 8 + dx;
+        if sc < bestVal then begin bestVal := sc; best := i; end;
+      end;
+    end;
+    if best < 0 then
+    begin
+      bestVal := 32000;
+      for i := 0 to m.Count - 1 do
+      begin
+        if i = m.Sel then Continue;
+        itCx := m.Items[i].X + (m.Items[i].W shr 1);
+        if itCx > curCx + 48 then
+        begin
+          dy := Abs(m.Items[i].Y - curY);
+          sc := dy * 8 + (320 - itCx);
+          if sc < bestVal then begin bestVal := sc; best := i; end;
+        end;
+      end;
+    end;
+  end;
+
+  if best >= 0 then MenuFindSpatial := best;
+end;
+
 function GuiMenuRun(var m: TGuiMenu; const extraKeys: string): Char;
 var
-  i, oldSel, step: Integer;
+  i, oldSel: Integer;
   ch: Char;
   ext: Boolean;
 begin
@@ -273,26 +414,8 @@ begin
     if ext then
     begin
       oldSel := m.Sel;
-      if ch = #72 then { Up }
-        m.Sel := (m.Sel + m.Count - 1) mod m.Count
-      else if ch = #80 then { Down }
-        m.Sel := (m.Sel + 1) mod m.Count
-      else if (ch = #75) or (ch = #77) then { Left / Right }
-      begin
-        if m.Cols >= 2 then
-        begin
-          step := (m.Count + m.Cols - 1) div m.Cols;
-          if (ch = #77) and (m.Sel + step < m.Count) then Inc(m.Sel, step)
-          else if (ch = #75) and (m.Sel - step >= 0) then Dec(m.Sel, step)
-          else if ch = #77 then m.Sel := (m.Sel + 1) mod m.Count
-          else m.Sel := (m.Sel + m.Count - 1) mod m.Count;
-        end
-        else
-        begin
-          if ch = #75 then m.Sel := (m.Sel + m.Count - 1) mod m.Count
-          else m.Sel := (m.Sel + 1) mod m.Count;
-        end;
-      end;
+      if (ch = #72) or (ch = #80) or (ch = #75) or (ch = #77) then
+        m.Sel := MenuFindSpatial(m, ch);
       if m.Sel <> oldSel then
       begin
         GuiMenuDrawItem(m, oldSel, False);
@@ -336,16 +459,21 @@ var
   s: string;
   ch: Char;
   ext: Boolean;
+  cx, posX: Integer;
 begin
   GuiPromptStr := False;
-  s := defVal;
+  s := Copy(defVal, 1, 40);
+
+  { Draw the modal dialog frame ONCE; only the active edit cell updates while typing }
+  GfxFillRect(14, 144, 305, 184, GuiBarBgCol);
+  GfxDrawBox(14, 144, 305, 184, 14);
+  GfxText57(20, 150, Copy(prompt, 1, 46), 14);
+  GfxFillRect(20, 161, 299, 171, 0);
+  GfxText57(23, 163, Copy(s + '_', 1, 45), 15);
+  GfxText57(20, 174, '[Enter] Accept   [Esc] Cancel', 11);
+  GfxEndFrame;
+
   repeat
-    GfxFillRect(14, 144, 305, 184, GuiBarBgCol);
-    GfxDrawBox(14, 144, 305, 184, 14);
-    GfxText57(20, 150, Copy(prompt, 1, 46), 14);
-    GfxFillRect(20, 161, 299, 171, 0);
-    GfxText57(23, 163, Copy(s + '_', 1, 45), 15);
-    GfxText57(20, 174, '[Enter] Accept   [Esc] Cancel', 11);
     ch := GfxReadKey(ext);
     if ext then Continue;
     if ch = #27 then Exit
@@ -357,10 +485,22 @@ begin
     end
     else if ch = #8 then
     begin
-      if Length(s) > 0 then Delete(s, Length(s), 1);
+      if Length(s) > 0 then
+      begin
+        Delete(s, Length(s), 1);
+        posX := 23 + Length(s) * 6;
+        GfxFillRect(posX, 162, posX + 12, 170, 0);
+        GfxText57(posX, 163, '_', 15);
+      end;
     end
     else if (ch >= ' ') and (ch <= '~') and (Length(s) < 40) then
+    begin
+      cx := Length(s);
       s := s + ch;
+      posX := 23 + cx * 6;
+      GfxFillRect(posX, 162, posX + 12, 170, 0);
+      GfxText57(posX, 163, ch + '_', 15);
+    end;
   until False;
 end;
 
@@ -881,14 +1021,19 @@ var
   step, firstStep, lastStep, i, sx, sy: Integer;
   skyCol, sunCol: Byte;
   sFoot: string;
+  inPlace: Boolean;
 begin
   if season > 3 then season := 3;
-  gGuiLastArt := GUI_ART_NONE;
+  inPlace := (gGuiLastArt = GUI_ART_SUNDIAL) and (gGfxMode <> GFX_EGA320);
 
   if gGfxMode = GFX_CGA4 then
   begin
-    skyCol := 0;
-    sunCol := 14;
+    case season of
+      0: begin skyCol := 1; sunCol := 14; end; { Spring: green/black dither }
+      1: begin skyCol := 2; sunCol := 14; end; { Summer: bright green sky }
+      2: begin skyCol := 5; sunCol := 14; end; { Autumn: red/black dusk }
+    else begin skyCol := 0; sunCol := 14; end; { Winter: black night }
+    end;
   end
   else
   begin
@@ -900,6 +1045,13 @@ begin
     end;
   end;
 
+  case season of
+    0: sFoot := '[SPRING]  >   Summer    >   Autumn    >   Winter';
+    1: sFoot := ' Spring   >  [SUMMER]   >   Autumn    >   Winter';
+    2: sFoot := ' Spring   >   Summer    >  [AUTUMN]   >   Winter';
+  else sFoot := ' Spring   >   Summer    >   Autumn    >  [WINTER]';
+  end;
+
   firstStep := Integer(season) * 3;
   lastStep := firstStep + 2;
   if lastStep > 11 then lastStep := 11;
@@ -908,16 +1060,42 @@ begin
   begin
     if (step = firstStep) or (gGfxMode = GFX_EGA320) then
     begin
-      GfxBeginFrame;
-      GuiTopBar(w, p);
-      GfxFillRect(0, 10, 319, 187, 0);
+      if (not inPlace) or (gGfxMode = GFX_EGA320) then
+      begin
+        GfxBeginFrame;
+        GuiTopBar(w, p);
+        { Paint ONLY the 4 thin outer margins so zero pixels are painted twice }
+        GfxFillRect(0, 10, 319, 15, 0);
+        GfxFillRect(0, 16, 19, 158, 0);
+        GfxFillRect(300, 16, 319, 158, 0);
+        GfxFillRect(0, 159, 319, 187, 0);
 
-      { Outer classical frame }
-      GfxDrawBox(20, 16, 299, 158, 6);
-      GfxDrawBox(22, 18, 297, 156, 14);
+        { Outer classical frame }
+        GfxDrawBox(20, 16, 299, 158, 6);
+        GfxDrawBox(22, 18, 297, 156, 14);
 
-      { Sky dome }
-      GfxFillRect(23, 19, 296, 94, skyCol);
+        { Horizon & stepped marble sundial pedestal }
+        GfxHLine(23, 296, 95, 14);
+        GfxFillRect(23, 96, 296, 155, 8);
+        GfxFillRect(84, 100, 236, 148, 7);
+        GfxDrawBox(84, 100, 236, 148, 15);
+        GfxFillRect(70, 149, 250, 154, 15);
+
+        { Sky dome smoothly dissolves in on Tandy/PCjr/CGA4, instant on EGA }
+        GfxFadeRect(23, 19, 296, 94, skyCol);
+      end
+      else
+      begin
+        { Smooth season-to-season cross-fade IN PLACE: frame & altar never redraw! }
+        if (gGuiSundialStep >= 0) and (gGuiSundialStep <= 11) then
+        begin
+          GfxDrawLine(160, 146, ShadX[gGuiSundialStep], ShadY[gGuiSundialStep], 7);
+          GfxDrawLine(161, 146, ShadX[gGuiSundialStep] + 1, ShadY[gGuiSundialStep], 7);
+        end;
+        GfxFadeRect(23, 19, 296, 94, skyCol);
+        GfxFillRect(0, 162, 319, 186, 0);
+      end;
+
       if (season = 3) and (gGfxMode <> GFX_CGA4) then
       begin
         { Winter twilight stars }
@@ -925,23 +1103,8 @@ begin
         GfxPutPix(212, 26, 15); GfxPutPix(268, 36, 15); GfxPutPix(244, 58, 7);
       end;
 
-      { Horizon & stepped marble sundial pedestal }
-      GfxHLine(23, 296, 95, 14);
-      GfxFillRect(23, 96, 296, 155, 8);
-      GfxFillRect(84, 100, 236, 148, 7);
-      GfxDrawBox(84, 100, 236, 148, 15);
-      GfxFillRect(70, 149, 250, 154, 15);
-
-      { Season & activity caption }
       GfxText88Center(164, 'YEAR ' + FmtInt(w^.Core.Year) + ' - ' + SeasonNames[season], 14);
       GfxText57Center(177, Copy(stageText, 1, 50), 15);
-
-      case season of
-        0: sFoot := '[SPRING]  >   Summer    >   Autumn    >   Winter';
-        1: sFoot := ' Spring   >  [SUMMER]   >   Autumn    >   Winter';
-        2: sFoot := ' Spring   >   Summer    >  [AUTUMN]   >   Winter';
-      else sFoot := ' Spring   >   Summer    >   Autumn    >  [WINTER]';
-      end;
       GuiFootBar(sFoot);
     end
     else
@@ -977,6 +1140,8 @@ begin
     GfxDrawLine(161, 146, 161, 114, 14);
     GfxDrawLine(160, 114, 166, 146, 6);
 
+    gGuiSundialStep := step;
+    gGuiLastArt := GUI_ART_SUNDIAL;
     GfxEndFrame;
     GfxWaitTicks(2);
   end;

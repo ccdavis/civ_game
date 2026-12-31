@@ -64,6 +64,283 @@ begin
   gCurNavRep := navRep;
 end;
 
+function ShortTactic(t: TTactic): string;
+begin
+  case t of
+    tacPhalanx:      ShortTactic := 'Advance Heavy Line';
+    tacFlankCav:     ShortTactic := 'Flanking Cavalry';
+    tacSkirmish:     ShortTactic := 'Skirmish & Volley';
+    tacShieldWall:   ShortTactic := 'Defensive Shield Wall';
+    tacFeignedRet:   ShortTactic := 'Feigned Retreat';
+    tacWithdraw:     ShortTactic := 'Orderly Withdrawal';
+    tacAmbush:       ShortTactic := 'Terrain Ambush';
+    tacChariotShock: ShortTactic := 'Chariot Shock';
+  else ShortTactic := 'Hold';
+  end;
+end;
+
+procedure GuiCbRoundReport(const atkS, dfnS: TBattleSide; const rep: TBattleRoundRep;
+                           playerIsAtk: Boolean);
+var
+  p: PNation;
+  me, foe: TBattleSide;
+  myCas, myCap, foeCas, foeCap: TTroops;
+  myMorW, myMor, foeMorW, foeMor: TFixed;
+  myTac, foeTac: TTactic;
+  used, y: Integer;
+  hdr, ln, edgeS: string;
+  eCol: Byte;
+begin
+  p := gWorld^.Nations[gWorld^.Core.PlayerId];
+  if playerIsAtk then
+  begin
+    me := atkS; foe := dfnS;
+    myCas := rep.AtkCas; myCap := rep.AtkCap;
+    foeCas := rep.DfnCas; foeCap := rep.DfnCap;
+    myMorW := rep.AtkMoraleWas; myMor := rep.AtkMorale;
+    foeMorW := rep.DfnMoraleWas; foeMor := rep.DfnMorale;
+    myTac := rep.AtkTactic; foeTac := rep.DfnTactic;
+  end
+  else
+  begin
+    me := dfnS; foe := atkS;
+    myCas := rep.DfnCas; myCap := rep.DfnCap;
+    foeCas := rep.AtkCas; foeCap := rep.AtkCap;
+    myMorW := rep.DfnMoraleWas; myMor := rep.DfnMorale;
+    foeMorW := rep.AtkMoraleWas; foeMor := rep.AtkMorale;
+    myTac := rep.DfnTactic; foeTac := rep.AtkTactic;
+  end;
+
+  { Ensure battle artwork is visible behind the courier dispatch card }
+  if gGuiLastArt <> gCurBattleArt then
+  begin
+    GfxBeginFrame;
+    GuiTopBar(gWorld, p);
+    GfxDrawArt(gCurBattleArt, 10);
+    GuiPaneClear;
+  end
+  else if gGfxMode = GFX_EGA320 then
+  begin
+    GfxBeginFrame;
+    GuiTopBar(gWorld, p);
+    GfxDrawArt(gCurBattleArt, 10);
+    GuiPaneClear;
+  end;
+
+  { Framed courier note from the field overlaid on top of the battlefield }
+  GfxFillRect(8, 16, 311, 184, GuiBarBgCol);
+  GfxDrawBox(8, 16, 311, 184, 6);
+  GfxDrawBox(10, 18, 309, 182, 14);
+
+  hdr := 'FIELD DISPATCH -- ROUND ' + FmtInt(rep.RoundNum);
+  if rep.CmdControlled then hdr := hdr + ' (GENERAL LED)';
+  GfxText57Center(22, hdr, 14);
+  GfxHLine(14, 305, 31, 6);
+
+  GfxText57(15, 34, Copy('YOUR ORDER: ' + ShortTactic(myTac), 1, 48), 11);
+  GfxText57(15, 43, Copy('FOE ORDER:  ' + ShortTactic(foeTac), 1, 48), 7);
+
+  { Full narrative assessment from the field }
+  GfxWrapText(15, 54, 48, 3, rep.Narrative, 15, used);
+  y := 54 + used * 8 + 3;
+  if y < 74 then y := 74;
+  GfxHLine(14, 305, y, 8);
+  Inc(y, 4);
+
+  { Player host casualties, prisoners, morale & camp sickness }
+  GfxText57(15, y, Copy('YOUR HOST (' + me.Name + '): ' + FmtComma(me.Troops) + ' ready', 1, 48), 14);
+  Inc(y, 9);
+  GfxText57(19, y, Copy('Slain ' + FmtComma(myCas) + ' | Capt ' + FmtComma(myCap) +
+            ' | Mor ' + FmtFx0(myMorW) + '->' + FmtFx0(myMor), 1, 47), 12);
+  Inc(y, 9);
+  ln := '';
+  if me.Sick > 0 then ln := 'Sick out: ' + FmtComma(me.Sick);
+  if me.MilitiaTroops > 0 then
+  begin
+    if Length(ln) > 0 then ln := ln + ' | ';
+    ln := ln + 'Mil: ' + FmtComma(me.MilitiaTroops);
+  end;
+  if me.Fatigue >= FxI(20) then
+  begin
+    if Length(ln) > 0 then ln := ln + ' | ';
+    ln := ln + 'Fatigue ' + FmtFx0(me.Fatigue) + '%';
+  end;
+  if Length(ln) > 0 then
+  begin
+    GfxText57(19, y, Copy(ln, 1, 47), 7);
+    Inc(y, 9);
+  end;
+
+  Inc(y, 2);
+  { Enemy host casualties, prisoners, morale & camp sickness }
+  GfxText57(15, y, Copy('FOE HOST (' + foe.Name + '): ' + FmtComma(foe.Troops) + ' ready', 1, 48), 12);
+  Inc(y, 9);
+  GfxText57(19, y, Copy('Slain ' + FmtComma(foeCas) + ' | Capt ' + FmtComma(foeCap) +
+            ' | Mor ' + FmtFx0(foeMorW) + '->' + FmtFx0(foeMor), 1, 47), 10);
+  Inc(y, 9);
+  ln := '';
+  if foe.Sick > 0 then ln := 'Sick out: ' + FmtComma(foe.Sick);
+  if foe.MilitiaTroops > 0 then
+  begin
+    if Length(ln) > 0 then ln := ln + ' | ';
+    ln := ln + 'Mil: ' + FmtComma(foe.MilitiaTroops);
+  end;
+  if foe.Fatigue >= FxI(20) then
+  begin
+    if Length(ln) > 0 then ln := ln + ' | ';
+    ln := ln + 'Fatigue ' + FmtFx0(foe.Fatigue) + '%';
+  end;
+  if Length(ln) > 0 then
+  begin
+    GfxText57(19, y, Copy(ln, 1, 47), 7);
+    Inc(y, 9);
+  end;
+
+  if (rep.RoundNum = 1) and (Length(gCurNavRep) > 0) and (y <= 152) then
+  begin
+    Inc(y, 2);
+    GfxWrapText(15, y, 48, 2, gCurNavRep, 11, used);
+    Inc(y, used * 8);
+  end;
+
+  { Battlefield edge / breaking status }
+  if (foe.Troops <= 0) or (foe.Morale < FxI(18)) then
+  begin edgeS := foe.Name + '''s line is breaking!'; eCol := 10; end
+  else if (me.Troops <= 0) or (me.Morale < FxI(18)) then
+  begin edgeS := 'Our line is wavering!'; eCol := 12; end
+  else if rep.Edge = me.Name then
+  begin edgeS := 'Edge: ' + me.Name + ' holds the momentum.'; eCol := 10; end
+  else if rep.Edge = foe.Name then
+  begin edgeS := 'Edge: ' + foe.Name + ' presses the advantage.'; eCol := 12; end
+  else
+  begin edgeS := 'Edge: Evenly contested along the line.'; eCol := 14; end;
+
+  GfxHLine(14, 305, 162, 8);
+  GfxText57Center(166, Copy(edgeS, 1, 48), eCol);
+  if (myTac = tacWithdraw) or (foeTac = tacWithdraw) or
+     (foe.Troops <= 0) or (foe.Morale < FxI(18)) or
+     (me.Troops <= 0) or (me.Morale < FxI(18)) or (rep.RoundNum >= 5) then
+    GfxText57Center(174, '[Press any key for battle report]', 14)
+  else
+    GfxText57Center(174, '[Press any key for next round]', 14);
+  GuiFootBar('[Any key] Continue Battle');
+  gGuiLastArt := GUI_ART_NONE;
+  if GuiReadChoice = #0 then ;
+end;
+
+procedure GuiCbBattleAfter(const res: TBattleResult; playerIsAtk: Boolean);
+var
+  p: PNation;
+  pWon: Boolean;
+  hdr, myNm, foeNm, extra: string;
+  myInit, myLoss, myCap, mySick: TTroops;
+  foeInit, foeLoss, foeCap, foeSick: TTroops;
+  hdrCol: Byte;
+  used, y: Integer;
+begin
+  p := gWorld^.Nations[gWorld^.Core.PlayerId];
+  pWon := (playerIsAtk and (brWinnerAtk in res.Flags)) or
+          ((not playerIsAtk) and (not (brWinnerAtk in res.Flags)));
+  if pWon then SfxVictory else SfxDefeat;
+
+  if playerIsAtk then
+  begin
+    myNm := NationShort(res.Attacker); foeNm := NationShort(res.Defender);
+    myInit := res.AtkInitial; myLoss := res.AtkLosses;
+    myCap := res.AtkCaptured; mySick := res.AtkSick;
+    foeInit := res.DfnInitial; foeLoss := res.DfnLosses;
+    foeCap := res.DfnCaptured; foeSick := res.DfnSick;
+  end
+  else
+  begin
+    myNm := NationShort(res.Defender); foeNm := NationShort(res.Attacker);
+    myInit := res.DfnInitial; myLoss := res.DfnLosses;
+    myCap := res.DfnCaptured; mySick := res.DfnSick;
+    foeInit := res.AtkInitial; foeLoss := res.AtkLosses;
+    foeCap := res.AtkCaptured; foeSick := res.AtkSick;
+  end;
+
+  if gGfxMode = GFX_EGA320 then
+  begin
+    GfxBeginFrame;
+    GuiTopBar(gWorld, p);
+    GfxDrawArt(gCurBattleArt, 10);
+    GuiPaneClear;
+  end
+  else
+    GuiTopBar(gWorld, p);
+
+  GfxFillRect(8, 16, 311, 184, GuiBarBgCol);
+  GfxDrawBox(8, 16, 311, 184, 6);
+  GfxDrawBox(10, 18, 309, 182, 14);
+
+  if pWon then
+  begin
+    if brOverwhelming in res.Flags then hdr := 'OVERWHELMING VICTORY!'
+    else hdr := 'VICTORY ON THE FIELD!';
+    hdrCol := 10;
+  end
+  else
+  begin
+    if brOverwhelming in res.Flags then hdr := 'CRUSHING DEFEAT!'
+    else hdr := 'DEFEAT ON THE FIELD';
+    hdrCol := 12;
+  end;
+  GfxText88Center(23, hdr, hdrCol);
+  GfxHLine(14, 305, 34, 6);
+
+  GfxWrapText(15, 38, 48, 3, res.Summary, 15, used);
+  y := 38 + used * 8 + 4;
+  if Length(res.NavalReport) > 0 then
+  begin
+    GfxWrapText(15, y, 48, 2, res.NavalReport, 11, used);
+    Inc(y, used * 8 + 3);
+  end;
+  GfxHLine(14, 305, y, 8);
+  Inc(y, 5);
+
+  GfxText57(15, y, Copy('YOUR HOST (' + myNm + '): ' + FmtComma(myInit) + ' fielded', 1, 48), 14);
+  Inc(y, 9);
+  GfxText57(19, y, Copy('Slain: ' + FmtComma(myLoss) + ' | Captured: ' + FmtComma(myCap), 1, 47), 12);
+  Inc(y, 9);
+  if mySick > 0 then
+  begin
+    GfxText57(19, y, 'Kept out by camp sickness: ' + FmtComma(mySick), 7);
+    Inc(y, 9);
+  end;
+
+  Inc(y, 3);
+  GfxText57(15, y, Copy('FOE HOST (' + foeNm + '): ' + FmtComma(foeInit) + ' fielded', 1, 48), 12);
+  Inc(y, 9);
+  GfxText57(19, y, Copy('Slain: ' + FmtComma(foeLoss) + ' | Captured: ' + FmtComma(foeCap), 1, 47), 10);
+  Inc(y, 9);
+  if foeSick > 0 then
+  begin
+    GfxText57(19, y, 'Kept out by camp sickness: ' + FmtComma(foeSick), 7);
+    Inc(y, 9);
+  end;
+
+  extra := '';
+  if res.DfnMilitiaInit > 0 then
+    extra := 'Militia: ' + FmtComma(res.DfnMilitiaLoss) + ' slain, ' + FmtComma(res.DfnMilitiaCap) + ' capt';
+  if (res.AtkCavLoss > 0) or (res.DfnCavLoss > 0) then
+  begin
+    if Length(extra) > 0 then extra := extra + ' | ';
+    extra := extra + 'Cav lost: ' + FmtComma(res.AtkCavLoss) + '/' + FmtComma(res.DfnCavLoss);
+  end;
+  if (Length(extra) > 0) and (y <= 156) then
+  begin
+    Inc(y, 3);
+    GfxText57(15, y, Copy(extra, 1, 48), 7);
+  end;
+
+  GfxHLine(14, 305, 165, 8);
+  GfxText57Center(170, 'Rounds fought: ' + FmtInt(res.RoundsFought) + '  |  [Press any key]', 14);
+  GuiFootBar('[Any key] Continue Campaign Season');
+  gGuiLastArt := GUI_ART_NONE;
+  if GuiReadChoice = #0 then ;
+end;
+
 procedure GuiCbSeasonTick(season: Byte; const stageText: string);
 begin
   GuiDrawSundial(gWorld, gWorld^.Nations[gWorld^.Core.PlayerId], season, stageText);
@@ -150,21 +427,6 @@ begin
   GuiCbEnvoy := GuiConfirm('[Y] ' + Copy(pr.AcceptText, 1, 18) + '  /  [N] ' + Copy(pr.RefuseText, 1, 18));
 end;
 
-function ShortTactic(t: TTactic): string;
-begin
-  case t of
-    tacPhalanx:      ShortTactic := 'Advance Heavy Line';
-    tacFlankCav:     ShortTactic := 'Flanking Cavalry';
-    tacSkirmish:     ShortTactic := 'Skirmish & Volley';
-    tacShieldWall:   ShortTactic := 'Defensive Shield Wall';
-    tacFeignedRet:   ShortTactic := 'Feigned Retreat';
-    tacWithdraw:     ShortTactic := 'Orderly Withdrawal';
-    tacAmbush:       ShortTactic := 'Terrain Ambush';
-    tacChariotShock: ShortTactic := 'Chariot Shock';
-  else ShortTactic := 'Hold';
-  end;
-end;
-
 function GuiCbTacticChooser(const me, enemy: TBattleSide; roundNum: Integer;
                             const prev: TBattleRoundRep; hasPrev: Boolean): TTactic;
 var
@@ -172,7 +434,7 @@ var
   list: array[0..7] of TTactic;
   cnt, i, recIdx: Integer;
   rec: TTactic;
-  reason: string;
+  reason, infoLine: string;
   ch: Char;
   m: TGuiMenu;
 begin
@@ -182,10 +444,12 @@ begin
   GfxText57(4, 118, 'RND ' + FmtInt(roundNum) + ' | YOU ' + FmtComma(me.Troops) +
             ' (M' + FmtFx0(me.Morale) + ') vs FOE ' + FmtComma(enemy.Troops) +
             ' (M' + FmtFx0(enemy.Morale) + ')', 14);
-  if hasPrev then
-    GfxText57(4, 127, Copy(prev.Narrative, 1, GUI_COLS), 7)
-  else if Length(gCurModSum) > 0 then
-    GfxText57(4, 127, Copy(gCurModSum, 1, GUI_COLS), 7);
+  infoLine := 'Trn ' + FmtFx0(me.Training) + ' vs ' + FmtFx0(enemy.Training);
+  if me.Sick > 0 then infoLine := infoLine + ' | Sick ' + FmtComma(me.Sick);
+  if me.FastCav > 0 then infoLine := infoLine + ' | Cav ' + FmtComma(me.FastCav);
+  if me.Chariots > 0 then infoLine := infoLine + ' | Chr ' + FmtInt(me.Chariots);
+  if (not hasPrev) and (Length(gCurModSum) > 0) then infoLine := gCurModSum;
+  GfxText57(4, 127, Copy(infoLine, 1, GUI_COLS), 7);
   GfxText57(4, 136, 'Rec: ' + ShortTactic(rec) + ' -- ' + Copy(reason, 1, 28), 10);
 
   cnt := 0;
@@ -656,6 +920,8 @@ begin
     opts.DeputyAlreadyRan := True;
     opts.BattleAnnounce := GuiCbBattleAnn;
     opts.PreBattleBrief := GuiCbPreBrief;
+    opts.RoundReport := GuiCbRoundReport;
+    opts.BattleAfter := GuiCbBattleAfter;
     opts.TransitPrompt := GuiCbTransit;
     opts.MilitiaPrompt := GuiCbMilitia;
     opts.EnvoyPrompt := GuiCbEnvoy;

@@ -60,6 +60,7 @@ procedure GfxHLine(x0, x1, y: Integer; col: Byte);
 procedure GfxDrawLine(x0, y0, x1, y1: Integer; col: Byte);
 procedure GfxDrawBox(x0, y0, x1, y1: Integer; col: Byte);
 procedure GfxFillRect(x0, y0, x1, y1: Integer; col: Byte);
+procedure GfxFadeRect(x0, y0, x1, y1: Integer; col: Byte);
 procedure GfxWaitTicks(n: Word);
 procedure GfxShowBusy(on: Boolean);
 procedure GfxBeginFrame;
@@ -705,6 +706,79 @@ end;
 procedure GfxFillRect(x0, y0, x1, y1: Integer; col: Byte);
 begin
   FillRect(x0, y0, x1, y1, col);
+end;
+
+procedure GfxFadeRect(x0, y0, x1, y1: Integer; col: Byte);
+const
+  PassOrd: array[0..3] of Integer = (0, 2, 1, 3);
+var
+  pass, y, x, bx0, bx1: Integer;
+  off: Word;
+  p, cE, cO, bE, bO: Byte;
+begin
+  if x0 < 0 then x0 := 0;
+  if y0 < 0 then y0 := 0;
+  if x1 > 319 then x1 := 319;
+  if y1 > 199 then y1 := 199;
+  if (x0 > x1) or (y0 > y1) then Exit;
+  if (gGfxMode = GFX_EGA320) or gGfxNoWait then
+  begin
+    FillRect(x0, y0, x1, y1, col);
+    Exit;
+  end;
+  col := col and $0F;
+  if gGfxMode = GFX_TANDY320 then
+  begin
+    p := (col shl 4) or col;
+    bx0 := (x0 + 1) shr 1;
+    bx1 := (x1 - 1) shr 1;
+    for pass := 0 to 3 do
+    begin
+      y := y0 + PassOrd[pass];
+      while y <= y1 do
+      begin
+        if (x0 and 1) <> 0 then PutPix(x0, y, col);
+        if (x1 and 1) = 0 then PutPix(x1, y, col);
+        if bx1 >= bx0 then
+        begin
+          off := ((Word(y) and 3) shl 13) + (Word(y shr 2) * 160) + Word(bx0);
+          FillChar(Mem[$B800:off], Word(bx1 - bx0 + 1), p);
+        end;
+        Inc(y, 4);
+      end;
+      if pass < 3 then GfxWaitTicks(1);
+    end;
+  end
+  else if gGfxMode = GFX_CGA4 then
+  begin
+    cE := Cga4Even[col];
+    cO := Cga4Odd[col];
+    bE := (cE shl 6) or (cO shl 4) or (cE shl 2) or cO;
+    bO := (cO shl 6) or (cE shl 4) or (cO shl 2) or cE;
+    bx0 := (x0 + 3) shr 2;
+    bx1 := ((x1 + 1) shr 2) - 1;
+    for pass := 0 to 3 do
+    begin
+      y := y0 + PassOrd[pass];
+      while y <= y1 do
+      begin
+        x := x0;
+        while (x <= x1) and (x < (bx0 shl 2)) do begin PutPix(x, y, col); Inc(x); end;
+        if bx1 >= bx0 then
+        begin
+          off := ((Word(y) and 1) shl 13) + (Word(y shr 1) * 80) + Word(bx0);
+          if (y and 1) = 0 then p := bE else p := bO;
+          FillChar(Mem[$B800:off], Word(bx1 - bx0 + 1), p);
+          x := (bx1 + 1) shl 2;
+          while x <= x1 do begin PutPix(x, y, col); Inc(x); end;
+        end;
+        Inc(y, 4);
+      end;
+      if pass < 3 then GfxWaitTicks(1);
+    end;
+  end
+  else
+    FillRect(x0, y0, x1, y1, col);
 end;
 
 procedure GfxWaitTicks(n: Word);

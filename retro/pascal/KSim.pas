@@ -142,7 +142,10 @@ begin
        (@opts.VisitPrompt <> nil) then
       visits := opts.VisitPrompt(ev, pairs^[k].Camp);
 
-    ResolveBattle(w, ev, rng, visits, opts.TacticChooser, opts.PreBattleBrief, res^);
+    ResolveBattle(w, ev, rng, visits, opts.TacticChooser, opts.PreBattleBrief,
+                  opts.RoundReport, res^);
+    if pInv and (@opts.BattleAfter <> nil) then
+      opts.BattleAfter(res^, bfPlayerIsAtk in ev.Flags);
     if summary.BattleCount < MAX_BATTLE_RES then
     begin
       summary.Battles[summary.BattleCount] := res^;

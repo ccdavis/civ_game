@@ -606,6 +606,9 @@ type
   TPostStayFn      = function(camp: PCampaign): Boolean;
   TBattleAnnFn     = procedure(const ev: TBattleEvent; camp: PCampaign);
   TPreBriefFn      = procedure(const modSum, navRep: string);
+  TBattleRoundFn   = procedure(const atkS, dfnS: TBattleSide; const rep: TBattleRoundRep;
+                               playerIsAtk: Boolean);
+  TBattleAfterFn   = procedure(const res: TBattleResult; playerIsAtk: Boolean);
   TTransitPromptFn = function(atk, tgt: TNationId; troops: TTroops; canGoAround: Boolean): Boolean;
   TMilitiaPromptFn = function(const ev: TBattleEvent; camp: PCampaign; const cap: TMilitiaCap): TTroops;
   TEnvoyPromptFn   = function(const pr: TEnvoyProposal): Boolean;
@@ -618,6 +621,8 @@ type
     DeputyAlreadyRan: Boolean;
     BattleAnnounce: TBattleAnnFn;
     PreBattleBrief: TPreBriefFn;
+    RoundReport: TBattleRoundFn;
+    BattleAfter: TBattleAfterFn;
     TransitPrompt: TTransitPromptFn;
     MilitiaPrompt: TMilitiaPromptFn;
     EnvoyPrompt: TEnvoyPromptFn;
