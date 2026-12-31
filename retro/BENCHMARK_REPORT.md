@@ -1,5 +1,7 @@
 # Kalyria Retro Port Benchmark & Architecture Report
 
+> **Note:** This report is a record. The C++ builds it measures (`linux`, `dos32`, `dos32c`, `dos16`, `bc31flat`, `tc3ovr`), their sources, and their `make` targets have since been removed from the tree; only the Turbo Pascal 7.0 builds (`tp7`, `tp7ovr`) remain. The C++ port is in the git history up to commit `2a7f0d5`.
+
 This report compares every implementation of **Kalyria: Chronicles of the Long Descent** built across modern and vintage toolchains, with **feature-comparable text modes** across all compact DOS builds:
 
 - **Condensed Art Descriptions**: All compact DOS builds (`dos32c`, `dos16`, `tc3ovr`, `bc31flat`, `tp7`, `tp7ovr`) use concise city and battle scene descriptions instead of the 727-line procedural classical-art prose generator (`art.cpp`, kept only in the exact-Go reference builds).
