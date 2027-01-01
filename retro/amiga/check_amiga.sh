@@ -76,7 +76,7 @@ if [ -n "$FSUAE_SHARE" ]; then
   SHARE_ARGS+=(--share-dir="$FSUAE_SHARE")
 fi
 
-HOME=/tmp LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null \
+HOME=/tmp SDL_VIDEODRIVER=x11 LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null \
 xvfb-run -a -s "-screen 0 800x600x24" bash -c '
   "$1" --base-dir="$2/fsbase" "${@:4}" --window-width=800 --window-height=600 "$2/qa.fs-uae" >/dev/null 2>&1 &
   PID=$!

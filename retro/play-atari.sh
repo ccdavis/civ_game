@@ -47,6 +47,18 @@ fi
 mkdir -p "$OUT/SAVES"
 printf '%s\n' "--savedir SAVES ${PASS_ARGS[*]:-}" > "$OUT/KALYRIA.ARG"
 
+# On WSL2 with WSLg, force SDL2 onto XWayland (x11) for reliable keyboard input
+# and wire PulseAudio cleanly.
+if [[ -d /mnt/wslg ]]; then
+  export DISPLAY="${DISPLAY:-:0}"
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/mnt/wslg/runtime-dir}"
+  export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-x11}"
+  if [[ -S /mnt/wslg/PulseServer ]]; then
+    export PULSE_SERVER="${PULSE_SERVER:-unix:/mnt/wslg/PulseServer}"
+    export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-pulseaudio}"
+  fi
+fi
+
 exec "$HATARI_BIN" \
   --tos "$TOS_IMG" \
   --machine "$MACHINE" \

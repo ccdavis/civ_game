@@ -153,6 +153,7 @@ procedure AmiPaneClear;
 var
   fy: Integer;
 begin
+  AmigaSyncUiBack;
   fy := AmigaUiHeight - 14;
   UiFillRect(0, 14, UI_W - 1, fy, 0);
 end;
@@ -187,6 +188,7 @@ var
   used, top, bot: Integer;
   col: Byte;
 begin
+  AmigaSyncUiBack;
   if ok then col := 15 else col := 12;
   if ok and (gWorld <> nil) then AmiTopBar(gWorld, gWorld^.Nations[gWorld^.Core.PlayerId]);
   top := 28;
@@ -363,6 +365,7 @@ begin
   if m.Count <= 0 then begin AmiMenuRun := AmiReadChoice; Exit; end;
   if (m.Sel < 0) or (m.Sel >= m.Count) then m.Sel := 0;
   AmiMenuDrawAll(m);
+  AmigaPresent;
   SfxPlayPending;
 
   repeat
@@ -374,8 +377,10 @@ begin
       begin
         oldSel := m.Sel;
         m.Sel := newSel;
+        AmigaDrawToFront(True);
         AmiMenuDrawItem(m, oldSel, False);
         AmiMenuDrawItem(m, m.Sel, True);
+        AmigaDrawToFront(False);
       end;
     end
     else if ch = KEY_CLICK then
@@ -390,8 +395,10 @@ begin
           m.Sel := i;
           if oldSel <> m.Sel then
           begin
+            AmigaDrawToFront(True);
             AmiMenuDrawItem(m, oldSel, False);
             AmiMenuDrawItem(m, m.Sel, True);
+            AmigaDrawToFront(False);
           end;
           AmiMenuRun := m.Items[m.Sel].HotKey;
           Exit;
@@ -418,8 +425,10 @@ begin
           m.Sel := i;
           if oldSel <> m.Sel then
           begin
+            AmigaDrawToFront(True);
             AmiMenuDrawItem(m, oldSel, False);
             AmiMenuDrawItem(m, m.Sel, True);
+            AmigaDrawToFront(False);
           end;
           AmiMenuRun := lc;
           Exit;
@@ -446,14 +455,16 @@ begin
   top := AmigaUiHeight - 66;
   bot := AmigaUiHeight - 16;
   if top < 18 then top := 18;
+  AmigaSyncUiBack;
+  UiFillRect(36, top, UI_W - 37, bot, 1);
+  UiFrameRect(36, top, UI_W - 37, bot, 14);
+  UiText(48, top + 8, Copy(prompt, 1, 68), 14);
+  AmiFootBar('[Type] Input   [Enter] Accept   [Esc] Cancel');
+  UiFillRect(48, top + 24, UI_W - 49, top + 38, 0);
+  UiFrameRect(48, top + 24, UI_W - 49, top + 38, 6);
+  UiText(54, top + 27, buf + '_', 15);
+  AmigaPresent;
   repeat
-    UiFillRect(36, top, UI_W - 37, bot, 1);
-    UiFrameRect(36, top, UI_W - 37, bot, 14);
-    UiText(48, top + 8, Copy(prompt, 1, 68), 14);
-    UiFillRect(48, top + 24, UI_W - 49, top + 38, 0);
-    UiFrameRect(48, top + 24, UI_W - 49, top + 38, 6);
-    UiText(54, top + 27, buf + '_', 15);
-    AmiFootBar('[Type] Input   [Enter] Accept   [Esc] Cancel');
     ch := AmigaWaitEvent;
     if ch = KEY_ESC then Exit
     else if ch = KEY_ENTER then
@@ -464,10 +475,23 @@ begin
     end
     else if ch = KEY_BKSP then
     begin
-      if Length(buf) > 0 then Delete(buf, Length(buf), 1);
+      if Length(buf) > 0 then
+      begin
+        Delete(buf, Length(buf), 1);
+        AmigaDrawToFront(True);
+        UiFillRect(50, top + 25, UI_W - 51, top + 37, 0);
+        UiText(54, top + 27, buf + '_', 15);
+        AmigaDrawToFront(False);
+      end;
     end
     else if (ch >= ' ') and (ch <= '~') and (Length(buf) < 40) then
+    begin
       buf := buf + ch;
+      AmigaDrawToFront(True);
+      UiFillRect(50, top + 25, UI_W - 51, top + 37, 0);
+      UiText(54, top + 27, buf + '_', 15);
+      AmigaDrawToFront(False);
+    end;
   until False;
 end;
 
@@ -498,6 +522,7 @@ begin
   top := AmigaUiHeight - 62;
   bot := AmigaUiHeight - 16;
   if top < 18 then top := 18;
+  AmigaSyncUiBack;
   UiFillRect(40, top, UI_W - 41, bot, 1);
   UiFrameRect(40, top, UI_W - 41, bot, 14);
   UiTextCenter(top + 8, Copy(prompt, 1, 66), 14);
@@ -537,6 +562,7 @@ procedure PageNextBreak;
 begin
   AmiFootBar('[Any key / Click] Next Page...');
   if AmiReadChoice = #0 then ;
+  AmigaSyncUiBack;
   UiFillRect(0, 14, UI_W - 1, UI_H_PAGE - 14, 0);
   UiText(8, 18, gAmiPageTitle + ' (cont.)', 14);
   UiHLine(8, UI_W - 9, 28, 6);
@@ -699,6 +725,7 @@ begin
   else
     AmiFootBar('[Enter/Click] Council Hall   [1-7] Envoys   [B] Briefing   [0] End Year');
 
+  AmigaPresent;
   SfxPlayPending;
   pulse := 0;
   repeat
@@ -707,9 +734,17 @@ begin
     begin
       Inc(pulse);
       if (pulse and 15) = 0 then
-        AmigaArtDot(MapCapX[pid], MapCapY[pid], 3, 7, 9)
+      begin
+        AmigaDrawToFront(True);
+        AmigaArtDot(MapCapX[pid], MapCapY[pid], 3, 7, 9);
+        AmigaDrawToFront(False);
+      end
       else if (pulse and 15) = 8 then
+      begin
+        AmigaDrawToFront(True);
         AmigaArtDot(MapCapX[pid], MapCapY[pid], 3, 8, 7);
+        AmigaDrawToFront(False);
+      end;
     end;
 
     if AmigaPollEvent(ch) then
@@ -719,9 +754,11 @@ begin
         i := MenuFindSpatial(m, ch);
         if i <> m.Sel then
         begin
+          AmigaDrawToFront(True);
           AmiMenuDrawItem(m, m.Sel, False);
           m.Sel := i;
           AmiMenuDrawItem(m, m.Sel, True);
+          AmigaDrawToFront(False);
         end;
       end
       else if ch = KEY_CLICK then
@@ -1025,6 +1062,7 @@ begin
   UiTextCenter(42, 'THE WHEEL OF THE YEAR TURNS...', 14);
   UiTextCenter(60, Copy(stageText, 1, 70), 11);
   AmiFootBar('Simulating Year ' + FmtInt(w^.Core.Year) + '...');
+  AmigaPresent;
   if not gScriptActive then DOSDelay(14);
 end;
 

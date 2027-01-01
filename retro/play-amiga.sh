@@ -54,4 +54,16 @@ if [ -n "$FSUAE_SHARE" ]; then
   SHARE_ARGS+=(--share-dir="$FSUAE_SHARE")
 fi
 
+# On WSL2 with WSLg, force SDL2 onto XWayland (x11) for reliable keyboard input
+# and wire PulseAudio cleanly.
+if [[ -d /mnt/wslg ]]; then
+  export DISPLAY="${DISPLAY:-:0}"
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/mnt/wslg/runtime-dir}"
+  export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-x11}"
+  if [[ -S /mnt/wslg/PulseServer ]]; then
+    export PULSE_SERVER="${PULSE_SERVER:-unix:/mnt/wslg/PulseServer}"
+    export SDL_AUDIODRIVER="${SDL_AUDIODRIVER:-pulseaudio}"
+  fi
+fi
+
 exec "$FSUAE_BIN" --base-dir="$OUT/fsbase" "${SHARE_ARGS[@]}" "$OUT/kalyria.fs-uae"

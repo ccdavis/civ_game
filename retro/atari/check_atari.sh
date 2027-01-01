@@ -61,7 +61,7 @@ run_hatari_case() {
   printf '%s\n' "$argstr" > "$QA/KALYRIA.ARG"
   rm -f "$QA/$donefile" "$QA"/*.MRK
 
-  xvfb-run -a -s "-screen 0 800x600x24" bash -c '
+  HOME=/tmp SDL_VIDEODRIVER=x11 xvfb-run -a -s "-screen 0 800x600x24" bash -c '
     "$1" \
       --tos "$2" \
       --machine "$3" --memsize 2 --monitor rgb \

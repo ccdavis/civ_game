@@ -152,6 +152,7 @@ procedure StPaneClear;
 var
   fy: Integer;
 begin
+  AtariSyncAllBack;
   fy := AtariUiHeight - 13;
   UiFillRect(0, 10, UI_W - 1, fy, COL_BG);
 end;
@@ -163,7 +164,9 @@ begin
   begin
     AtariDrawArt(artId);
     gStLastArt := artId;
-  end;
+  end
+  else
+    AtariSyncArtBack;
   StTopBar(w, p);
   StPaneClear;
 end;
@@ -186,6 +189,7 @@ var
   used, top, bot, maxR: Integer;
   col: Byte;
 begin
+  AtariSyncAllBack;
   if ok then col := COL_IVORY else col := COL_GOLD;
   if ok and (gWorld <> nil) then StTopBar(gWorld, gWorld^.Nations[gWorld^.Core.PlayerId]);
   if gLayout = LAYOUT_PAGE then
@@ -382,6 +386,7 @@ begin
   if m.Count <= 0 then begin StMenuRun := StReadChoice; Exit; end;
   if (m.Sel < 0) or (m.Sel >= m.Count) then m.Sel := 0;
   StMenuDrawAll(m);
+  AtariPresent;
   SfxPlayPending;
 
   repeat
@@ -393,8 +398,10 @@ begin
       begin
         oldSel := m.Sel;
         m.Sel := newSel;
+        AtariDrawToFront(True);
         StMenuDrawItem(m, oldSel, False);
         StMenuDrawItem(m, m.Sel, True);
+        AtariDrawToFront(False);
       end;
     end
     else if (ch = KEY_ENTER) or (ch = ' ') then
@@ -417,8 +424,10 @@ begin
           m.Sel := i;
           if oldSel <> m.Sel then
           begin
+            AtariDrawToFront(True);
             StMenuDrawItem(m, oldSel, False);
             StMenuDrawItem(m, m.Sel, True);
+            AtariDrawToFront(False);
           end;
           StMenuRun := lc;
           Exit;
@@ -444,14 +453,16 @@ begin
   buf := defVal;
   if gLayout = LAYOUT_PAGE then begin top := 130; bot := 174; end
   else begin top := 20; bot := 68; end;
+  AtariSyncAllBack;
+  UiFillRect(32, top, UI_W - 33, bot, COL_BG);
+  UiFrameRect(32, top, UI_W - 33, bot, COL_GOLD);
+  UiText(48, top + 6, Copy(prompt, 1, 68), COL_GOLD);
+  UiFillRect(48, top + 20, UI_W - 49, top + 34, COL_BG);
+  UiFrameRect(48, top + 20, UI_W - 49, top + 34, COL_AQUA);
+  UiText(56, top + 23, buf + '_', COL_IVORY);
+  StFootBar('[Type] Input   [Enter] Accept   [Esc] Cancel');
+  AtariPresent;
   repeat
-    UiFillRect(32, top, UI_W - 33, bot, COL_BG);
-    UiFrameRect(32, top, UI_W - 33, bot, COL_GOLD);
-    UiText(48, top + 6, Copy(prompt, 1, 68), COL_GOLD);
-    UiFillRect(48, top + 20, UI_W - 49, top + 34, COL_BG);
-    UiFrameRect(48, top + 20, UI_W - 49, top + 34, COL_AQUA);
-    UiText(56, top + 23, buf + '_', COL_IVORY);
-    StFootBar('[Type] Input   [Enter] Accept   [Esc] Cancel');
     ch := AtariWaitEvent;
     if ch = KEY_ESC then Exit
     else if ch = KEY_ENTER then
@@ -462,10 +473,23 @@ begin
     end
     else if ch = KEY_BKSP then
     begin
-      if Length(buf) > 0 then Delete(buf, Length(buf), 1);
+      if Length(buf) > 0 then
+      begin
+        Delete(buf, Length(buf), 1);
+        AtariDrawToFront(True);
+        UiFillRect(50, top + 21, UI_W - 51, top + 33, COL_BG);
+        UiText(56, top + 23, buf + '_', COL_IVORY);
+        AtariDrawToFront(False);
+      end;
     end
     else if (ch >= ' ') and (ch <= '~') and (Length(buf) < 40) then
+    begin
       buf := buf + ch;
+      AtariDrawToFront(True);
+      UiFillRect(50, top + 21, UI_W - 51, top + 33, COL_BG);
+      UiText(56, top + 23, buf + '_', COL_IVORY);
+      AtariDrawToFront(False);
+    end;
   until False;
 end;
 
@@ -494,14 +518,15 @@ var
   top, bot, initSel: Integer;
 begin
   if gLayout = LAYOUT_PAGE then begin top := 134; bot := 178; end
-  else begin top := 36; bot := 73; end;
+  else begin top := 38; bot := 74; end;
+  AtariSyncAllBack;
   UiFillRect(32, top, UI_W - 33, bot, COL_BG);
   UiFrameRect(32, top, UI_W - 33, bot, COL_GOLD);
-  UiTextCenter(top + 5, Copy(prompt, 1, 68), COL_GOLD);
+  UiTextCenter(top + 4, Copy(prompt, 1, 68), COL_GOLD);
   if defaultNo then initSel := 1 else initSel := 0;
   StMenuInit(m, 2, initSel);
-  StMenuAddBtn(m, 160, top + 19, 136, 'y', '[Y] Yes', COL_AQUA);
-  StMenuAddBtn(m, 344, top + 19, 136, 'n', '[N] No', COL_IVORY);
+  StMenuAddBtn(m, 160, top + 18, 136, 'y', '[Y] Yes', COL_AQUA);
+  StMenuAddBtn(m, 344, top + 18, 136, 'n', '[N] No', COL_IVORY);
   if canEsc then StFootBar('[Arrows/Y/N] Choose   [Enter] Confirm   [Esc] Cancel')
   else StFootBar('[Arrows/Y/N] Choose   [Enter] Confirm');
   repeat
@@ -534,6 +559,7 @@ procedure PageNextBreak;
 begin
   StFootBar('[Any key] Next Page...');
   if StReadChoice = #0 then ;
+  AtariSyncAllBack;
   UiFillRect(0, 10, UI_W - 1, UI_H_PAGE - 13, COL_BG);
   UiText(8, 12, gStPageTitle + ' (cont.)', COL_GOLD);
   UiHLine(8, UI_W - 9, 21, COL_GOLD);
@@ -690,6 +716,7 @@ begin
   else
     StFootBar('[Enter] Council Hall   [1-7] Envoys   [B] Briefing   [0] End Year');
 
+  AtariPresent;
   SfxPlayPending;
   pulse := 0;
   repeat
@@ -697,9 +724,17 @@ begin
     begin
       Inc(pulse);
       if (pulse and 15) = 0 then
-        AtariArtDot(MapCapX[pid], MapCapY[pid], 3, 7, 8)
+      begin
+        AtariDrawToFront(True);
+        AtariArtDot(MapCapX[pid], MapCapY[pid], 3, 7, 8);
+        AtariDrawToFront(False);
+      end
       else if (pulse and 15) = 8 then
+      begin
+        AtariDrawToFront(True);
         AtariArtDot(MapCapX[pid], MapCapY[pid], 3, 6, 4);
+        AtariDrawToFront(False);
+      end;
     end;
 
     if AtariPollEvent(ch) then
@@ -709,9 +744,11 @@ begin
         i := MenuFindSpatial(m, ch);
         if i <> m.Sel then
         begin
+          AtariDrawToFront(True);
           StMenuDrawItem(m, m.Sel, False);
           m.Sel := i;
           StMenuDrawItem(m, m.Sel, True);
+          AtariDrawToFront(False);
         end;
       end
       else if (ch = KEY_ENTER) or (ch = ' ') then
@@ -970,6 +1007,7 @@ begin
   UiTextCenter(26, 'THE WHEEL OF THE YEAR TURNS...', COL_GOLD);
   UiTextCenter(42, Copy(stageText, 1, 70), COL_AQUA);
   StFootBar('Simulating Year ' + FmtInt(w^.Core.Year) + '...');
+  AtariPresent;
   if not gScriptActive then AtariDelayVbls(16);
 end;
 

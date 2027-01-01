@@ -441,7 +441,7 @@ begin
   AmiPaneClear;
   UiText(8, 17, 'CAMPAIGN OBJECTIVE AGAINST ' + UpperStr(NationName(tgt)) + ':', 14);
   AmiMenuInit(m, 2, 0);
-  AmiMenuAddBtn(m, 8,   34, 304, '1', '[1] Raid Frontier (plunder & captives)', 15);
+  AmiMenuAddBtn(m, 8,   34, 304, '1', '[1] Raid Frontier (plunder)', 15);
   AmiMenuAddBtn(m, 8,   56, 304, '2', '[2] Conquer Border Province', 15);
   AmiMenuAddBtn(m, 8,   78, 304, '3', '[3] Besiege Enemy Capital', 15);
   AmiMenuAddBtn(m, 326, 34, 304, '4', '[4] Subjugate Realm (tribute)', 15);

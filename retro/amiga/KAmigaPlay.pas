@@ -47,9 +47,9 @@ begin
     else if bfSurprise in ev.Flags then hdr := 'SURPRISE ATTACK: '
     else hdr := 'BATTLE DISPATCH: ';
     UiText(8, 18, hdr + UpperStr(NationName(ev.Attacker)) + ' vs ' + UpperStr(NationName(ev.Defender)), 14);
-    UiText(8, 30, FmtComma(ev.AtkTroops) + ' attackers vs ' +
-           FmtComma(ev.DfnTroops + ev.DfnMilitia) + ' defenders  |  Terrain: ' +
-           TerrainName(ev.Terrain) + '  |  Weather: ' + WeatherName(ev.Weather), 15);
+    UiText(8, 30, FmtComma(ev.AtkTroops) + ' atk vs ' +
+           FmtComma(ev.DfnTroops + ev.DfnMilitia) + ' dfn  |  ' +
+           TerrainName(ev.Terrain) + ' / ' + WeatherName(ev.Weather), 15);
     if Length(ev.Desc) > 0 then
       UiWrapText(8, 44, AMI_COLS, 6, ev.Desc, 7, used);
   end;

@@ -18,12 +18,14 @@ Target order and engineering notes for porting Kalyria beyond IBM PC / DOS (`ret
    - Binary + Art Pack: `336 KB` + `386 KB` = `722 KB` (fits on a single 720 KB double-sided Atari ST floppy).
    - Build & Play: `make -C retro atari`, `make -C retro atari-check` (verifies both STE 4,096-color and stock 520ST 512-color in Hatari + EmuTOS), `retro/play-atari.sh`.
 
-3. **Tandy Color Computer 3 (6809, 512 KB, CMOC or OS-9 Level II)** — *Next*
-   - Full 8-bit graphical port! Native `320x200x16` (64-color palette, packed 4-bit nibbles matching Tandy 1000 Mode `09h`).
-   - C port using `cmoc` (or OS-9 C) with 8 KB GIME MMU banking.
-   - Testing: `xroar` / MAME CoCo 3 emulation.
+3. **Tandy Color Computer 3 (6809, 512 KB, CMOC + LWTOOLS, XRoar)** — *Completed*
+   - Native Motorola 6809 machine code + inline 6809 assembly built with **CMOC 0.1.102** (`--void-target`, zero BASIC ROM dependencies) + **LWTOOLS 4.26** (`lwasm`/`lwlink`), running in **1.79 MHz double-speed (`$FFD9`)** with **512 KB GIME MMU hardware banking**:
+     - Resident Kernel (`$A000-$FDFF`, banks `$3D..$3F`, 23 KB) + 4 × 24 KB MMU Code Overlays (`$4000-$9FFF`, banks `$27..$2F` & `$3A..$3C`, 69 KB total — 6.7 µs bank switches, zero disk seeks after boot!) + 248 KB dynamic fresco RLE RAM cache (`$08..$26`) + 56 KB decoded map cache (`$00..$06`) + Low RAM (`$0020-$1518`) + 2.7 KB hardware stack (`$1FF0`).
+   - Graphics: Genuine **GIME 225-Line HSYNC Timer FIRQ Mid-Screen Resolution + Dual-Palette Raster Split** with **True Hardware Double Buffering (`$FF9D/$FF9E`, Buffer A `$60000` / Buffer B `$6A000`, atomic VSYNC flip)** and **6809 Stack-Blasting (`PSHU Y,X,D`)** — `320x112` **32-color** split-band frescoes (two 16-color palettes from CoCo 3's 64-color RGB palette switched cleanly at `Y=56`, `KALYRIA.C3X`, 297 KB packed-nibble RLE) above crisp **`640x113` 80-column 4-color UI** (Royal Navy header/footer + Deep Aegean Night body), `320x160` 16-color shaded 31-province Dynamic Map above `640x65` dashboard, and full `640x225` 80-column paginated reader.
+   - Sound & Storage: CoCo 3 **6-bit DAC audio (`$FF20`)** + direct **`$FF00/$FF02` keyboard matrix** + native **RS-DOS WD1793/WD2793 FDC (`$FF40/$FF48-$FF4B`)** booting from an open-source 32 KB `coco3_boot.rom` (zero proprietary Tandy ROMs required), packaged onto a single 720 KB DS/DD `KALYRIA.DSK` + 160 KB `SAVES.DSK` (6 × 8 KB named save slots).
+   - Build & Play: `make -C retro coco3`, `make -C retro coco3-check` (verifies full gameplay, Year 1 simulation, and Drive 1 save/reload in XRoar), `retro/play-coco3.sh`.
 
-4. **Generic CP/M-80 (`80x24` text, Z80/8080, overlaid)**
+4. **Generic CP/M-80 (`80x24` text, Z80/8080, overlaid)** — *Next*
    - Covers TRS-80 Model 4 (CP/M), Commodore 128 (CP/M 3.0), Kaypro II/4, Osborne 1, Amstrad CPC 6128/PCW, and late-70s S-100 Altair/IMSAI systems.
    - Either `z88dk` (C with 32-bit `long` + disk-overlaid phases, supports 8080 & Z80) or Turbo Pascal 3.01A (Z80 with built-in disk `overlay` procedures, 16-bit scaled math).
    - Testing: headless CP/M emulator (`RunCPM` / `z80pack`).

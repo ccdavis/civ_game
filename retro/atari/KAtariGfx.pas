@@ -73,6 +73,10 @@ var
 function AtariGfxInit(const stxPath: string): Boolean;
 procedure AtariGfxDone;
 procedure AtariSetLayout(lay: Byte);
+procedure AtariPresent;
+procedure AtariDrawToFront(enable: Boolean);
+procedure AtariSyncArtBack;
+procedure AtariSyncAllBack;
 function AtariUiHeight: Integer;
 procedure AtariDelayVbls(n: Integer);
 
@@ -154,8 +158,14 @@ var
   gIsrLayout: Byte;
   gIsrStage: Byte;
   gIsrActive: Byte;
+  gVblFlip: Byte;
+  gNextPhysHi: Byte;
+  gNextPhysMid: Byte;
+  gNextLayout: Byte;
   gPalTop: array[0..15] of Word;
   gPalBot: array[0..15] of Word;
+  gNextPalTop: array[0..15] of Word;
+  gNextPalBot: array[0..15] of Word;
   gOldVbl: Pointer;
   gOldTb: Pointer;
   gOldIera: Byte;
@@ -163,12 +173,20 @@ var
   gOldTbcr: Byte;
   gOldRez: SmallInt;
   gOldPal: array[0..15] of Word;
+  gOrigPhys: PByteBuf;
+  gBackRaw: Pointer;
+  gFrontBuf: PByteBuf;
+  gBackBuf: PByteBuf;
   gPhys: PByteBuf;
+  gBackDirty: Boolean;
+  gDrawFront: Boolean;
   gUiBaseY: Integer;
   gRowOff: array[0..199] of Word;
 
   gStxFile: File;
   gStxOpen: Boolean;
+  gStxCache: PByteBuf;
+  gStxCacheSize: LongInt;
   gStxCount: Word;
   gStxDir: array[0..MAX_STX_ENTRIES - 1] of TStxDirEntry;
   gIOBuf: PByteBuf;
@@ -299,6 +317,37 @@ asm
   clr.b   $1B(a2)              { Stop Timer B at top of frame }
   clr.b   gIsrStage
 
+  { Atomic Hardware Double-Buffer Flip + Palette + Layout commit during VBL! }
+  tst.b   gVblFlip
+  beq     @no_flip
+  clr.b   gVblFlip
+  move.l  #$FFFF8201, a0
+  move.b  gNextPhysHi,  (a0)
+  move.b  gNextPhysMid, 2(a0)
+  move.b  gNextLayout,  gIsrLayout
+  lea     gNextPalTop, a0
+  lea     gPalTop, a1
+  move.l  (a0)+, (a1)+
+  move.l  (a0)+, (a1)+
+  move.l  (a0)+, (a1)+
+  move.l  (a0)+, (a1)+
+  move.l  (a0)+, (a1)+
+  move.l  (a0)+, (a1)+
+  move.l  (a0)+, (a1)+
+  move.l  (a0)+, (a1)+
+  lea     gNextPalBot, a0
+  lea     gPalBot, a1
+  move.l  (a0)+, (a1)+
+  move.l  (a0)+, (a1)+
+  move.l  (a0)+, (a1)+
+  move.l  (a0)+, (a1)+
+  move.l  (a0)+, (a1)+
+  move.l  (a0)+, (a1)+
+  move.l  (a0)+, (a1)+
+  move.l  (a0)+, (a1)+
+  move.l  #$FFFF8240, a1
+@no_flip:
+
   move.b  gIsrLayout, d0
   cmp.b   #2, d0
   beq     @vbl_page
@@ -420,8 +469,9 @@ end;
 function OpenStx(const path: string): Boolean;
 var
   hdr: array[0..7] of Byte;
-  got: Word;
+  got, rd: Word;
   cnt, i: Integer;
+  off: LongInt;
   rec: array[0..15] of Byte;
 begin
   OpenStx := False;
@@ -456,6 +506,39 @@ begin
     Inc(gStxCount);
   end;
   gStxOpen := gStxCount > 0;
+  { Cache entire KALYRIA.STX (~386 KB) in ST RAM so every scene switch has ZERO disk seeks! }
+  gStxCache := nil;
+  gStxCacheSize := 0;
+  if gStxOpen then
+  begin
+    {$I-} gStxCacheSize := FileSize(gStxFile); {$I+}
+    if (IOResult = 0) and (gStxCacheSize > 64) and (gStxCacheSize < 600000) then
+    begin
+      GetMem(gStxCache, gStxCacheSize);
+      if gStxCache <> nil then
+      begin
+        {$I-} Seek(gStxFile, 0); {$I+}
+        if IOResult = 0 then
+        begin
+          off := 0;
+          while off < gStxCacheSize do
+          begin
+            if gStxCacheSize - off > 16384 then got := 16384
+            else got := Word(gStxCacheSize - off);
+            {$I-} BlockRead(gStxFile, (PByte(gStxCache) + off)^, got, rd); {$I+}
+            if (IOResult <> 0) or (rd = 0) then
+            begin
+              FreeMem(gStxCache, gStxCacheSize);
+              gStxCache := nil;
+              gStxCacheSize := 0;
+              Break;
+            end;
+            Inc(off, LongInt(rd));
+          end;
+        end;
+      end;
+    end;
+  end;
   OpenStx := gStxOpen;
 end;
 
@@ -472,8 +555,18 @@ begin
   gUiBaseY := 112;
 
   gOldRez := xbios_getrez;
-  gPhys := PByteBuf(xbios_physbase);
-  if gPhys = nil then Exit;
+  gOrigPhys := PByteBuf(xbios_physbase);
+  if gOrigPhys = nil then Exit;
+
+  { Allocate 256-byte aligned second 32,000-byte hardware framebuffer for tear-free double buffering! }
+  GetMem(gBackRaw, 32256);
+  if gBackRaw = nil then Exit;
+  gFrontBuf := gOrigPhys;
+  gBackBuf  := PByteBuf((LongWord(gBackRaw) + 255) and (not LongWord(255)));
+  gPhys     := gBackBuf;
+  gBackDirty := False;
+  gDrawFront := False;
+  gVblFlip   := 0;
 
   for i := 0 to 199 do gRowOff[i] := Word(i) * 160;
 
@@ -485,13 +578,16 @@ begin
   begin
     gPalTop[i] := SUNDIAL_PAL16[i];
     gPalBot[i] := SUNDIAL_PAL16[i];
+    gNextPalTop[i] := SUNDIAL_PAL16[i];
+    gNextPalBot[i] := SUNDIAL_PAL16[i];
     gMapPal[i] := SUNDIAL_PAL16[i];
   end;
 
-  { Clear 32,000-byte Atari ST framebuffer cleanly }
-  FillChar(gPhys^[0], 32000, 0);
+  { Clear both 32,000-byte Atari ST framebuffers cleanly }
+  FillChar(gFrontBuf^[0], 32000, 0);
+  FillChar(gBackBuf^[0], 32000, 0);
   { Start in ST Low-Res cleanly via XBIOS before installing Timer-B split }
-  xbios_setscreen(Pointer(-1), Pointer(-1), 0);
+  xbios_setscreen(Pointer(-1), gOrigPhys, 0);
   xbios_vsync;
   xbios_supexec(@InstallIsrsSup);
   xbios_vsync;
@@ -506,7 +602,7 @@ begin
   begin
     xbios_supexec(@RemoveIsrsSup);
     xbios_vsync;
-    xbios_setscreen(Pointer(-1), Pointer(-1), gOldRez);
+    xbios_setscreen(gOrigPhys, gOrigPhys, gOldRez);
     xbios_vsync;
     gGfxReady := False;
   end;
@@ -515,6 +611,8 @@ begin
     {$I-} Close(gStxFile); {$I+} if IOResult <> 0 then ;
     gStxOpen := False;
   end;
+  if gStxCache <> nil then begin FreeMem(gStxCache, gStxCacheSize); gStxCache := nil; end;
+  if gBackRaw <> nil then begin FreeMem(gBackRaw, 32256); gBackRaw := nil; end;
   if gIOBuf <> nil then begin FreeMem(gIOBuf, 32768); gIOBuf := nil; end;
   if gMapBuf <> nil then begin FreeMem(gMapBuf, 51200); gMapBuf := nil; end;
 end;
@@ -529,8 +627,44 @@ begin
     LAYOUT_PAGE: gUiBaseY := 0;
   else           gUiBaseY := 112;
   end;
-  gIsrLayout := lay;
+  gBackDirty := True;
+end;
+
+procedure AtariDrawToFront(enable: Boolean);
+begin
+  gDrawFront := enable;
+  if enable then gPhys := gFrontBuf else gPhys := gBackBuf;
+end;
+
+procedure AtariSyncArtBack;
+begin
+  if not gGfxReady then Exit;
+  Move(gFrontBuf^[0], gBackBuf^[0], 112 * 160);
+  gBackDirty := True;
+end;
+
+procedure AtariSyncAllBack;
+begin
+  if (not gGfxReady) or gBackDirty then Exit;
+  Move(gFrontBuf^[0], gBackBuf^[0], 32000);
+  gBackDirty := True;
+end;
+
+procedure AtariPresent;
+var
+  tmp: PByteBuf;
+begin
+  if (not gGfxReady) or (not gBackDirty) then Exit;
+  gNextPhysHi  := Byte((LongWord(gBackBuf) shr 16) and $FF);
+  gNextPhysMid := Byte((LongWord(gBackBuf) shr 8) and $FF);
+  gNextLayout  := gLayout;
+  gVblFlip     := 1;
   xbios_vsync;
+  tmp := gFrontBuf;
+  gFrontBuf := gBackBuf;
+  gBackBuf := tmp;
+  gBackDirty := False;
+  if gDrawFront then gPhys := gFrontBuf else gPhys := gBackBuf;
 end;
 
 function AtariUiHeight: Integer;
@@ -546,6 +680,7 @@ procedure AtariDelayVbls(n: Integer);
 var
   i: Integer;
 begin
+  AtariPresent;
   for i := 1 to n do xbios_vsync;
 end;
 
@@ -586,31 +721,40 @@ var
   idx, i: Integer;
   got: Word;
   sPos, sLen, rawBytes: LongInt;
+  srcBuf: PByteBuf;
 begin
   if (not gStxOpen) or (not gGfxReady) then Exit;
   idx := FindStx(id);
   if idx < 0 then Exit;
   if gStxDir[idx].Len > 32768 then Exit;
 
-  {$I-}
-  Seek(gStxFile, gStxDir[idx].Off);
-  BlockRead(gStxFile, gIOBuf^[0], Word(gStxDir[idx].Len), got);
-  {$I+}
-  if (IOResult <> 0) or (got < 64) then Exit;
+  if gStxCache <> nil then
+  begin
+    srcBuf := PByteBuf(PByte(gStxCache) + gStxDir[idx].Off);
+    got := Word(gStxDir[idx].Len);
+  end
+  else
+  begin
+    {$I-}
+    Seek(gStxFile, gStxDir[idx].Off);
+    BlockRead(gStxFile, gIOBuf^[0], Word(gStxDir[idx].Len), got);
+    {$I+}
+    if (IOResult <> 0) or (got < 64) then Exit;
+    srcBuf := gIOBuf;
+  end;
 
   rawBytes := LongInt(gStxDir[idx].H) * 160;
   sPos := 64;
   sLen := LongInt(got);
-  { Decode native ST 4-plane interleaved RLE straight into Physbase VRAM! }
-  DecodePackBits(gIOBuf, sPos, sLen, gPhys, rawBytes);
+  { Decode native ST 4-plane interleaved RLE straight into hidden Back Buffer! }
+  DecodePackBits(srcBuf, sPos, sLen, gBackBuf, rawBytes);
 
-  { Install both 16-color palettes atomically at next VBL }
-  xbios_vsync;
   for i := 0 to 15 do
   begin
-    gPalTop[i] := (Word(gIOBuf^[i * 2]) shl 8) or Word(gIOBuf^[i * 2 + 1]);
-    gPalBot[i] := (Word(gIOBuf^[32 + i * 2]) shl 8) or Word(gIOBuf^[32 + i * 2 + 1]);
+    gNextPalTop[i] := (Word(srcBuf^[i * 2]) shl 8) or Word(srcBuf^[i * 2 + 1]);
+    gNextPalBot[i] := (Word(srcBuf^[32 + i * 2]) shl 8) or Word(srcBuf^[32 + i * 2 + 1]);
   end;
+  gBackDirty := True;
 end;
 
 procedure EnsureMapLoaded;
@@ -618,20 +762,30 @@ var
   idx, i: Integer;
   got: Word;
   sPos, sLen: LongInt;
+  srcBuf: PByteBuf;
 begin
   if gMapLoaded or (not gStxOpen) then Exit;
   idx := FindStx(GFX_MAP);
   if (idx < 0) or (gStxDir[idx].Len > 32768) then Exit;
-  {$I-}
-  Seek(gStxFile, gStxDir[idx].Off);
-  BlockRead(gStxFile, gIOBuf^[0], Word(gStxDir[idx].Len), got);
-  {$I+}
-  if (IOResult <> 0) or (got < 64) then Exit;
+  if gStxCache <> nil then
+  begin
+    srcBuf := PByteBuf(PByte(gStxCache) + gStxDir[idx].Off);
+    got := Word(gStxDir[idx].Len);
+  end
+  else
+  begin
+    {$I-}
+    Seek(gStxFile, gStxDir[idx].Off);
+    BlockRead(gStxFile, gIOBuf^[0], Word(gStxDir[idx].Len), got);
+    {$I+}
+    if (IOResult <> 0) or (got < 64) then Exit;
+    srcBuf := gIOBuf;
+  end;
   for i := 0 to 15 do
-    gMapPal[i] := (Word(gIOBuf^[i * 2]) shl 8) or Word(gIOBuf^[i * 2 + 1]);
+    gMapPal[i] := (Word(srcBuf^[i * 2]) shl 8) or Word(srcBuf^[i * 2 + 1]);
   sPos := 64;
   sLen := LongInt(got);
-  DecodePackBits(gIOBuf, sPos, sLen, gMapBuf, 51200);
+  DecodePackBits(srcBuf, sPos, sLen, gMapBuf, 51200);
   gMapLoaded := True;
 end;
 
@@ -694,12 +848,12 @@ begin
     dbra    d6, @grp_loop
     movem.l (sp)+, d0-d7/a0-a3
   end;
-  xbios_vsync;
   for i := 0 to 15 do
   begin
-    gPalTop[i] := gMapPal[i];
-    gPalBot[i] := gMapPal[i];
+    gNextPalTop[i] := gMapPal[i];
+    gNextPalBot[i] := gMapPal[i];
   end;
+  gBackDirty := True;
 end;
 
 { ---- Low-Res 320px Drawing Helpers (for Map arrows, capitals, Sundial) ---- }
@@ -721,6 +875,7 @@ begin
   else gPhys^[off + 4] := gPhys^[off + 4] and inv;
   if (col and 8) <> 0 then gPhys^[off + 6] := gPhys^[off + 6] or mask
   else gPhys^[off + 6] := gPhys^[off + 6] and inv;
+  if not gDrawFront then gBackDirty := True;
 end;
 
 procedure AtariArtLine(x0, y0, x1, y1: Integer; col: Byte);
@@ -772,6 +927,7 @@ begin
   if x0 < 0 then x0 := 0; if y0 < 0 then y0 := 0;
   if x1 > 319 then x1 := 319; if y1 > 159 then y1 := 159;
   if (x1 < x0) or (y1 < y0) then Exit;
+  if not gDrawFront then gBackDirty := True;
   if (col and 1) <> 0 then v0 := $FF else v0 := $00;
   if (col and 2) <> 0 then v1 := $FF else v1 := $00;
   if (col and 4) <> 0 then v2 := $FF else v2 := $00;
@@ -869,12 +1025,12 @@ begin
   AtariArtText(160 - (Length(yrStr) * 4), 10, yrStr, 6);
   if Length(stageText) > 0 then
     AtariArtText(160 - (Length(stageText) * 4), 98, stageText, 12);
-  xbios_vsync;
   for i := 0 to 15 do
   begin
-    gPalTop[i] := SUNDIAL_PAL16[i];
-    gPalBot[i] := SUNDIAL_PAL16[i];
+    gNextPalTop[i] := SUNDIAL_PAL16[i];
+    gNextPalBot[i] := SUNDIAL_PAL16[i];
   end;
+  gBackDirty := True;
 end;
 
 { ---- 640px Med-Res 2-Bitplane UI Drawing Primitives (80 crisp columns!) ---- }
@@ -912,6 +1068,7 @@ begin
   if x1 >= UI_W then x1 := UI_W - 1;
   if y1 >= AtariUiHeight then y1 := AtariUiHeight - 1;
   if (x1 < x0) or (y1 < y0) then Exit;
+  if not gDrawFront then gBackDirty := True;
 
   if (col = 0) and (x0 = 0) and (x1 = UI_W - 1) then
   begin
@@ -1026,6 +1183,7 @@ var
   i: Integer;
 begin
   if not gGfxReady then Exit;
+  if not gDrawFront then gBackDirty := True;
   for i := 1 to Length(s) do
     DrawCharMed(x + (i - 1) * 8, y, s[i], fg, 0, False);
 end;
@@ -1035,6 +1193,7 @@ var
   i: Integer;
 begin
   if not gGfxReady then Exit;
+  if not gDrawFront then gBackDirty := True;
   for i := 1 to Length(s) do
     DrawCharMed(x + (i - 1) * 8, y, s[i], fg, bg, True);
 end;
@@ -1143,6 +1302,7 @@ var
   tag: string;
   mf: Text;
 begin
+  AtariPresent;
   AtariPollEvent := False;
   ch := #0;
   if gScriptActive and (gScriptPos < gScriptLen) then
@@ -1210,6 +1370,7 @@ function AtariWaitEvent: Char;
 var
   ch: Char;
 begin
+  AtariPresent;
   while not AtariPollEvent(ch) do
     xbios_vsync;
   AtariWaitEvent := ch;
