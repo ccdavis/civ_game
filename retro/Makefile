@@ -3,6 +3,7 @@
 #   - Commodore Amiga (68000, OCS/ECS 64-color EHB + 640px HiRes + Paula) in Free Pascal
 #   - Atari ST / STE (68000, Timer-B 32-color split + 640px Med-Res + YM2149) in Free Pascal
 #   - Tandy Color Computer 3 (6809, 512K GIME 225-line 32-color + 640px split + 6-bit DAC) in CMOC C
+#   - Generic CP/M-80 (Z80, 52K+ TPA, 80-col Plain/ANSI/ADM-3A/VT52) in Turbo Pascal 3.01A
 #
 #   make              the same as "make tp7ovr"
 #   make tp7ovr       build the overlaid DOS game (the one play.sh runs) into build/tp7ovr
@@ -19,14 +20,17 @@
 #   make coco3-gfx    draw the 32-color split CoCo 3 art pack into coco3/KALYRIA.C3X (needs go)
 #   make coco3        build the 512K banked 6809 CoCo 3 disk images into build/coco3/
 #   make coco3-check  build and run scripted CoCo 3 gameplay + Drive 1 save/reload QA in XRoar
+#   make cpm          compile the overlaid Z80 CP/M-80 binary (KALYRIA.COM + .000) in Turbo Pascal 3.01A
+#   make cpm-check    build and run a full multi-year CP/M-80 playthrough + Save/Load QA in RunCPM
 
 B := build
 PAS_SRC := $(wildcard pascal/*.pas) $(wildcard pascal/*.inc) pascal/mkpstr.py pascal/build_tp7.py
 AMI_SRC := $(wildcard amiga/*.pas) $(wildcard pascal/*.pas) $(wildcard pascal/*.inc)
 ST_SRC  := $(wildcard atari/*.pas) $(wildcard atari/*.inc) $(wildcard pascal/*.pas) $(wildcard pascal/*.inc)
 C3_SRC  := $(wildcard coco3/*.c) $(wildcard coco3/*.h) $(wildcard coco3/*.asm) coco3/mkdisk.py coco3/KALYRIA.C3X
+CPM_SRC := $(wildcard cpm/*.PAS) $(wildcard cpm/*.INC) cpm/build_cpm.py cpm/mkstr.py
 
-.PHONY: all tp7 tp7-check tp7ovr tp7ovr-check tp7-gfx amiga-gfx amiga amiga-check atari-gfx atari atari-check coco3-gfx coco3 coco3-check
+.PHONY: all tp7 tp7-check tp7ovr tp7ovr-check tp7-gfx amiga-gfx amiga amiga-check atari-gfx atari atari-check coco3-gfx coco3 coco3-check cpm cpm-check
 
 all: tp7ovr
 
@@ -73,3 +77,10 @@ coco3: $(C3_SRC)
 
 coco3-check: coco3
 	bash coco3/check_coco3.sh
+
+cpm: $(CPM_SRC)
+	@test -f $(B)/cpm-tools/tp301a/TURBO.COM || { echo "cpm: extract Turbo Pascal 3.01A under retro/$(B)/cpm-tools/tp301a/"; exit 1; }
+	uv run --no-project python cpm/build_cpm.py
+
+cpm-check: cpm
+	bash cpm/check_cpm.sh
