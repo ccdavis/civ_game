@@ -640,6 +640,12 @@ begin
   gWorld := nil;
   ParseArgs;
 
+  if StdoutIsTTY and (not gRunGfxTest) and (Length(gPlayScript) = 0) then
+  begin
+    WriteLn('KALYRIA: CHRONICLES OF THE LONG DESCENT  (IBM PC / DOS)');
+    WriteLn('Unrolling the chronicle... loading overlays, strings & artwork.');
+  end;
+
   {$IFNDEF FPC}
   if not PoolInit('KALYPAS.STR') then
   begin

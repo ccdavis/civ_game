@@ -604,6 +604,11 @@ static void c3x_ensure_cached(u8 idx) {
         g_c3x_next_bank = BANK_C3X_BASE;
     }
     u8 base = g_c3x_next_bank;
+    /* Show non-intrusive floppy loading status in the visible footer bar on cache miss! */
+    c3_draw_to_front(1);
+    ui_fill_rect(0, (s16)(c3_ui_height() - 11), UI_W - 1, (s16)(c3_ui_height() - 1), COL_BG);
+    ui_text_center((s16)(c3_ui_height() - 9), "Loading chronicle art from Drive 0...", COL_GOLD);
+    c3_draw_to_front(0);
     u16 rel;
     for (rel = 0; rel < nsec; ++rel) {
         u8 bank = (u8)(base + (u8)(rel >> 5));
@@ -726,9 +731,8 @@ void c3_init(void) {
     /* Enable 1.79 MHz CoCo 3 double speed */
     REG8(0xFFD9) = 0;
 
-    /* Clear both hardware double buffers (Buffer A $30..$34, Buffer B $35..$39) via Stack-Blast! */
+    /* Clear ONLY hidden Back Buffer B ($35..$39) so Boot ROM Loading Screen stays visible on Buffer A! */
     for (i = 0; i < 5; ++i) {
-        blast_zero_8k((u8)(BANK_VRAM_A + i));
         blast_zero_8k((u8)(BANK_VRAM_B + i));
     }
 
@@ -757,14 +761,14 @@ void c3_init(void) {
     REG8(0xFF20) = 0x80;                      /* DAC midpoint */
     for (i = 0; i < 8; ++i) g_kbd_prev[i] = 0x7F;
 
-    /* Initialize all runtime state explicitly (zero rwdata in raw binary!) */
-    g_layout = LAYOUT_ART;
+    /* Keep Boot ROM 640x225 Loading Screen visible (LAYOUT_PAGE) on Buffer A while drawing Title to Buffer B! */
+    g_layout = LAYOUT_PAGE;
     g_snd_mode = SND_DAC;
     g_script_active = 0;
-    g_ui_base_y = 112;
-    g_isr_layout = LAYOUT_ART;
+    g_ui_base_y = 0;
+    g_isr_layout = LAYOUT_PAGE;
     g_isr_stage = 0;
-    g_isr_next_lay = LAYOUT_ART;
+    g_isr_next_lay = LAYOUT_PAGE;
     g_c3x_next_bank = BANK_C3X_BASE;
     g_map_decoded = 0;
     g_cur_ov = 0xFF;
@@ -779,11 +783,11 @@ void c3_init(void) {
     g_vbl_count = 0;
 
     REG8(0xFF98) = 0x80;        /* Bitmap Graphics, 60Hz, 1 line/row */
-    REG8(0xFF99) = 0x7E;        /* 225 lines, 160 BPR, 16 colors */
-    REG8(0xFF9A) = 0x00;        /* Black border */
+    REG8(0xFF99) = 0x7D;        /* 225 lines, 160 BPR, 640px 4-color (matches Boot ROM Loading Screen!) */
+    REG8(0xFF9A) = 0x01;        /* Aegean Night border */
     REG8(0xFF9C) = 0x00;        /* VSC = 0 */
     REG8(0xFF9F) = 0x00;        /* HOFF = 0 */
-    REG16(0xFF9D) = VOFF_BUF_A; /* Show Buffer A initially */
+    REG16(0xFF9D) = VOFF_BUF_A; /* Keep Boot ROM Loading Screen on Buffer A until Title presents! */
 
     /* Install FIRQ vector into Low RAM indirect slot $1FFC (jumped to by ROM $FFE0!) */
     REG16(0x1FFC) = (u16)gime_firq_isr;

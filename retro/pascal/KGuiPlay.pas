@@ -1040,6 +1040,23 @@ begin
   GfxEnter;
   GuiResetArtCache;
 
+  { Classical 320x200 Loading Screen while savegame / title artwork load from floppy }
+  GuiTitleBar('KALYRIA: CHRONICLES OF THE LONG DESCENT');
+  GuiFullClear;
+  GfxDrawBox(8, 16, 311, 182, 6);
+  GfxDrawBox(10, 18, 309, 180, 14);
+  GfxText57Center(36, 'KALYRIA: THE LONG DESCENT', 14);
+  GfxText57Center(49, GfxModeName(gGfxMode) + ' Edition', 11);
+  GfxHLine(32, 287, 63, 6);
+  GfxText57Center(76, 'UNROLLING THE CHRONICLE...', 15);
+  GfxText57Center(92, 'Loading artwork & chronicle data...', 11);
+  GfxDrawBox(48, 112, 271, 125, 14);
+  GfxFillRect(51, 115, 160, 122, 14);
+  GfxText57Center(144, 'Please wait while the disk loads.', 7);
+  GuiFootBar('Reading KALYRIA.GFX...');
+  if Length(loadPath) = 0 then
+    GfxFillRect(51, 115, 268, 122, 14);
+
   if Length(loadPath) > 0 then
   begin
     w2 := LoadWorldBin(loadPath, err);

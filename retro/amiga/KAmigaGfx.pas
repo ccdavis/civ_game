@@ -197,6 +197,11 @@ var
   gScriptLen: Integer;
   gScriptPos: Integer;
   gGfxReady: Boolean;
+  gLoadLastStat: string[64];
+  gLoadLastW: Integer;
+
+procedure ShowAmigaLoadProgress(pct: Integer; const status: string); forward;
+procedure EnsureMapLoaded; forward;
 
 function FindAgx(id: Word): Integer;
 var
@@ -261,7 +266,7 @@ begin
         {$I-} Seek(gAgxFile, 0); {$I+}
         if IOResult = 0 then
         begin
-          { Read in 16KB chunks using 32-bit offset }
+          { Read in 16KB chunks using 32-bit offset, updating the live loading bar! }
           off := 0;
           while off < gAgxCacheSize do
           begin
@@ -276,6 +281,8 @@ begin
               Break;
             end;
             Inc(off, LongInt(rd));
+            ShowAmigaLoadProgress(Integer((off * 85) div gAgxCacheSize),
+                                  'Caching 64-Color EHB Frescoes into RAM (455 KB)...');
           end;
         end;
       end;
@@ -461,7 +468,9 @@ begin
 
   GetMem(gIOBuf, 32768);
   GetMem(gMapBuf, 51200);
-  OpenAgx(agxPath);
+  gAgxOpen := False;
+  gAgxCache := nil;
+  gAgxCacheSize := 0;
 
   { 1. Lightweight Intuition screen + window so keyboard & mouse IDCMP events stay OS-legal! }
   inTags[0].ti_Tag := SA_Left;      inTags[0].ti_Data := 0;
@@ -559,8 +568,57 @@ begin
   WaitTOF;
 
   gGfxReady := True;
-  BuildCopper(LAYOUT_ART);
+  { Present classical 640x256 Loading Screen BEFORE reading 455 KB KALYRIA.AGX from disk! }
+  gLayout := LAYOUT_PAGE;
+  gLoadLastStat := '';
+  gLoadLastW := 0;
+  UiClear(0);
+  UiFillRect(0, 0, UI_W - 1, 12, 1);
+  UiHLine(0, UI_W - 1, 13, 14);
+  UiTextCenter(3, 'KALYRIA: CHRONICLES OF THE LONG DESCENT  (Commodore Amiga)', 14);
+  UiFrameRect(24, 24, UI_W - 25, 228, 14);
+  UiFrameRect(28, 28, UI_W - 29, 224, 6);
+  UiTextCenter(50, 'KALYRIA: CHRONICLES OF THE LONG DESCENT', 14);
+  UiTextCenter(66, 'Commodore Amiga OCS/ECS  --  64-Color EHB + 640px HiRes', 11);
+  UiHLine(96, UI_W - 97, 82, 6);
+  UiTextCenter(98, 'UNROLLING THE CHRONICLE...', 15);
+  UiFrameRect(118, 142, 521, 157, 14);
+  UiTextCenter(178, 'Please wait while artwork and cartography load from disk.', 7);
+  UiHLine(0, UI_W - 1, UI_H_PAGE - 14, 14);
+  UiFillRect(0, UI_H_PAGE - 13, UI_W - 1, UI_H_PAGE - 1, 1);
+  UiTextCenter(UI_H_PAGE - 10, 'AmigaDOS: Reading KALYRIA.AGX...', 14);
+  AmigaPresent;
+
+  ShowAmigaLoadProgress(4, 'Opening KALYRIA.AGX graphics pack...');
+  OpenAgx(agxPath);
+  ShowAmigaLoadProgress(90, 'Preparing 64-Color Mediterranean Cartography...');
+  EnsureMapLoaded;
+  ShowAmigaLoadProgress(100, 'Chronicle ready.');
+
   AmigaGfxInit := True;
+end;
+
+procedure ShowAmigaLoadProgress(pct: Integer; const status: string);
+var
+  w: Integer;
+begin
+  if not gGfxReady then Exit;
+  if pct < 0 then pct := 0;
+  if pct > 100 then pct := 100;
+  AmigaDrawToFront(True);
+  if status <> gLoadLastStat then
+  begin
+    gLoadLastStat := status;
+    UiFillRect(36, 114, UI_W - 37, 128, 0);
+    UiTextCenter(116, status, 11);
+  end;
+  w := (pct * 398) div 100;
+  if w > gLoadLastW then
+  begin
+    UiFillRect(121 + gLoadLastW, 145, 120 + w, 154, 14);
+    gLoadLastW := w;
+  end;
+  AmigaDrawToFront(False);
 end;
 
 procedure AmigaGfxDone;

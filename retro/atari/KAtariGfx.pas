@@ -197,6 +197,11 @@ var
   gScriptLen: Integer;
   gScriptPos: Integer;
   gGfxReady: Boolean;
+  gLoadLastStat: string[64];
+  gLoadLastW: Integer;
+
+procedure ShowAtariLoadProgress(pct: Integer; const status: string); forward;
+procedure EnsureMapLoaded; forward;
 
 { ---- 68000 MFP Timer-B Horizontal Blank ISR & VBL ISR ---- }
 
@@ -534,6 +539,8 @@ begin
               Break;
             end;
             Inc(off, LongInt(rd));
+            ShowAtariLoadProgress(Integer((off * 85) div gStxCacheSize),
+                                  'Caching 32-Color Frescoes into ST RAM (386 KB)...');
           end;
         end;
       end;
@@ -572,7 +579,9 @@ begin
 
   GetMem(gIOBuf, 32768);
   GetMem(gMapBuf, 51200);
-  OpenStx(stxPath);
+  gStxOpen := False;
+  gStxCache := nil;
+  gStxCacheSize := 0;
 
   for i := 0 to 15 do
   begin
@@ -586,14 +595,67 @@ begin
   { Clear both 32,000-byte Atari ST framebuffers cleanly }
   FillChar(gFrontBuf^[0], 32000, 0);
   FillChar(gBackBuf^[0], 32000, 0);
-  { Start in ST Low-Res cleanly via XBIOS before installing Timer-B split }
+  { Start in LAYOUT_PAGE (640x200 Med-Res) so our classical Loading Screen is visible immediately! }
+  gLayout := LAYOUT_PAGE;
+  gIsrLayout := LAYOUT_PAGE;
+  gUiBaseY := 0;
   xbios_setscreen(Pointer(-1), gOrigPhys, 0);
   xbios_vsync;
   xbios_supexec(@InstallIsrsSup);
   xbios_vsync;
 
   gGfxReady := True;
+  gLoadLastStat := '';
+  gLoadLastW := 0;
+
+  { Draw & present classical 640x200 Loading Screen BEFORE reading 386 KB KALYRIA.STX from disk! }
+  UiClear(COL_BG);
+  UiFillRect(0, 0, UI_W - 1, 8, COL_BG);
+  UiHLine(0, UI_W - 1, 9, COL_GOLD);
+  UiTextCenter(1, 'KALYRIA: CHRONICLES OF THE LONG DESCENT  (Atari ST/STE)', COL_GOLD);
+  UiFrameRect(24, 18, UI_W - 25, 180, COL_GOLD);
+  UiFrameRect(28, 21, UI_W - 29, 177, COL_GOLD);
+  UiTextCenter(34, 'KALYRIA: CHRONICLES OF THE LONG DESCENT', COL_GOLD);
+  UiTextCenter(48, 'Atari ST / STE  --  32-Color Split-Band + 640px Med-Res', COL_AQUA);
+  UiHLine(96, UI_W - 97, 62, COL_GOLD);
+  UiTextCenter(74, 'UNROLLING THE CHRONICLE...', COL_IVORY);
+  UiFrameRect(118, 110, 521, 123, COL_GOLD);
+  UiTextCenter(142, 'Please wait while artwork and cartography load from disk.', COL_IVORY);
+  UiHLine(0, UI_W - 1, UI_H_PAGE - 12, COL_GOLD);
+  UiFillRect(0, UI_H_PAGE - 11, UI_W - 1, UI_H_PAGE - 1, COL_BG);
+  UiTextCenter(UI_H_PAGE - 9, 'Atari TOS: Reading KALYRIA.STX...', COL_GOLD);
+  AtariPresent;
+
+  ShowAtariLoadProgress(4, 'Opening KALYRIA.STX graphics pack...');
+  OpenStx(stxPath);
+  ShowAtariLoadProgress(90, 'Preparing Mediterranean Cartography...');
+  EnsureMapLoaded;
+  ShowAtariLoadProgress(100, 'Chronicle ready.');
+
   AtariGfxInit := True;
+end;
+
+procedure ShowAtariLoadProgress(pct: Integer; const status: string);
+var
+  w: Integer;
+begin
+  if not gGfxReady then Exit;
+  if pct < 0 then pct := 0;
+  if pct > 100 then pct := 100;
+  AtariDrawToFront(True);
+  if status <> gLoadLastStat then
+  begin
+    gLoadLastStat := status;
+    UiFillRect(36, 86, UI_W - 37, 98, COL_BG);
+    UiTextCenter(88, status, COL_AQUA);
+  end;
+  w := (pct * 398) div 100;
+  if w > gLoadLastW then
+  begin
+    UiFillRect(121 + gLoadLastW, 113, 120 + w, 120, COL_GOLD);
+    gLoadLastW := w;
+  end;
+  AtariDrawToFront(False);
 end;
 
 procedure AtariGfxDone;
