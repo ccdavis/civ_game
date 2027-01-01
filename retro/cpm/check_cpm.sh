@@ -391,6 +391,20 @@ try:
     s.send("\r")
     s.expect("Council choice")
 
+    # Verify CaptPol & HeldSlaves populated from Year 1 battle & can be ransomed!
+    s.send("1\r")
+    s.expect("Steward [1-9/C/0]:")
+    s.send("C\r")
+    _, chunk = s.expect("Captives [1-4/0]:")
+    assert "Held:0" not in chunk, f"Expected Held captives after victory!\n{chunk}"
+    s.send("3\r")  # Ransom held captives!
+    _, chunk = s.expect("Captives [1-4/0]:")
+    assert "Ransomed captives for +" in chunk, f"Expected ransom success!\n{chunk}"
+    s.send("0\r")
+    s.expect("Steward [1-9/C/0]:")
+    s.send("0\r")
+    s.expect("Council choice")
+
     # Year 2: Launch 2-YEAR cross-continent Subjugate campaign vs Kratos (via Orestia!)
     s.send("3\r")
     s.expect("Marshal [1-9/M/B/0]:")
@@ -444,7 +458,8 @@ try:
     s.expect("Select option [1-3/T/P/Q]:")
 
     s.send("2\r")
-    s.expect("Load save name")
+    _, chunk = s.expect("Load save name")
+    assert "Disk *.SAV:" in chunk and "QA1.SAV" in chunk, f"Expected BDOS *.SAV listing!\n{chunk}"
     s.send("QA1\r")
     _, chunk = s.expect("[Enter] Continue")
     assert "Loaded chronicle QA1.SAV (Year 1, Ardasha)" in chunk

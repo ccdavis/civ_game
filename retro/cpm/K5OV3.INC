@@ -561,6 +561,50 @@ var
     CleanName := r + '.SAV';
   end;
 
+  procedure ListSavFiles;
+  var
+    fcb: array[0..35] of Byte;
+    d, cnt, k, off, col: Byte;
+    c: Char;
+    nm: Str16;
+  begin
+    FillChar(fcb, 36, 0);
+    for k := 1 to 8 do fcb[k] := Ord('?');
+    fcb[9] := Ord('S'); fcb[10] := Ord('A'); fcb[11] := Ord('V');
+    d := BDOS(26, Addr(hdr)); { Set CP/M DMA to local 128-byte buffer }
+    d := BDOS(17, Addr(fcb)); { BDOS 17: Search for First *.SAV }
+    Write('  Disk *.SAV:');
+    cnt := 0;
+    col := 13;
+    while (d <= 3) and (cnt < 12) do
+    begin
+      off := d * 32;
+      if hdr[off + 12] = 0 then
+      begin
+        nm := '';
+        for k := 1 to 8 do
+        begin
+          c := Chr(hdr[off + k] and 127);
+          if c <> ' ' then nm := nm + c;
+        end;
+        nm := nm + '.SAV';
+        if col + Length(nm) + 2 > 76 then
+        begin
+          WriteLn;
+          Write('             ');
+          col := 13;
+        end;
+        Write('  ', nm);
+        col := col + Length(nm) + 2;
+        cnt := cnt + 1;
+      end;
+      d := BDOS(18, Addr(fcb)); { BDOS 18: Search for Next }
+    end;
+    d := BDOS(26, $0080); { Restore standard CP/M DMA }
+    if cnt = 0 then Write('  (none)');
+    WriteLn;
+  end;
+
 begin
   OvSaveLoad := 0;
   recs := (SizeOf(TWorld) + 127) div 128;
@@ -568,10 +612,16 @@ begin
   begin
     WriteLn;
     WriteLn('  CHRONICLE ARCHIVES (CP/M Disk *.SAV)');
+    ListSavFiles;
     ch := AskChoice('[1] Save Chronicle  [2] Load Chronicle  [0] Cancel: ');
     if ch = '1' then mode := 1
     else if ch = '2' then mode := 2
     else Exit;
+  end
+  else
+  begin
+    WriteLn;
+    ListSavFiles;
   end;
 
   if mode = 1 then

@@ -241,8 +241,45 @@ overlay procedure OvBattleEnd(ci: Byte; wonAtk: Boolean; lossA, lossD: Integer);
 var
   pid, atk, dfn, ctr, pi: Byte;
   pAtk, pDfn, inter, isMeet, took: Boolean;
-  loot: Integer;
+  loot, cap: Integer;
   sumLine: Str64;
+
+  procedure ApplyCaptives(win, lose: Byte; rawLoss: Integer);
+  var
+    pol: Byte;
+  begin
+    cap := rawLoss div 30;
+    if cap <= 0 then Exit;
+    pol := gW.Nat[win].CaptPol;
+    if pol = 3 then
+    begin
+      { Release mercifully on the field }
+      gW.Nat[win].Prestige := ClampI(gW.Nat[win].Prestige + 25, 0, 1000);
+      gW.Nat[win].SlaveUnr := ClampI(gW.Nat[win].SlaveUnr - 25, 0, 1000);
+      gW.Rel[win, lose] := ClampI(gW.Rel[win, lose] + 8, -100, 100);
+      gW.Rel[lose, win] := gW.Rel[win, lose];
+    end
+    else if pol = 2 then
+    begin
+      { Enslave war captives }
+      gW.Nat[win].HeldSlaves := ClampI(gW.Nat[win].HeldSlaves + cap, 0, 1000);
+      gW.Nat[win].SlaveUnr := ClampI(gW.Nat[win].SlaveUnr + cap * 2, 0, 1000);
+      if cap >= 2 then
+      begin
+        gW.Nat[win].Slaves := ClampI(gW.Nat[win].Slaves + (cap div 2), 0, 400);
+        gW.Nat[win].TotalPop := ClampI(gW.Nat[win].TotalPop + (cap div 2), 20, 900);
+      end;
+    end
+    else
+    begin
+      { Ransom (0) or Hold 2yr (1): military prisoners + held captives for ransom/swap }
+      gW.MilPris[win, lose] := ClampI(gW.MilPris[win, lose] + cap, 0, 1000);
+      gW.Nat[win].HeldSlaves := ClampI(gW.Nat[win].HeldSlaves + cap, 0, 1000);
+      if pol = 1 then
+        gW.Nat[win].Prestige := ClampI(gW.Nat[win].Prestige + 8, 0, 1000);
+    end;
+  end;
+
 begin
   pid := gW.PlayerId;
   atk := gW.Camps[ci].Attacker;
@@ -260,7 +297,7 @@ begin
   begin
     if gW.Nat[atk].GenWon < 250 then gW.Nat[atk].GenWon := gW.Nat[atk].GenWon + 1;
     if gW.Nat[dfn].GenLost < 250 then gW.Nat[dfn].GenLost := gW.Nat[dfn].GenLost + 1;
-    gW.MilPris[atk, dfn] := ClampI(gW.MilPris[atk, dfn] + (lossD div 30), 0, 1000);
+    ApplyCaptives(atk, dfn, lossD);
     if isMeet then
       sumLine := NatShort[atk] + ' shattered ' + NatShort[dfn] + ' on the high road'
     else if (gW.Camps[ci].Objective = OBJ_RAID) or
@@ -331,7 +368,7 @@ begin
   begin
     if gW.Nat[dfn].GenWon < 250 then gW.Nat[dfn].GenWon := gW.Nat[dfn].GenWon + 1;
     if gW.Nat[atk].GenLost < 250 then gW.Nat[atk].GenLost := gW.Nat[atk].GenLost + 1;
-    gW.MilPris[dfn, atk] := ClampI(gW.MilPris[dfn, atk] + (lossA div 30), 0, 1000);
+    ApplyCaptives(dfn, atk, lossA);
     sumLine := NatShort[dfn] + ' repulsed the host of ' + NatShort[atk];
   end;
 
