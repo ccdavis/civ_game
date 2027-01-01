@@ -3,7 +3,7 @@ unit KSave;
 
 interface
 
-uses {$IFNDEF FPC}Dos,{$ENDIF} KCore, KStrPool, KTypes, KModels;
+uses Dos, KCore, KStrPool, KTypes, KModels;
 
 function SaveWorldBin(w: PWorld; const path: string; var err: string): Boolean;
 function LoadWorldBin(const path: string; var err: string): PWorld;
@@ -29,8 +29,25 @@ function SaveExists(const path: string): Boolean;
 implementation
 
 const
+  {$IFDEF ENDIAN_BIG}
+  SAVE_MAGIC: array[0..3] of Char = 'KLA2';
+  {$ELSE}
   SAVE_MAGIC: array[0..3] of Char = 'KLP2';
+  {$ENDIF}
   SAVE_VER: Word = 3;
+
+function SavePathPattern(const dir: string): string;
+begin
+  {$IFDEF AMIGA}
+  if (Length(dir) = 0) or (dir = '.') then SavePathPattern := '*.SAV'
+  else if (dir[Length(dir)] = '/') or (dir[Length(dir)] = ':') then SavePathPattern := dir + '*.SAV'
+  else SavePathPattern := dir + '/*.SAV';
+  {$ELSE}
+  if (Length(dir) = 0) or (dir = '.') then SavePathPattern := '*.SAV'
+  else if (dir[Length(dir)] = '\') or (dir[Length(dir)] = ':') then SavePathPattern := dir + '*.SAV'
+  else SavePathPattern := dir + '\*.SAV';
+  {$ENDIF}
+end;
 
 procedure ListSaves(const dir: string; var lst: TSaveList);
 var
@@ -49,7 +66,7 @@ var
   fits: Boolean;
 begin
   lst.Count := 0;
-  FindFirst(dir + '\*.SAV', Archive + ReadOnly, sr);
+  FindFirst(SavePathPattern(dir), Archive + ReadOnly, sr);
   while DosError = 0 do
   begin
     it.Name := sr.Name;
@@ -76,6 +93,9 @@ begin
     end;
     FindNext(sr);
   end;
+  {$IFDEF FPC}
+  FindClose(sr);
+  {$ENDIF}
 end;
 
 function SaveExists(const path: string): Boolean;
@@ -84,6 +104,9 @@ var
 begin
   FindFirst(path, AnyFile, sr);
   SaveExists := DosError = 0;
+  {$IFDEF FPC}
+  FindClose(sr);
+  {$ENDIF}
 end;
 
 { Makes a typed name into a DOS file name ending in .SAV, or says what is wrong with it }
@@ -219,7 +242,8 @@ begin
 
   AdlerInit(ad);
   ok := ReadChk(f, ad, magic, 4) and
-        (magic[0] = 'K') and (magic[1] = 'L') and (magic[2] = 'P') and (magic[3] = '2') and
+        (magic[0] = SAVE_MAGIC[0]) and (magic[1] = SAVE_MAGIC[1]) and
+        (magic[2] = SAVE_MAGIC[2]) and (magic[3] = SAVE_MAGIC[3]) and
         ReadChk(f, ad, ver, SizeOf(ver)) and ((ver = SAVE_VER) or (ver = 2));
   if ok then
   begin
