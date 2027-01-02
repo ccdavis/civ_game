@@ -177,6 +177,83 @@ func TestEpitaph(t *testing.T) {
 	}
 }
 
+func TestEpitaphArdashaMillionsAndMiddleYears(t *testing.T) {
+	w, err := game.CreateNewWorld("ardasha", "persian", 42, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Normalize()
+	p := w.Nations["ardasha"]
+	w.Year = 14
+	p.Alive = false
+	p.Provinces = 0
+	p.Smallholders, p.UrbanFree, p.Slaves = 210, 120, 90
+	p.ConqueredBy = "orestia"
+
+	w.Chronicle = []string{
+		"Year 1: The Golden Satrapy of Ardasha declared war on The Republic of Orestia.",
+		"Year 2: MAINTENANCE CRISIS: Output (89.0) fell short of maintenance (93.0); 2.4 of roads, canals, and public works decayed into ruin.",
+		"Year 3: SEVERE DECLINE (Stage 3): Depleted lands can no longer sustain your infrastructure (Output 85.0 < Maint 92.0); 4.5 of infrastructure fell into ruin!",
+		"Year 4: SEVERE DECLINE (Stage 3): Depleted lands can no longer sustain your infrastructure (Output 81.0 < Maint 90.0); 4.5 of infrastructure fell into ruin!",
+		"Year 5: PLAGUE in Ardasha! Pestilence swept the crowded wards, carrying off ~8.0% of the people.",
+		"Year 5: Thalassos and Solyma signed a maritime/overland trade pact.",
+		"Year 6: FAMINE! With the granaries empty, roughly 6.0% of the people perished or fled, kindling bitter unrest.",
+		"Year 7: PROVINCE CONQUERED! Orestia annexed Susiana from Ardasha (now 6 vs 5 provinces) and took 3.2k war captives (enslaved)!",
+		"Year 8: REALM CONQUERED! The Iron Ephorate of Kratos has fallen: Thalassos took Lakedor, its last stronghold.",
+		"Year 9: Peace concluded between Ardasha and Orestia (4-yr truce).",
+		"Year 11: MILITARY MUTINY! Disaffected cohorts under Gen. Artaphernes marched to demand arrears.",
+		"Year 13: REALM CONQUERED! The Golden Satrapy of Ardasha has fallen: Orestia took Susa-Kalyr, its last stronghold.",
+	}
+
+	ep := BuildEpitaph(w, p)
+
+	// Population must format in millions (2.30M), never 2300k.
+	var peopleRow *EpitaphRow
+	for i := range ep.Rows {
+		if ep.Rows[i].Label == "People" {
+			peopleRow = &ep.Rows[i]
+		}
+	}
+	if peopleRow == nil {
+		t.Fatalf("missing People row in epitaph: %+v", ep.Rows)
+	}
+	if peopleRow.Then != "2.30M" || peopleRow.Now != "420k" {
+		t.Errorf("People row = %+v, want Then=2.30M Now=420k", *peopleRow)
+	}
+	if got := fmtK(1250); got != "1.25M" {
+		t.Errorf("fmtK(1250) = %q, want 1.25M", got)
+	}
+
+	// Epitaph moments must span the middle years (not just Year 1 and Year 13),
+	// deduplicate repeated decline lines, and exclude foreign-only entries.
+	if len(ep.Moments) < 6 {
+		t.Fatalf("expected at least 6 memorable moments across the 13-year reign, got %d: %q", len(ep.Moments), ep.Moments)
+	}
+	joined := strings.Join(ep.Moments, "\n")
+	for _, want := range []string{"Year 1:", "Year 5:", "Year 6:", "Year 7:", "Year 9:", "Year 13:"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expected %s in epitaph moments, got:\n%s", want, joined)
+		}
+	}
+	for _, forbid := range []string{"Thalassos and Solyma", "Kratos has fallen"} {
+		if strings.Contains(joined, forbid) {
+			t.Errorf("foreign-only entry %q leaked into Ardasha epitaph:\n%s", forbid, joined)
+		}
+	}
+	if strings.Count(joined, "The realm can no longer maintain") > 1 {
+		t.Errorf("repeated decline sentence should be deduplicated:\n%s", joined)
+	}
+
+	// CleanEntries should also turn player decline/crisis entries into plain prose.
+	cleaned := CleanEntries(w.Chronicle)
+	if !strings.Contains(cleaned[1], "Upkeep exceeded the realm's output") {
+		t.Errorf("CleanEntries did not rewrite player maintenance crisis: %q", cleaned[1])
+	}
+	if !strings.Contains(cleaned[2], "The realm can no longer maintain") {
+		t.Errorf("CleanEntries did not rewrite player severe decline: %q", cleaned[2])
+	}
+}
+
 // A rival's zealous faith among the player's own people must be raised in the spring briefing.
 func TestBriefingWarnsOfARivalFaithAtHome(t *testing.T) {
 	w, p := newTestWorld(t)

@@ -474,3 +474,65 @@ func TestBattleDispatchesSeasonAndEndYearWarnings(t *testing.T) {
 		t.Fatalf("expected BattleDispatches after player-commanded battle")
 	}
 }
+
+func TestArdashaMultiYearChronicleAndEpitaph(t *testing.T) {
+	tmp := t.TempDir()
+	s, err := NewGameSession(tmp, tmp, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := int64(42)
+	st := s.StartNewGame("ardasha", "persian", &seed)
+
+	// Declare war and launch an offensive so battles, crises, and diplomacy unfold across years.
+	st = s.DiplomacyAction("orestia", "declare_war")
+	if !st.Feedback.OK {
+		t.Fatalf("declare_war failed: %s", st.Feedback.Message)
+	}
+	st = s.LaunchCampaign("orestia", "conquer_border", 8000, 0, false, "", false)
+	if !st.Feedback.OK {
+		t.Fatalf("launch failed: %s", st.Feedback.Message)
+	}
+
+	for year := 0; year < 6 && st.Phase != "gameover"; year++ {
+		if st.Phase == "council" {
+			st = s.EndYear()
+		} else if st.Phase == "field_camp" {
+			st = s.FieldCampChoice("ride_home")
+		}
+		for guard := 0; st.Phase == "prompt" && guard < 40; guard++ {
+			pr := st.PendingPrompt
+			switch pr.Kind {
+			case "tactic":
+				st = s.RespondPrompt(false, 0, pr.AdvisedTactic)
+			case "militia":
+				st = s.RespondPrompt(false, pr.MilitiaMax, "")
+			default:
+				st = s.RespondPrompt(false, 0, "")
+			}
+		}
+		if st.Phase == "summary" {
+			st = s.ContinueAfterSummary()
+		}
+	}
+
+	ep := chronicle.BuildEpitaph(s.World, s.World.Nations["ardasha"])
+	for _, r := range ep.Rows {
+		if r.Label == "People" && r.Then != "2.30M" {
+			t.Errorf("Ardasha starting People = %q, want 2.30M", r.Then)
+		}
+	}
+	if len(ep.Moments) < 2 {
+		t.Fatalf("expected multiple memorable moments across a war-filled Ardasha reign, got %q (chronicle=%q)", ep.Moments, s.World.Chronicle)
+	}
+	// Verify distinct years are represented.
+	years := map[string]bool{}
+	for _, m := range ep.Moments {
+		if idx := strings.Index(m, ":"); idx > 0 {
+			years[m[:idx]] = true
+		}
+	}
+	if len(years) < 2 {
+		t.Errorf("expected moments from multiple years, got %q", ep.Moments)
+	}
+}

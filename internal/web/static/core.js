@@ -49,7 +49,9 @@ window.K = (() => {
   const int = (n) => Math.round(Number(n || 0)).toLocaleString("en-US");
   const kilo = (n) => {
     const v = Number(n || 0);
-    return v >= 999.5 ? `${(v / 1000).toFixed(2)}M` : `${int(v)}k`;
+    if (v >= 999.5) return `${(v / 1000).toFixed(2)}M`;
+    if (v > 0 && v < 10 && Math.abs(v - Math.round(v)) >= 0.05) return `${v.toFixed(1)}k`;
+    return `${int(v)}k`;
   };
   const signed = (n) => {
     const v = Math.round(Number(n || 0));
@@ -650,7 +652,6 @@ window.K = (() => {
     over.innerHTML = showOverlay ? screens.overlay(ui) : "";
     app.inert = showOverlay; // while a dialog is open, nothing behind it can be reached
     placeMaps();
-    fitList();
 
     // ----- Focus and speech -----
     // A redraw replaces the buttons, which would drop keyboard focus to the top of the document.
@@ -688,20 +689,6 @@ window.K = (() => {
       lastSaid = said;
     }
   }
-
-  // A list marked "fit" must not run past the bottom of its page. When the window is too short
-  // for all of it, lines from the middle are no longer drawn, so that none is cut in half. They
-  // stay in the document for a screen reader. The last line is always shown, and the first
-  // is the last to go.
-  function fitList() {
-    const body = document.querySelector("#page-root .page-body");
-    const items = body ? [...body.querySelectorAll(".chronicle-list.fit > li")] : [];
-    items.forEach((li) => li.classList.remove("sr-only"));
-    for (let i = items.length - 2; i >= 0 && body.scrollHeight > body.clientHeight + 1; i--) {
-      items[i].classList.add("sr-only");
-    }
-  }
-  window.addEventListener("resize", fitList);
 
   // Speak a line through the live region without moving focus.
   let sayTimer = 0;

@@ -32,11 +32,11 @@ func (a *App) Screen() Screen {
 		m := a.state.WorldMeta
 		sc.WindowTitle = fmt.Sprintf("Kalyria — %s (Year %d)", p.ShortName, m.Year)
 		sc.StatusBar = fmt.Sprintf(
-			"Year %d/%d (%s) | Treasury: %.0f %s | Grain: %.0f/%.0fK | Pop: %.0fK | Stability: %.0f%% | Army: %s",
+			"Year %d/%d (%s) | Treasury: %.0f %s | Grain: %.0f/%.0fK | Pop: %s | Stability: %.0f%% | Army: %s",
 			m.Year, m.MaxYears, m.ClimatePhase,
 			p.Treasury, p.CurrencyName,
 			p.GrainStores, p.GranaryCapacity,
-			p.TotalPop, p.Stability,
+			game.FormatPopK(p.TotalPop), p.Stability,
 			game.FormatComma(p.StandingTroops),
 		)
 	} else {
@@ -105,7 +105,7 @@ func (a *App) buildTitleScreen(sc Screen) Screen {
 			}
 			opts = append(opts, RadioOption{
 				Value:    n.ID,
-				Label:    fmt.Sprintf("%s (%s — %d provinces, %.0fK pop)", n.Name, n.Capital, n.Provinces, n.TotalPop),
+				Label:    fmt.Sprintf("%s (%s — %d provinces, %s pop)", n.Name, n.Capital, n.Provinces, game.FormatPopK(n.TotalPop)),
 				Note:     n.RegionDesc,
 				Selected: sel,
 			})
@@ -120,9 +120,9 @@ func (a *App) buildTitleScreen(sc Screen) Screen {
 
 		if selected != nil {
 			dossier := fmt.Sprintf(
-				"%s — Capital: %s | Faith: %s (%.0f%% sway) | Native Doctrine: %s\nPopulation: %.0fK (%.0f%% slave) | Soil: %.0f | Civic Works: %.0f\n%s",
+				"%s — Capital: %s | Faith: %s (%.0f%% sway) | Native Doctrine: %s\nPopulation: %s (%.0f%% slave) | Soil: %.0f | Civic Works: %.0f\n%s",
 				selected.Name, selected.Capital, selected.FaithName, selected.FaithInfluence,
-				selected.DoctrineName, selected.TotalPop, selected.SlavePct,
+				selected.DoctrineName, game.FormatPopK(selected.TotalPop), selected.SlavePct,
 				selected.Soil, selected.CapitalLevel, selected.SocietyDesc,
 			)
 			sc.Widgets = append(sc.Widgets, Widget{
@@ -423,7 +423,7 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 
 	case "land":
 		sc.Title = "The Steward — Land & Farms"
-		sc.Subtitle = fmt.Sprintf("Soil Fertility: %.0f | Forests: %.0f | Virgin Land: %.0f | Estates: %.0f%% | Smallholders: %.0fK", p.SoilFertility, p.Forests, p.VirginLand, p.EstateSharePct, p.Smallholders)
+		sc.Subtitle = fmt.Sprintf("Soil Fertility: %.0f | Forests: %.0f | Virgin Land: %.0f | Estates: %.0f%% | Smallholders: %s", p.SoilFertility, p.Forests, p.VirginLand, p.EstateSharePct, game.FormatPopK(p.Smallholders))
 		agMax := p.SoilFertility >= 110 && p.Smallholders >= p.UrbanFree
 		agCost := 50.0
 		agCostLbl := "50 coin, 2 timber"
@@ -606,7 +606,7 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 
 	case "slavery":
 		sc.Title = "The Steward — Slavery & Captives"
-		sc.Subtitle = fmt.Sprintf("Slaves: %.0fK (%.0f%% of pop) | Slave Unrest: %.0f%% | Foreign Slaves: %.1fK (restive %.1fK)", p.Slaves, p.SlaveRatioPct, p.SlaveUnrest, p.ForeignSlavesK, p.RestiveSlavesK)
+		sc.Subtitle = fmt.Sprintf("Slaves: %s (%.0f%% of pop) | Slave Unrest: %.0f%% | Foreign Slaves: %s (restive %s)", game.FormatPopK(p.Slaves), p.SlaveRatioPct, p.SlaveUnrest, game.FormatPopK(p.ForeignSlavesK), game.FormatPopK(p.RestiveSlavesK))
 		if p.SlaveUnrest >= 45 {
 			tone := "warn"
 			if p.SlaveUnrest >= 60 {
@@ -830,9 +830,9 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 	}
 	sc.Widgets = append(sc.Widgets,
 		Widget{Kind: WidgetButton, Label: "&1. Taxes & Coinage", Text: fmt.Sprintf("Tax: %s | Coinage: %s | Purity: %.0f%%", fmtTax(p.Policy.TaxLevel), fmtCoin(p.Policy.CoinPolicy), p.CoinPurity), Action: "sub", Arg: "taxes"},
-		Widget{Kind: WidgetButton, Label: "&2. Land & Farms", Text: fmt.Sprintf("Policy: %s | Soil %.0f | Forests %.0f | Smallholders %.0fK", fmtLand(p.Policy.LandPolicy), p.SoilFertility, p.Forests, p.Smallholders), Action: "sub", Arg: "land"},
+		Widget{Kind: WidgetButton, Label: "&2. Land & Farms", Text: fmt.Sprintf("Policy: %s | Soil %.0f | Forests %.0f | Smallholders %s", fmtLand(p.Policy.LandPolicy), p.SoilFertility, p.Forests, game.FormatPopK(p.Smallholders)), Action: "sub", Arg: "land"},
 		Widget{Kind: WidgetButton, Label: "&3. Public Works & Civic Maintenance", Text: fmt.Sprintf("%s | Stance: %s | Focus: %s | Aqueduct coverage %.0f%%", p.Works.State, fmtCapitalStance(p.Policy.CapitalStance), fmtWorksFocus(p.Policy.WorksFocus, p.IsCoastal), p.AqueductCoveragePct), Action: "sub", Arg: "works"},
-		Widget{Kind: WidgetButton, Label: "&4. Slavery & Captives", Text: fmt.Sprintf("Law: %s | Captives: %s | Slaves %.0fK (unrest %.0f%%)", fmtSlavery(p.Policy.SlaveryPolicy), fmtCaptive(p.Policy.CaptivePolicy), p.Slaves, p.SlaveUnrest), Action: "sub", Arg: "slavery"},
+		Widget{Kind: WidgetButton, Label: "&4. Slavery & Captives", Text: fmt.Sprintf("Law: %s | Captives: %s | Slaves %s (unrest %.0f%%)", fmtSlavery(p.Policy.SlaveryPolicy), fmtCaptive(p.Policy.CaptivePolicy), game.FormatPopK(p.Slaves), p.SlaveUnrest), Action: "sub", Arg: "slavery"},
 		Widget{Kind: WidgetButton, Label: "&5. Granaries, Grain Market & Festivals", Text: fmt.Sprintf("Stores %.0f/%.0fK | Net %+.0fK/yr | Price %.2f coin/K", p.GrainStores, p.GranaryCapacity, p.GrainEstNet, p.GrainPriceK), Action: "sub", Arg: "granary"},
 	)
 	return sc
@@ -1627,7 +1627,7 @@ func (a *App) buildEnvoysScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			sc.Widgets = append(sc.Widgets, Widget{
 				Kind:     WidgetButton,
 				Label:    fmt.Sprintf("%s — %s", n.Name, status),
-				Text:     fmt.Sprintf("%d provs | Pop %.0fK | Army %s | Fleet %d | %s", n.Provinces, n.TotalPop, game.FormatComma(n.StandingTroops), n.Fleet, n.GrainSituation),
+				Text:     fmt.Sprintf("%d provs | Pop %s | Army %s | Fleet %d | %s", n.Provinces, game.FormatPopK(n.TotalPop), game.FormatComma(n.StandingTroops), n.Fleet, n.GrainSituation),
 				Disabled: !n.Alive,
 				Action:   "envoy_select",
 				Arg:      n.ID,
@@ -2560,6 +2560,9 @@ func (a *App) buildGameOverScreen(sc Screen) Screen {
 			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetReadOnlyBox, Label: "Memorable Years", Text: strings.Join(ep.Moments, "\n")})
 		}
 	}
+	if len(a.state.Chronicle) > 0 {
+		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetButton, Label: "&Annals & Full Chronicle", Action: "overlay", Arg: "chronicle"})
+	}
 	if a.state.Player != nil && a.state.Player.Alive {
 		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetButton, Label: "&Rule On (Endless Mode)", Action: "endless_mode"})
 	}
@@ -2622,7 +2625,7 @@ func (a *App) buildOverlay(sc Screen) Screen {
 		}
 
 		var sb strings.Builder
-		fmt.Fprintf(&sb, "Population: %.0fK (Smallholders %.0fK, Urban Free %.0fK, Slaves %.0fK [%.0f%%])\n", p.TotalPop, p.Smallholders, p.UrbanFree, p.Slaves, p.SlaveRatioPct)
+		fmt.Fprintf(&sb, "Population: %s (Smallholders %s, Urban Free %s, Slaves %s [%.0f%%])\n", game.FormatPopK(p.TotalPop), game.FormatPopK(p.Smallholders), game.FormatPopK(p.UrbanFree), game.FormatPopK(p.Slaves), p.SlaveRatioPct)
 		fmt.Fprintf(&sb, "Treasury: %.0f %s (net %+.0f/yr) | Coin Purity: %.0f%%\n", p.Treasury, p.CurrencyName, p.LastCoinNet, p.CoinPurity)
 		fmt.Fprintf(&sb, "Grain: %.0f / %.0fK (est %+.0fK/yr)\n", p.GrainStores, p.GranaryCapacity, p.GrainEstNet)
 		fmt.Fprintf(&sb, "Production %.1f | Maintenance %.1f | Surplus %+.1f | Depletion %.0f%%\n", p.EstProduction, p.EstMaintenance, p.EstSurplus, p.DepletionOverheadPc)

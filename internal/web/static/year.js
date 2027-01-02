@@ -446,8 +446,9 @@
               <thead><tr><td></td><th scope="col">At your accession</th><th scope="col">At the close</th></tr></thead>
               <tbody>${(ep.rows || []).map((r) => `<tr><th scope="row">${esc(r.label)}</th><td>${esc(r.then)}</td><td>${esc(r.now)}</td></tr>`).join("")}</tbody>
             </table>
-            ${(ep.moments || []).length ? `<h2 class="group-title">What the chronicle remembers</h2><ul class="chronicle-list fit">${ep.moments.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>` : ""}`,
+            ${(ep.moments || []).length ? `<h2 class="group-title">What the chronicle remembers</h2><ul class="chronicle-list">${ep.moments.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>` : ""}`,
           foot: `
+            ${(ui.chronicle || []).length ? `<button type="button" class="btn" data-act="overlay" data-a="chronicle">Read the full chronicle</button>` : ""}
             ${p.alive ? `<button type="button" class="btn" data-act="endless">Rule on past the fiftieth year</button>` : ""}
             <span class="spacer"></span>
             <button type="button" class="btn primary" data-act="toTitle" data-primary>Return to the title</button>`,

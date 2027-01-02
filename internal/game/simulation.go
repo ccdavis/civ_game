@@ -236,8 +236,8 @@ func EnslavePrisonersAction(world *WorldState, nationID string) (bool, string) {
 		parts = append(parts, fmt.Sprintf("%.1fk captured civilians", civK))
 	}
 	return true, fmt.Sprintf(
-		"Converted %s into foreign slaves (prisoner camp upkeep ended; Slaves now %.1fk [%.0f%%], Slave Unrest %.0f; restive for %d years, must serve %d years before manumission).",
-		strings.Join(parts, " and "), nation.Slaves, nation.SlaveRatio()*100, nation.SlaveUnrest, ForeignSlaveRestYears, MinSlaveManumitYears,
+		"Converted %s into foreign slaves (prisoner camp upkeep ended; Slaves now %s [%.0f%%], Slave Unrest %.0f; restive for %d years, must serve %d years before manumission).",
+		strings.Join(parts, " and "), FormatPopK(nation.Slaves), nation.SlaveRatio()*100, nation.SlaveUnrest, ForeignSlaveRestYears, MinSlaveManumitYears,
 	)
 }
 
@@ -279,8 +279,8 @@ func ManumitForeignSlavesAction(world *WorldState, nationID string) (bool, strin
 	}
 	freedK, stabHit := world.ManumitEligibleForeignSlaves(nationID, 1.0)
 	return true, fmt.Sprintf(
-		"Manumitted %.2fk long-held foreign slaves into free citizens (Slaves now %.1fk; assimilation friction -%.1f Stability, now %.0f).",
-		freedK, nation.Slaves, stabHit, nation.Stability,
+		"Manumitted %.2fk long-held foreign slaves into free citizens (Slaves now %s; assimilation friction -%.1f Stability, now %.0f).",
+		freedK, FormatPopK(nation.Slaves), stabHit, nation.Stability,
 	)
 }
 
@@ -1457,6 +1457,10 @@ func DiplomacyAction(world *WorldState, targetID, action string, rng *RNG) (bool
 		if rel+prestigeShift >= 35 {
 			world.Alliances = append(world.Alliances, MakePair(player.ID, targetID))
 			world.AdjustRelation(player.ID, targetID, 12)
+			world.Chronicle = append(world.Chronicle, fmt.Sprintf(
+				"Year %d: ALLIANCE FORGED! %s and %s swore a defensive alliance.",
+				world.Year, player.ShortName, target.ShortName,
+			))
 			return true, fmt.Sprintf("DEFENSIVE ALLIANCE FORGED with %s! Sworn mutual defense will give pause to common rivals and bring their spears to your aid if attacked.", target.Name)
 		}
 		return false, fmt.Sprintf("%s does not yet trust us enough for a sworn alliance (need relations >= %d, current %+d).", target.ShortName, reqRel, rel)
@@ -1826,7 +1830,7 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 			summary.BattleNotes = append(summary.BattleNotes, outcomeNotes...)
 			world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, result.Summary))
 			for _, note := range outcomeNotes {
-				if strings.Contains(note, "GENERAL FALLEN") {
+				if containsAny(note, "PROVINCE CONQUERED", "HUMBLED", "RAID SUCCEEDED", "GENERAL FALLEN") {
 					world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, note))
 				}
 			}
@@ -1895,7 +1899,7 @@ func SimulateYear(world *WorldState, opts SimulateOptions) YearSummary {
 		if nid == world.PlayerID {
 			summary.PlayerNotes = append(summary.PlayerNotes, allNotes...)
 			for _, nLine := range allNotes {
-				if containsAny(nLine, "SEVERE DECLINE", "PLAGUE", "FAMINE", "UPRISING", "BREAKTHROUGH", "REFORM COMPLETE", "RELIGIOUS DISCORD", "RELIGIOUS STRIFE", "RELIGIOUS REVIVAL", "FOREIGN FAITH", "NAVAL BLOCKADE", "MILITARY MUTINY", "PALACE COUP", "VETERAN LAND CRISIS", "GENERAL FALLEN") {
+				if containsAny(nLine, "SEVERE DECLINE", "MAINTENANCE CRISIS", "PLAGUE", "FAMINE", "UPRISING", "EARTHQUAKE", "GREAT FLOOD", "CROP BLIGHT", "BREAKTHROUGH", "REFORM COMPLETE", "RELIGIOUS DISCORD", "RELIGIOUS STRIFE", "RELIGIOUS REVIVAL", "FOREIGN FAITH", "NAVAL BLOCKADE", "MILITARY MUTINY", "PALACE COUP", "VETERAN LAND CRISIS", "GENERAL FALLEN") {
 					world.Chronicle = append(world.Chronicle, fmt.Sprintf("Year %d: %s", world.Year, nLine))
 				}
 			}

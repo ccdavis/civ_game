@@ -529,3 +529,45 @@ func TestDesktopSundialWarningsAndDispatches(t *testing.T) {
 		t.Errorf("expected immediate Battle Dispatch aftermath screen after player-commanded battle")
 	}
 }
+
+func TestDesktopArdashaPopulationFormatting(t *testing.T) {
+	saveDir := t.TempDir()
+	seed := int64(42)
+	app, err := NewApp(saveDir, "", &seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Dispatch("setup_nation", "ardasha", "")
+	scTitle := app.Screen()
+	for _, w := range scTitle.Widgets {
+		if strings.Contains(w.Text, "2300K") || strings.Contains(w.Label, "2300K") {
+			t.Errorf("title screen still shows 2300K: %+v", w)
+		}
+		for _, opt := range w.Options {
+			if strings.Contains(opt.Label, "2300K") {
+				t.Errorf("nation selector still shows 2300K: %q", opt.Label)
+			}
+		}
+	}
+
+	app.Dispatch("start_game", "", "")
+	scCouncil := app.Screen()
+	if strings.Contains(scCouncil.StatusBar, "2300K") || !strings.Contains(scCouncil.StatusBar, "Pop: 2.30M") {
+		t.Errorf("status bar population = %q, want Pop: 2.30M", scCouncil.StatusBar)
+	}
+
+	app.Dispatch("overlay", "overview", "")
+	scOverview := app.Screen()
+	foundPop := false
+	for _, w := range scOverview.Widgets {
+		if strings.Contains(w.Text, "2300K") || strings.Contains(w.Text, "1080K") {
+			t.Errorf("overview still shows raw thousands-of-thousands: %q", w.Text)
+		}
+		if strings.Contains(w.Text, "Population: 2.30M (Smallholders 1.08M") {
+			foundPop = true
+		}
+	}
+	if !foundPop {
+		t.Errorf("expected formatted Population: 2.30M (Smallholders 1.08M...) in overview")
+	}
+}

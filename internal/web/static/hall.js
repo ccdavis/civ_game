@@ -177,7 +177,7 @@
       body: lines.length
         ? `<ul class="chronicle-list">${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>`
         : `<p class="soft">Nothing is yet inscribed; the chronicle receives its first entry when Year 1 closes.</p>`,
-      foot: `<button type="button" class="btn back" data-act="overlay" data-a="overview">Back to the overview</button><span class="spacer"></span>
+      foot: `${ui.phase !== "gameover" ? `<button type="button" class="btn back" data-act="overlay" data-a="overview">Back to the overview</button>` : ""}<span class="spacer"></span>
         ${closeBtn}`,
     });
   }

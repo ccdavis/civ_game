@@ -166,6 +166,8 @@ func CleanEntries(lines []string) []string {
 				if plain, ok := plainDecline(l, strings.Trim(strings.TrimSpace(tag), "[]")); ok {
 					body = plain
 				}
+			} else if plain, ok := plainDecline(l, ""); ok {
+				body = plain
 			}
 			out = append(out, m+body)
 		} else {
@@ -800,6 +802,9 @@ type rankedLine struct {
 }
 
 func fmtK(v float64) string {
+	if v >= 999.5 {
+		return fmt.Sprintf("%.2fM", v/1000.0)
+	}
 	return fmt.Sprintf("%.0fk", v)
 }
 
@@ -1034,16 +1039,49 @@ func storyHeadline(w *game.WorldState, p *game.Nation, ys *YearStart, sum game.Y
 
 func rankMoment(raw string) int {
 	switch {
-	case containsAny(raw, "REALM CONQUERED", "PROVINCE CONQUERED", "VICTOR'S PEACE", "collapsed", "fractured", "ascend"):
+	case containsAny(raw,
+		"REALM CONQUERED", "PROVINCE CONQUERED", "HUMBLED", "VICTOR'S PEACE", "forced peace terms",
+		"collapsed", "fractured", "has fallen", "ascend", "RELIGIOUS REFORMATION", "PALACE COUP", "FIFTH COLUMN",
+	):
 		return 1
-	case containsAny(raw, "WAR DECLARED", "PEACE", "SURPRISE ATTACK", "DECLINE", "MAINTENANCE CRISIS", "FAMINE", "SLAVE UPRISING"):
+	case containsAny(raw,
+		"WAR DECLARED", "declared war", "declare war", "sparking war", "SURPRISE ATTACK",
+		"PEACE", "Peace concluded", "indemnity for peace", "sued for peace",
+		"DECLINE", "MAINTENANCE CRISIS", "FAMINE", "SLAVE UPRISING",
+		"PLAGUE", "Plague", "plague", "MILITARY MUTINY", "GENERAL FALLEN",
+	):
 		return 2
-	case containsAny(raw, "VICTORY FOR", "STALEMATE"):
-		return 9
-	case containsAny(raw, "ALLIANCE", "BREAKTHROUGH", "REFORM COMPLETE", "EARTHQUAKE", "plague", "Plague"):
+	case containsAny(raw,
+		"ALLIANCE", "alliance", "TEMPLE RAIDED", "RAID SUCCEEDED",
+		"NAVAL BLOCKADE", "BLOCKADE BROKEN", "CAPTIVES LIBERATED",
+		"BREAKTHROUGH", "REFORM COMPLETE", "EARTHQUAKE", "GREAT FLOOD", "CROP BLIGHT",
+		"RELIGIOUS STRIFE", "RELIGIOUS DISCORD", "RELIGIOUS REVIVAL", "VETERAN LAND CRISIS",
+		"SABOTAGE:", "agents were exposed",
+	):
 		return 3
+	case containsAny(raw, "VICTORY FOR", "STALEMATE"):
+		return 4
 	}
 	return 9
+}
+
+// isPlayerMoment reports whether a chronicle line concerns the player's realm.
+// Player-only domestic entries (such as FAMINE!, MAINTENANCE CRISIS, BREAKTHROUGH!, and
+// SEVERE DECLINE) omit the realm's name; we include them while still filtering out entries
+// that name only foreign realms.
+func isPlayerMoment(raw string, w *game.WorldState, p *game.Nation) bool {
+	if containsAny(raw, p.ShortName, p.Name, p.Capital, "You ", "Your ", "your ", "Our ", "our ") {
+		return true
+	}
+	for id, n := range w.Nations {
+		if id == p.ID || n == nil {
+			continue
+		}
+		if containsAny(raw, n.ShortName, n.Name) {
+			return false
+		}
+	}
+	return true
 }
 
 // BuildEpitaph writes the closing page of a chronicle: a verdict, then-and-now, and the reign's key moments.
@@ -1102,34 +1140,71 @@ func BuildEpitaph(w *game.WorldState, p *game.Nation) *Epitaph {
 
 	ep.Rows = []EpitaphRow{
 		{Label: "Provinces", Then: fmt.Sprint(startProv), Now: fmt.Sprint(nowProv)},
-		{Label: "People", Then: fmtK(startPop), Now: fmtK(nowPop)},
+		{Label: "People", Then: game.FormatPopK(startPop), Now: game.FormatPopK(nowPop)},
 		{Label: "Condition", Then: StageLabel(0), Now: StageLabel(p.Greer.CollapseStage)},
 		{Label: "Renown", Then: fmt.Sprintf("%.0f", start.Prestige), Now: fmt.Sprintf("%.0f", p.Prestige)},
 	}
 
 	type moment struct {
-		rank, order int
-		text        string
+		rank, effRank, order int
+		yearKey, text        string
 	}
 	var ms []moment
+	seenBody := map[string]bool{}
 	for i, raw := range w.Chronicle {
-		if !strings.Contains(raw, p.ShortName) && !strings.Contains(raw, p.Name) && !strings.Contains(raw, "You ") {
+		if !isPlayerMoment(raw, w, p) {
 			continue
 		}
 		if r := rankMoment(raw); r < 9 {
 			text := raw
+			body := raw
+			yearKey := ""
 			if m := reYearPrefix.FindString(raw); m != "" {
-				body := CleanNote(raw[len(m):])
+				yearKey = m
+				body = CleanNote(raw[len(m):])
 				if plain, ok := plainDecline(raw, ""); ok {
 					body = plain
 				}
 				text = m + body
+			} else {
+				body = CleanNote(raw)
+				text = body
 			}
-			ms = append(ms, moment{rank: r, order: i, text: text})
+			// Avoid repeating the exact same recurring crisis sentence across consecutive years.
+			if seenBody[body] {
+				continue
+			}
+			seenBody[body] = true
+			ms = append(ms, moment{rank: r, order: i, yearKey: yearKey, text: text})
 		}
 	}
-	sort.SliceStable(ms, func(a, b int) bool { return ms[a].rank < ms[b].rank })
-	const maxMoments = 5
+	// Prefer covering distinct years across the reign: the top-ranked event in each year keeps
+	// its base rank, while extra events from the same year step down so other years still appear.
+	sort.SliceStable(ms, func(a, b int) bool {
+		if ms[a].rank != ms[b].rank {
+			return ms[a].rank < ms[b].rank
+		}
+		return ms[a].order < ms[b].order
+	})
+	yearCount := map[string]int{}
+	for i := range ms {
+		extra := 0
+		if ms[i].yearKey != "" {
+			extra = yearCount[ms[i].yearKey]
+			yearCount[ms[i].yearKey]++
+		}
+		ms[i].effRank = ms[i].rank + extra
+	}
+	sort.SliceStable(ms, func(a, b int) bool {
+		if ms[a].effRank != ms[b].effRank {
+			return ms[a].effRank < ms[b].effRank
+		}
+		if ms[a].rank != ms[b].rank {
+			return ms[a].rank < ms[b].rank
+		}
+		return ms[a].order < ms[b].order
+	})
+	const maxMoments = 8
 	if len(ms) > maxMoments {
 		ms = ms[:maxMoments]
 	}
