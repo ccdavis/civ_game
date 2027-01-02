@@ -198,6 +198,7 @@
         <div role="list" class="choices">
           ${choice({ key: key(), label: "Your games", note: "Continue another game, or view a completed one", act: "showGames" })}
           ${ui.can_save_file ? choice({ key: key(), label: "Save a copy to a file", note: midYear ? "Not in the middle of a year" : "For the terminal version", act: "overlay", a: "save", disabled: midYear }) : ""}
+          ${choice({ key: key(), label: "Inter-year sundial scene", note: state.prefs.sundial ? "On — shows the turning of the seasons between years" : "Off — jumps straight to the next screen", act: "toggleSundialPref", selected: state.prefs.sundial, toggle: true })}
           ${choice({ key: key(), label: "Keyboard shortcuts", note: "Every key the game answers to", act: "overlay", a: "help" })}
         </div>${frieze("city", "set")}`,
       foot: `<button type="button" class="btn" data-act="toTitle">Leave for the title screen</button><span class="spacer"></span>${closeBtn}`,

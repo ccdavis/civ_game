@@ -61,18 +61,31 @@
       return `<line x1="${hx.toFixed(1)}" y1="${hy.toFixed(1)}" x2="${(hx + (dx / ln) * 7).toFixed(1)}" y2="${(hy + (dy / ln) * 7).toFixed(1)}" stroke="#6b5638" stroke-width="1.6"/>`
         + `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="2" fill="#3a2d1d"/>`;
     }).join("");
-    return `<svg class="sundial-svg" viewBox="0 0 640 250" aria-hidden="true">
-      <rect x="0" y="0" width="640" height="58" fill="${pal.sky[0]}"/>
-      <rect x="0" y="58" width="640" height="48" fill="${pal.sky[1]}"/>
+    const trees = [46, 98, 542, 594].map((tx) => `
+      <rect x="${tx - 2}" y="138" width="4" height="16" fill="#5e3e22"/>
+      <ellipse cx="${tx}" cy="126" rx="10" ry="20" fill="${season === 3 ? "#1e3338" : season === 2 ? "#6e5c2c" : "#3a6b3e"}" stroke="#2a2118" stroke-width="1"/>`).join("");
+    const wheat = (season === 1 || season === 2)
+      ? [136, 150, 164, 476, 490, 504].map((wx) => `<line x1="${wx}" y1="168" x2="${wx}" y2="146" stroke="#d8a836" stroke-width="2"/><ellipse cx="${wx}" cy="144" rx="2.5" ry="5" fill="#ebc54b"/>`).join("")
+      : "";
+    const moon = season === 3
+      ? `<path d="M560 44 A14 14 0 1 0 574 62 A11 11 0 1 1 560 44 Z" fill="#f3ebd2"/>`
+      : "";
+    const borderBand = (y) => `<rect x="0" y="${y}" width="640" height="10" fill="#d9be7a"/><line x1="0" y1="${y + 2}" x2="640" y2="${y + 2}" stroke="#4a2e14" stroke-width="1.2"/><line x1="0" y1="${y + 8}" x2="640" y2="${y + 8}" stroke="#4a2e14" stroke-width="1.2"/>`;
+    return `<svg class="sundial-svg" viewBox="0 0 640 260" aria-hidden="true">
+      <rect x="0" y="10" width="640" height="50" fill="${pal.sky[0]}"/>
+      <rect x="0" y="60" width="640" height="46" fill="${pal.sky[1]}"/>
       <rect x="0" y="106" width="640" height="48" fill="${pal.sky[2]}"/>
       ${stars}
+      ${moon}
       ${dots}
       <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="23" fill="${pal.ray}" opacity="0.45"/>
       ${rays}
       <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="15" fill="${pal.sun}" stroke="#4a2e14" stroke-width="1.4"/>
       <path d="M0 152 Q95 128 190 148 T390 144 T640 150 L640 156 L0 156 Z" fill="${pal.hill}"/>
+      ${trees}
       <rect x="0" y="152" width="640" height="98" fill="${pal.earth}"/>
       <line x1="0" y1="152" x2="640" y2="152" stroke="#d9be7a" stroke-width="2"/>
+      ${wheat}
       <rect x="134" y="224" width="372" height="16" fill="#d6cbb5" stroke="#4a3a24" stroke-width="1.2"/>
       <rect x="158" y="212" width="324" height="13" fill="#e8dec8" stroke="#4a3a24" stroke-width="1.2"/>
       <rect x="188" y="162" width="264" height="52" fill="#efe6d2" stroke="#4a3a24" stroke-width="1.2"/>
@@ -83,19 +96,22 @@
       <line x1="320" y1="212" x2="${shX.toFixed(1)}" y2="${shY.toFixed(1)}" stroke="#1e1812" stroke-width="2.8" stroke-linecap="round"/>
       <polygon points="317,212 320,168 338,212" fill="#b88a32" stroke="#4a2e14" stroke-width="1.2"/>
       <line x1="320" y1="212" x2="320" y2="168" stroke="#f0cf73" stroke-width="2"/>
-      <rect x="2" y="2" width="636" height="246" fill="none" stroke="#9a7b3c" stroke-width="3"/>
+      ${borderBand(0)}
+      ${borderBand(250)}
+      <rect x="1" y="1" width="638" height="258" fill="none" stroke="#4a2e14" stroke-width="2"/>
     </svg>`;
   }
 
   function sundialInner(sd) {
     const season = Math.min(3, Math.floor(sd.step / 3));
     const pal = SEASONS[season];
-    const atEnd = sd.step >= sd.lastStep && sd.interruptNote;
-    const stageText = atEnd ? sd.interruptNote : pal.stage;
+    const stageText = (sd.stages && sd.stages[season]) || pal.stage;
+    const pct = Math.min(100, Math.round(((sd.step + 1) / 12) * 100));
     const strip = SEASONS.map((s, i) => `<span class="season-pill${i === season ? " active" : i < season ? " passed" : ""}">${s.name}</span>`).join("");
     return `
       <div class="sundial-stage" data-act="skipSundial">
         ${sundialSVG(sd.step)}
+        <div class="sundial-bar" aria-hidden="true"><i style="width:${pct}%"></i></div>
         <div class="season-strip" aria-hidden="true">${strip}</div>
         <p class="sundial-caption"><strong>Year ${sd.year} — ${pal.name}</strong> · ${esc(stageText)}</p>
       </div>`;

@@ -43,12 +43,9 @@ func buildAnnouncements(w *game.WorldState, p *game.Nation, sum game.YearSummary
 
 	notes := append(slices.Clone(sum.BattleNotes), sum.PlayerNotes...)
 
-	// 1. Major battle outcomes (overwhelming victories/defeats) when they occurred.
+	// 1. Player battle outcomes (overwhelming victories/defeats first, then regular victories/defeats).
 	for _, br := range sum.BattleResults {
 		if br.AttackerID != p.ID && br.DefenderID != p.ID {
-			continue
-		}
-		if !br.OverwhelmingVictory {
 			continue
 		}
 		playerAtk := br.AttackerID == p.ID
@@ -61,16 +58,26 @@ func buildAnnouncements(w *game.WorldState, p *game.Nation, sum game.YearSummary
 		if n := w.Nations[foeID]; n != nil {
 			foe = n.ShortName
 		}
-		if won {
-			add("victory", "good", "Overwhelming Victory",
-				fmt.Sprintf("Our host shattered the army of %s %s in a decisive rout.", foe, TerrainPhrase(br.Terrain)))
-		} else {
-			add("defeat", "bad", "Crushing Defeat",
-				fmt.Sprintf("Our army suffered a devastating rout against %s %s.", foe, TerrainPhrase(br.Terrain)))
+		if br.OverwhelmingVictory {
+			if won {
+				add("victory", "good", "Overwhelming Victory",
+					fmt.Sprintf("Our host shattered the army of %s %s in a decisive rout.", foe, TerrainPhrase(br.Terrain)))
+			} else {
+				add("defeat", "bad", "Crushing Defeat",
+					fmt.Sprintf("Our army suffered a devastating rout against %s %s.", foe, TerrainPhrase(br.Terrain)))
+			}
+		} else if br.WinnerSide == "attacker" || br.WinnerSide == "defender" {
+			if won {
+				add("victory", "good", "Victory Against "+foe,
+					fmt.Sprintf("Our host prevailed against %s %s.", foe, TerrainPhrase(br.Terrain)))
+			} else {
+				add("defeat", "bad", "Defeat Against "+foe,
+					fmt.Sprintf("Our forces were beaten back by %s %s.", foe, TerrainPhrase(br.Terrain)))
+			}
 		}
 	}
 
-	// 2. Scan player & battle notes for major milestones and calamities.
+	// 2. Scan player & battle notes for major milestones, diplomacy, weather, and calamities.
 	for _, raw := range notes {
 		clean := firstPerson(CleanNote(raw), p.ShortName)
 		if plain, ok := plainDecline(raw, ""); ok {
@@ -115,6 +122,8 @@ func buildAnnouncements(w *game.WorldState, p *game.Nation, sum game.YearSummary
 			add("calamity", "bad", "Earthquake", clean)
 		case strings.Contains(raw, "SEVERE DECLINE"):
 			add("calamity", "bad", "Severe Decline", clean)
+		case strings.Contains(raw, "MAINTENANCE CRISIS"):
+			add("calamity", "bad", "Civic Maintenance Crisis", clean)
 		case strings.Contains(raw, "VETERAN LAND CRISIS"):
 			add("calamity", "bad", "Veteran Land Crisis", clean)
 		case strings.Contains(raw, "RELIGIOUS STRIFE"):
@@ -125,10 +134,26 @@ func buildAnnouncements(w *game.WorldState, p *game.Nation, sum game.YearSummary
 			add("war", "bad", "Surprise Attack", clean)
 		case strings.Contains(raw, "WAR DECLARED"):
 			add("war", "bad", "War Declared", clean)
+		case strings.HasPrefix(raw, "SABOTAGE:"):
+			add("treachery", "bad", "Foreign Sabotage", clean)
+		case strings.Contains(raw, "CAPTIVE PRIESTS"):
+			add("petition", "bad", "Priests Taken Captive", clean)
+		case strings.Contains(raw, "ALLIANCE BROKEN") || strings.Contains(raw, "ALLIANCE SHATTERED"):
+			add("war", "bad", "Alliance Broken", clean)
+		case strings.Contains(raw, "ALLIANCE HONORED"):
+			add("peace", "good", "Alliance Honored", clean)
+		case strings.Contains(raw, "PEACE") || strings.Contains(raw, "swore a defensive alliance") || strings.Contains(raw, "signed a trade pact"):
+			add("peace", "good", "Diplomatic Accord", clean)
 		case strings.Contains(raw, "RELIGIOUS REVIVAL"):
 			add("peace", "good", "Religious Revival", clean)
 		case strings.Contains(raw, "PRIESTHOOD APPEAL"):
 			add("petition", "warn", "Petition from the Temple", clean)
+		case strings.HasPrefix(raw, "MISSION:"):
+			add("petition", "warn", "Foreign Missionaries", clean)
+		case containsAny(raw, "Drought", "drought", "crop failure", "locust", "Locust", "frost"):
+			add("climate", "warn", "Harsh Season", clean)
+		case containsAny(raw, "Bountiful", "bountiful", "bumper harvest", "good rains", "abundant"):
+			add("climate", "good", "Bountiful Harvest", clean)
 		}
 	}
 

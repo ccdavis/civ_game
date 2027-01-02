@@ -34,6 +34,10 @@ window.K = (() => {
     dispatches: [],
     seasonReached: -1,
     pendingSundialAfterDispatches: null,
+    toasts: [],
+    prefs: {
+      sundial: (() => { try { return localStorage.getItem("kalyria_sundial") !== "off"; } catch (_) { return true; } })(),
+    },
   };
 
   const screens = {}; // filled in by the other files
@@ -148,6 +152,109 @@ window.K = (() => {
     return f ? `<div class="result ${f.ok ? "" : "err"}">${esc(f.message)}</div>` : "";
   }
 
+  // ---------- Floating Toast Notifications ----------
+  let toastSeq = 0;
+  function renderToasts() {
+    const root = document.getElementById("toast-root");
+    if (!root) return;
+    root.innerHTML = state.toasts.map((t) => `
+      <div class="toast ${esc(t.tone || "")}" role="status">
+        <div class="toast-body">
+          ${t.title ? `<div class="toast-title">${esc(t.title)}</div>` : ""}
+          <div class="toast-text">${esc(t.text)}</div>
+        </div>
+        <button type="button" class="toast-close" data-act="dismissToast" data-a="${t.id}" aria-label="Dismiss notification">&times;</button>
+      </div>`).join("");
+  }
+
+  function notify({ tone = "", title = "", text = "", ttl = 5200 } = {}) {
+    if (!text && !title) return;
+    // Avoid exact duplicate currently visible
+    if (state.toasts.some((t) => t.title === title && t.text === text)) return;
+    const id = ++toastSeq;
+    const item = { id, tone, title, text, timer: 0 };
+    state.toasts.push(item);
+    while (state.toasts.length > 3) {
+      const old = state.toasts.shift();
+      if (old && old.timer) clearTimeout(old.timer);
+    }
+    if (ttl > 0) {
+      item.timer = setTimeout(() => dismissToast(id), ttl);
+    }
+    renderToasts();
+  }
+
+  function dismissToast(id) {
+    const idx = state.toasts.findIndex((t) => t.id === id);
+    if (idx < 0) return;
+    const [removed] = state.toasts.splice(idx, 1);
+    if (removed && removed.timer) clearTimeout(removed.timer);
+    renderToasts();
+  }
+
+  function clearToasts() {
+    state.toasts.forEach((t) => { if (t.timer) clearTimeout(t.timer); });
+    state.toasts = [];
+    renderToasts();
+  }
+
+  function notifyArrival(prev, data) {
+    if (!data) return;
+    // Order feedback toast
+    if (data.feedback && data.feedback.message && (!prev || prev.feedback?.message !== data.feedback.message)) {
+      notify({
+        tone: data.feedback.ok ? "good" : "bad",
+        title: data.feedback.ok ? "Order Executed" : "Order Refused",
+        text: data.feedback.message,
+        ttl: data.feedback.ok ? 4400 : 6200,
+      });
+    }
+    if (!prev || prev.game_id !== data.game_id) return;
+
+    // Entering a new Spring in the Council Hall after a year ends
+    if (prev.phase === "summary" && data.phase === "council" && data.world_meta) {
+      const warns = data.end_year_warnings || [];
+      const urgentBrief = (data.briefing || []).filter((b) => b.tone === "bad" || b.tone === "warn");
+      if (warns.length > 0) {
+        warns.slice(0, 2).forEach((w) => notify({ tone: w.tone || "warn", title: w.title, text: w.text, ttl: 7000 }));
+      } else if (urgentBrief.length > 0) {
+        const b = urgentBrief[0];
+        notify({ tone: b.tone, title: `Spring, Year ${data.world_meta.year}`, text: b.text, ttl: 6200 });
+      } else {
+        notify({ tone: "good", title: `Spring, Year ${data.world_meta.year}`, text: "The council convenes; the realm stands in fair order.", ttl: 4000 });
+      }
+    }
+
+    // Mid-year dispatches arriving
+    if (data.phase === "prompt" && data.pending_prompt && (!prev.pending_prompt || prev.pending_prompt.title !== data.pending_prompt.title || prev.pending_prompt.kind !== data.pending_prompt.kind)) {
+      const pr = data.pending_prompt;
+      const titles = {
+        envoy: "Foreign Envoys Arrive",
+        transit: "Military Passage Requested",
+        militia: "Invasion Alert — Call Out Militia",
+        visit: pr.is_surprise ? "Surprise Attack!" : "Battle Joined",
+      };
+      if (titles[pr.kind]) {
+        notify({
+          tone: pr.kind === "militia" || pr.is_surprise ? "bad" : "warn",
+          title: titles[pr.kind],
+          text: pr.title,
+          ttl: 5200,
+        });
+      }
+    }
+  }
+
+  function notifySummaryHighlights(data) {
+    const st = data?.last_summary?.story;
+    if (!st) return;
+    if (st.announcements && st.announcements.length > 0) {
+      const top = st.announcements[0];
+      notify({ tone: top.tone || "warn", title: top.title, text: top.text, ttl: 6500 });
+    } else if (st.headline) {
+      notify({ tone: "", title: `Year ${data.last_summary.year} Closes`, text: st.headline, ttl: 4800 });
+    }
+  }
   // ---------- Server ----------
   // Every address is relative to the page, so that the game can be served from any path.
   const gamePath = (path) => `api/games/${state.game}/${path}`;
@@ -233,6 +340,7 @@ window.K = (() => {
       state.seasonReached = -1;
       state.pendingSundialAfterDispatches = null;
       stopSundial();
+      clearToasts();
     }
     if (addressed() !== state.game) {
       history.pushState(null, "", state.game ? `#game=${state.game}` : location.pathname);
@@ -284,13 +392,43 @@ window.K = (() => {
       startSundial(sundialPlan);
       return;
     }
+    notifyArrival(prev, data);
+    if (!otherGame && prev && prev.phase !== "summary" && data.phase === "summary") {
+      notifySummaryHighlights(data);
+    }
     render();
+  }
+
+  function buildSeasonalStages(next, interruptNote) {
+    const stages = [
+      "Weather, envoys & foreign courts…",
+      "Marches, fleets & campaigns…",
+      "Harvest, trade & granaries…",
+      "Temples, laws & year-end reckoning…",
+    ];
+    const st = next?.last_summary?.story;
+    if (st) {
+      if (st.climate) stages[0] = st.climate;
+      if (st.battles && st.battles.length > 0) {
+        stages[1] = `Battle joined: ${st.battles[0].title}…`;
+      }
+      if (st.announcements && st.announcements.length > 0) {
+        const domestic = st.announcements.find((a) => ["breakthrough", "reform", "calamity", "mutiny", "blockade"].includes(a.kind));
+        if (domestic) stages[2] = `${domestic.title}…`;
+      }
+      if (st.headline) stages[3] = `${st.headline}.`;
+    }
+    if (interruptNote && next?.phase === "prompt") {
+      const idx = next.pending_prompt?.season === "spring" ? 0 : 1;
+      stages[idx] = interruptNote;
+    }
+    return stages;
   }
 
   // Decide whether a seasonal sundial interlude should play for this phase transition.
   function planSundial(prev, next) {
-    if (!prev || !next || !next.world_meta) return null;
-    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!state.prefs.sundial || !prev || !next || !next.world_meta) return null;
+    const reduced = Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
     const fromSpring = prev.phase === "council" || prev.phase === "field_camp";
     const fromPrompt = prev.phase === "prompt";
     const year = next.phase === "summary" && next.last_summary
@@ -299,31 +437,27 @@ window.K = (() => {
 
     if (fromSpring && next.phase === "summary") {
       state.seasonReached = 3;
-      if (reduced) { say(`Year ${year} has passed.`); return null; }
-      return { year, fromSeason: 0, toSeason: 3, interruptNote: "" };
+      return { year, fromSeason: 0, toSeason: 3, reduced, stages: buildSeasonalStages(next, ""), afterPhase: "summary" };
     }
     if (fromSpring && next.phase === "prompt") {
       const target = next.pending_prompt?.season === "spring" ? 0 : 1;
       state.seasonReached = target;
-      if (reduced) return null;
-      const note = target === 0 ? "Envoys & dispatches arrive at court..." : "War horns sound across the frontier...";
-      return { year, fromSeason: 0, toSeason: target, interruptNote: note };
+      const note = target === 0 ? "Envoys & dispatches arrive at court…" : "War horns sound across the frontier…";
+      return { year, fromSeason: 0, toSeason: target, reduced, stages: buildSeasonalStages(next, note), afterPhase: "prompt" };
     }
     if (fromPrompt && next.phase === "prompt") {
       const target = next.pending_prompt?.season === "spring" ? 0 : 1;
       if (target > state.seasonReached) {
         const start = Math.max(0, state.seasonReached + 1);
         state.seasonReached = target;
-        if (reduced) return null;
-        return { year, fromSeason: start, toSeason: target, interruptNote: "Campaigns & battles join..." };
+        return { year, fromSeason: start, toSeason: target, reduced, stages: buildSeasonalStages(next, "Campaigns & battles join…"), afterPhase: "prompt" };
       }
       return null;
     }
     if (fromPrompt && next.phase === "summary") {
       const start = Math.max(2, state.seasonReached + 1);
       state.seasonReached = 3;
-      if (reduced) { say(`Year ${year} closes.`); return null; }
-      return { year, fromSeason: Math.min(start, 3), toSeason: 3, interruptNote: "" };
+      return { year, fromSeason: Math.min(start, 3), toSeason: 3, reduced, stages: buildSeasonalStages(next, ""), afterPhase: "summary" };
     }
     return null;
   }
@@ -335,15 +469,19 @@ window.K = (() => {
 
   function startSundial(plan) {
     stopSundial();
-    const firstStep = plan.fromSeason * 3;
-    const lastStep = plan.toSeason * 3 + 2;
+    const stepInc = plan.reduced ? 3 : 1;
+    const firstStep = plan.reduced ? plan.fromSeason * 3 + 1 : plan.fromSeason * 3;
+    const lastStep = plan.reduced ? plan.toSeason * 3 + 1 : plan.toSeason * 3 + 2;
+    const intervalMs = plan.reduced ? 580 : 210;
     state.sundial = {
       year: plan.year,
       fromSeason: plan.fromSeason,
       toSeason: plan.toSeason,
       step: firstStep,
       lastStep,
-      interruptNote: plan.interruptNote || "",
+      stages: plan.stages || [],
+      afterPhase: plan.afterPhase || "",
+      startedAt: Date.now(),
       timer: 0,
     };
     say(`Year ${plan.year}: the seasons turn.`);
@@ -351,17 +489,25 @@ window.K = (() => {
     state.sundial.timer = setInterval(() => {
       if (!state.sundial) return;
       if (state.sundial.step >= state.sundial.lastStep) {
-        finishSundial();
+        finishSundial(true);
         return;
       }
-      state.sundial.step += 1;
+      state.sundial.step = Math.min(state.sundial.lastStep, state.sundial.step + stepInc);
       if (screens.updateSundial) screens.updateSundial(state.sundial);
       else render();
-    }, 170);
+    }, intervalMs);
   }
 
-  function finishSundial() {
+  function finishSundial(force = false) {
+    if (!state.sundial) return;
+    if (!force && Date.now() - state.sundial.startedAt < 220) return;
+    const finished = state.sundial;
     stopSundial();
+    if (finished.afterPhase === "summary") {
+      notifySummaryHighlights(state.ui);
+    } else if (finished.afterPhase === "prompt" && state.ui?.pending_prompt) {
+      notifyArrival({ phase: "council", game_id: state.game }, state.ui);
+    }
     render();
   }
 
@@ -646,7 +792,27 @@ window.K = (() => {
   });
 
   // ---------- Navigation shared by every screen ----------
-  actions.arm = (d) => { state.armed = d.a; render(); };
+  actions.arm = (d, el) => {
+    state.armed = d.a;
+    // Pop a clear warning notification explaining what is being confirmed.
+    let warnText = d.warn || "";
+    if (!warnText && el) {
+      const row = el.closest(".choice");
+      const note = row ? row.querySelector(".note") : null;
+      const noteTxt = note ? note.textContent.trim() : "";
+      const btnTxt = el.textContent.trim();
+      warnText = noteTxt ? `${btnTxt}: ${noteTxt} Press again to confirm.` : `Press "${btnTxt}" again to confirm this decision.`;
+    }
+    notify({ tone: "warn", title: "Warning — Confirm Decision", text: warnText, ttl: 6000 });
+    render();
+  };
+  actions.dismissToast = (d) => dismissToast(Number(d.a));
+  actions.toggleSundialPref = () => {
+    state.prefs.sundial = !state.prefs.sundial;
+    try { localStorage.setItem("kalyria_sundial", state.prefs.sundial ? "on" : "off"); } catch (_) {}
+    notify({ tone: "good", title: "Inter-Year Scene", text: state.prefs.sundial ? "The seasonal sundial scene will play between years." : "Inter-year seasonal scene turned off.", ttl: 3500 });
+    render();
+  };
   actions.overlay = (d) => {
     const from = state.overlay;
     state.overlay = from === d.a ? null : d.a;
@@ -720,6 +886,6 @@ window.K = (() => {
   return {
     state, screens, actions, esc, int, kilo, signed, list, cap, aOrAn, words, terrainWords,
     keys, uid, say, titled, choice, sure, page, frieze, resultLine, post, call, render, openRealm,
-    gamePath, goTitle, goToAddress, openGame, startSundial, finishSundial,
+    gamePath, goTitle, goToAddress, openGame, startSundial, finishSundial, notify, dismissToast, clearToasts,
   };
 })();
