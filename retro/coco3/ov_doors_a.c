@@ -399,9 +399,36 @@ u8 scr_show_briefing(void) {
     }
 }
 
+static void chron_copy_slot(u8 slot, u16 count, u8 to_slot) {
+    if (slot >= 6 || count == 0) return;
+    if (count > 224u) count = 224u;
+    u16 nsecs = (u16)((count + 3u) >> 2);
+    if (nsecs > 56u) nsecs = 56u;
+    u16 src = to_slot ? 210u : (u16)(266u + (u16)slot * 56u);
+    u16 dst = to_slot ? (u16)(266u + (u16)slot * 56u) : 210u;
+    u16 s;
+    for (s = 0; s < nsecs; ++s) {
+        if (!c3_d1_sec((u16)(src + s), 0)) break;
+        if (!c3_d1_sec((u16)(dst + s), 1)) break;
+    }
+}
+
 void scr_show_chronicle(void) {
     page_begin("CHRONICLE OF KALYRIA (newest first)");
-    if (g_world.chron_count == 0) {
+    if (g_world.chron_disk_cnt > 0) {
+        s16 k;
+        char cbuf[64], line[74];
+        for (k = (s16)g_world.chron_disk_cnt - 1; k >= 0; --k) {
+            if (c3_d1_sec((u16)(210u + ((u16)k >> 2)), 0)) {
+                k_strcpy(cbuf, (const char *)(g_sec_buf + (((u16)k & 3u) << 6)), 64);
+                if (cbuf[0]) {
+                    k_strcpy(line, "* ", 74);
+                    k_strcat(line, cbuf, 74);
+                    page_wrap(line, COL_IVORY);
+                }
+            }
+        }
+    } else if (g_world.chron_count == 0) {
         page_ln("The chronicle is yet unwritten.", COL_AQUA);
     } else {
         s16 k;
@@ -473,6 +500,7 @@ u8 scr_save_menu(void) {
     def_nm[3] = (char)('1' + slot);
     def_nm[4] = 0;
     if (c3_save_slot(slot, def_nm, (const u8 *)&g_world, sizeof(World))) {
+        chron_copy_slot(slot, g_world.chron_disk_cnt, 1);
         char okm[48];
         k_strcpy(okm, "Chronicle saved to Drive 1 slot ", 48);
         k_strcat(okm, def_nm, 48);
@@ -508,8 +536,10 @@ u8 scr_load_menu(void) {
     u8 ch = menu_run(&g_menu, "");
     if (ch < '1' || ch > '6') return 0;
     u16 got = 0;
-    if (c3_load_slot((u8)(ch - '1'), (u8 *)&g_world, sizeof(World), &got) &&
+    u8 slot = (u8)(ch - '1');
+    if (c3_load_slot(slot, (u8 *)&g_world, sizeof(World), &got) &&
         g_world.magic == 0x4B335752UL) {
+        chron_copy_slot(slot, g_world.chron_disk_cnt, 0);
         return 1;
     }
     ui_notice(0, "Failed to load saved chronicle.");

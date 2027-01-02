@@ -355,6 +355,105 @@ begin
   Hr('=', 78);
 end;
 
+procedure ChronLogReset;
+var
+  f: File;
+begin
+  Assign(f, 'KALYRIA.CHR');
+  {$I-} Rewrite(f); {$I+}
+  if IOResult = 0 then
+  begin
+    {$I-} Close(f); {$I+}
+    if IOResult = 0 then ;
+  end;
+end;
+
+procedure ChronLogAppendRaw(line: Str64);
+var
+  f: File;
+  rec: array[0..127] of Byte;
+  ok: Boolean;
+begin
+  Assign(f, 'KALYRIA.CHR');
+  {$I-} Reset(f); {$I+}
+  ok := (IOResult = 0);
+  if not ok then
+  begin
+    {$I-} Rewrite(f); {$I+}
+    ok := (IOResult = 0);
+  end;
+  if ok then
+  begin
+    FillChar(rec, 128, 0);
+    Move(line, rec, SizeOf(line));
+    {$I-} Seek(f, FileSize(f)); BlockWrite(f, rec, 1); Close(f); {$I+}
+    if IOResult = 0 then ;
+  end;
+end;
+
+function ChronLogCopy(srcFn, dstFn: Str16): Boolean;
+var
+  sf, df: File;
+  rec: array[0..127] of Byte;
+  n, i: Integer;
+begin
+  ChronLogCopy := False;
+  Assign(sf, srcFn);
+  {$I-} Reset(sf); {$I+}
+  if IOResult <> 0 then Exit;
+  Assign(df, dstFn);
+  {$I-} Rewrite(df); {$I+}
+  if IOResult <> 0 then
+  begin
+    {$I-} Close(sf); {$I+} if IOResult = 0 then ;
+    Exit;
+  end;
+  n := FileSize(sf);
+  for i := 0 to n - 1 do
+  begin
+    {$I-} BlockRead(sf, rec, 1); BlockWrite(df, rec, 1); {$I+}
+    if IOResult <> 0 then ;
+  end;
+  {$I-} Close(df); Close(sf); {$I+}
+  if IOResult = 0 then ;
+  ChronLogCopy := True;
+end;
+
+function ChronLogCount: Integer;
+var
+  f: File;
+begin
+  ChronLogCount := 0;
+  Assign(f, 'KALYRIA.CHR');
+  {$I-} Reset(f); {$I+}
+  if IOResult <> 0 then Exit;
+  ChronLogCount := FileSize(f);
+  {$I-} Close(f); {$I+}
+  if IOResult = 0 then ;
+end;
+
+function ChronLogRead(idx: Integer): Str64;
+var
+  f: File;
+  rec: array[0..127] of Byte;
+  s: Str64;
+begin
+  s := '';
+  Assign(f, 'KALYRIA.CHR');
+  {$I-} Reset(f); {$I+}
+  if IOResult = 0 then
+  begin
+    if (idx >= 0) and (idx < FileSize(f)) then
+    begin
+      {$I-} Seek(f, idx); BlockRead(f, rec, 1); {$I+}
+      if IOResult = 0 then Move(rec, s, SizeOf(s));
+    end;
+    {$I-} Close(f); {$I+}
+    if IOResult = 0 then ;
+  end;
+  ChronLogRead := s;
+end;
+
 procedure AddChron(txt: Str64);
 var
   slot: Byte;
@@ -365,6 +464,7 @@ begin
   if gW.ChronCnt < MAX_CHRON then gW.ChronCnt := gW.ChronCnt + 1
   else gW.ChronHead := (gW.ChronHead + 1) mod MAX_CHRON;
   gW.Chron[slot] := line;
+  ChronLogAppendRaw(line);
 end;
 
 procedure AddNote(s: Str64);

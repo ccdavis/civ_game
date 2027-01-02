@@ -22,6 +22,7 @@ type
 procedure CaptureYearStart(p: PNation; var snap: TYearStart);
 procedure PrintBriefing(w: PWorld; p: PNation);
 procedure PrintYearSummary(w: PWorld; p: PNation; const before: TYearStart; const sum: TYearSummary);
+procedure CollectEndgameMoments(w: PWorld; maxShow: Integer; var outList: TNoteList);
 procedure PrintEndgameChronicle(w: PWorld);
 
 implementation
@@ -331,14 +332,150 @@ begin
   WriteLn(RepCh('=', 78));
 end;
 
+function IsPlayerChronLine(w: PWorld; pid: TNationId; const s: string): Boolean;
+var
+  i: TNationIdx;
+begin
+  if (Pos(NationShort(pid), s) > 0) or (Pos(NationName(pid), s) > 0) or (Pos('You ', s) > 0) then
+  begin
+    IsPlayerChronLine := True;
+    Exit;
+  end;
+  for i := 0 to NATION_COUNT - 1 do
+    if i <> pid then
+      if (Pos(NationShort(i), s) > 0) or (Pos(NationName(i), s) > 0) then
+      begin
+        IsPlayerChronLine := False;
+        Exit;
+      end;
+  { Player-only domestic milestones/crises that omit the realm name }
+  IsPlayerChronLine :=
+    (Pos('FAMINE', s) > 0) or (Pos('MAINTENANCE CRISIS', s) > 0) or
+    (Pos('SEVERE DECLINE', s) > 0) or (Pos('BREAKTHROUGH', s) > 0) or
+    (Pos('SERVILE REVOLT', s) > 0) or (Pos('COUP ATTEMPT', s) > 0) or
+    (Pos('PESTILENCE', s) > 0) or (Pos('EARTHQUAKE', s) > 0) or
+    (Pos('GREAT FLOOD', s) > 0) or (Pos('BLIGHT AND LOCUSTS', s) > 0) or
+    (Pos('Religious strife', s) > 0);
+end;
+
+function ChronBody(const s: string): string;
+var
+  p: Integer;
+begin
+  p := Pos(': ', s);
+  if p > 0 then ChronBody := Copy(s, p + 2, 255)
+  else ChronBody := s;
+end;
+
+function ChronAlreadySeen(var list: TNoteList; const body: string): Boolean;
+var
+  nd: PNoteNode;
+begin
+  ChronAlreadySeen := False;
+  nd := list.Head;
+  while nd <> nil do
+  begin
+    if ChronBody(nd^.Text) = body then
+    begin
+      ChronAlreadySeen := True;
+      Exit;
+    end;
+    nd := nd^.Next;
+  end;
+end;
+
+procedure CollectEndgameMoments(w: PWorld; maxShow: Integer; var outList: TNoteList);
+var
+  cand: TNoteList;
+  f: Text;
+  ln, body: string;
+  usedDisk: Boolean;
+  nd: PNoteNode;
+  total, k, targetIdx, curIdx, prevIdx: Integer;
+begin
+  outList.Init;
+  if (w = nil) or (maxShow <= 0) then Exit;
+  cand.Init;
+  usedDisk := False;
+  if Length(gChronLogPath) > 0 then
+  begin
+    Assign(f, gChronLogPath);
+    {$I-} Reset(f); {$I+}
+    if IOResult = 0 then
+    begin
+      usedDisk := True;
+      while not Eof(f) do
+      begin
+        {$I-} ReadLn(f, ln); {$I+}
+        if IOResult <> 0 then Break;
+        if (Length(ln) > 0) and IsPlayerChronLine(w, w^.Core.PlayerId, ln) then
+        begin
+          body := ChronBody(ln);
+          if not ChronAlreadySeen(cand, body) then cand.Add(ln);
+        end;
+      end;
+      {$I-} Close(f); {$I+}
+      if IOResult <> 0 then ;
+    end;
+  end;
+  if (not usedDisk) or (cand.Count = 0) then
+  begin
+    cand.Clear;
+    nd := w^.Chronicle.Head;
+    while nd <> nil do
+    begin
+      if IsPlayerChronLine(w, w^.Core.PlayerId, nd^.Text) then
+      begin
+        body := ChronBody(nd^.Text);
+        if not ChronAlreadySeen(cand, body) then cand.Add(nd^.Text);
+      end;
+      nd := nd^.Next;
+    end;
+  end;
+
+  total := Integer(cand.Count);
+  if total <= maxShow then
+  begin
+    nd := cand.Head;
+    while nd <> nil do
+    begin
+      outList.Add(nd^.Text);
+      nd := nd^.Next;
+    end;
+  end
+  else if maxShow = 1 then
+  begin
+    if cand.Tail <> nil then outList.Add(cand.Tail^.Text);
+  end
+  else
+  begin
+    { Pick evenly across the entire reign: always includes first, middle, and final moment }
+    prevIdx := -1;
+    for k := 0 to maxShow - 1 do
+    begin
+      targetIdx := (LongInt(k) * LongInt(total - 1)) div LongInt(maxShow - 1);
+      if targetIdx <= prevIdx then Continue;
+      prevIdx := targetIdx;
+      nd := cand.Head;
+      curIdx := 0;
+      while (nd <> nil) and (curIdx < targetIdx) do
+      begin
+        nd := nd^.Next;
+        Inc(curIdx);
+      end;
+      if nd <> nil then outList.Add(nd^.Text);
+    end;
+  end;
+  cand.Clear;
+end;
+
 procedure PrintEndgameChronicle(w: PWorld);
 var
   p, n, startN: PNation;
   i: TNationIdx;
   title: string;
   nd: PNoteNode;
-  shown: Integer;
-  shortNm: string;
+  moments: TNoteList;
 begin
   p := w^.Nations[w^.Core.PlayerId];
   if p^.IsAlive then SfxVictory else SfxDefeat;
@@ -397,24 +534,20 @@ begin
     WriteLn('    Renown:    ', PadL(FmtFx0(startN^.Prestige), 8), ' -> ', FmtFx0(p^.Prestige));
     Dispose(startN);
 
-    { Print up to 5 key moments involving the player }
-    shortNm := NationShort(p^.Id);
-    shown := 0;
-    nd := w^.Chronicle.Head;
-    while (nd <> nil) and (shown < 5) do
+    { Print up to 6 key moments reconstructed across the entire reign }
+    CollectEndgameMoments(w, 6, moments);
+    if moments.Count > 0 then
     begin
-      if (Pos(shortNm, nd^.Text) > 0) or (Pos(NationName(p^.Id), nd^.Text) > 0) then
+      WriteLn;
+      WriteLn(PS('  MEMORABLE MOMENTS OF THE REIGN:'));
+      nd := moments.Head;
+      while nd <> nil do
       begin
-        if shown = 0 then
-        begin
-          WriteLn;
-          WriteLn(PS('  MEMORABLE MOMENTS OF THE REIGN:'));
-        end;
         WriteLn('    * ', nd^.Text);
-        Inc(shown);
+        nd := nd^.Next;
       end;
-      nd := nd^.Next;
     end;
+    moments.Clear;
   end
   else
   begin

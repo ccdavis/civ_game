@@ -350,6 +350,8 @@ begin
           if gW.TribOver[pi] = dfn then gW.TribOver[pi] := NAT_NONE;
         end;
         if dfn = pid then gW.GameOver := True;
+        if (dfn = pid) or (atk = pid) then
+          AddChron(NatShort[dfn] + ' fell to ' + NatShort[atk] + '!');
       end;
       sumLine := NatShort[atk] + ' seized a province from ' + NatShort[dfn];
     end;
@@ -431,7 +433,11 @@ begin
         gW.Nat[i].Smallhold := ClampI(gW.Nat[i].Smallhold - 3, 5, gW.Nat[i].TotalPop);
         gW.Nat[i].Estates := ClampI(gW.Nat[i].Estates - 2, 5, gW.Nat[i].TotalPop - gW.Nat[i].Smallhold);
         gW.Nat[i].Stability := ClampI(gW.Nat[i].Stability - 80, 0, 1000);
-        if i = pid then AddNote('FAMINE! Empty granaries starved the countryside (-8 stab).');
+        if i = pid then
+        begin
+          AddNote('FAMINE! Empty granaries starved the countryside (-8 stab).');
+          AddChron('Famine struck ' + NatShort[pid] + '.');
+        end;
       end
       else
       begin
@@ -467,7 +473,11 @@ begin
       begin
         gW.Nat[i].Stability := ClampI(gW.Nat[i].Stability - 95, 0, 1000);
         gW.Nat[i].SlaveUnr := gW.Nat[i].SlaveUnr - 180;
-        if i = pid then AddNote('SLAVE REVOLT! Rural uprising shook the estates (-9.5 stab)!');
+        if i = pid then
+        begin
+          AddNote('SLAVE REVOLT! Rural uprising shook the estates (-9.5 stab)!');
+          AddChron('Servile revolt shook ' + NatShort[pid] + '.');
+        end;
       end;
       if gW.Nat[i].Smallhold + gW.Nat[i].Estates > gW.Nat[i].TotalPop then
         gW.Nat[i].Estates := ClampI(gW.Nat[i].TotalPop - gW.Nat[i].Smallhold, 0, gW.Nat[i].TotalPop);
@@ -532,7 +542,11 @@ begin
         if (gW.Nat[i].MaintDebt > 120) and (gW.Nat[i].CollStage < 4) then
         begin
           gW.Nat[i].CollStage := gW.Nat[i].CollStage + 1;
-          if i = pid then AddNote('Civic maintenance deficit deepened structural decline!');
+          if i = pid then
+          begin
+            AddNote('Civic maintenance deficit deepened structural decline!');
+            AddChron('Structural decline deepened in ' + NatShort[pid] + '.');
+          end;
         end;
       end;
 
@@ -597,7 +611,11 @@ begin
           gW.Nat[i].RefTarget := DOC_NONE;
           gW.Nat[i].RefYears := 0;
           gW.Nat[i].RefInst := 0;
-          if i = pid then AddNote('Military doctrine reform completed!');
+          if i = pid then
+          begin
+            AddNote('Military doctrine reform completed!');
+            AddChron('Reformed army to ' + DocName[gW.Nat[i].Doctrine] + ' doctrine.');
+          end;
         end;
       end;
 
@@ -769,6 +787,8 @@ overlay function OvEndgame: Boolean;
 var
   pid, i, tier, tribs: Byte;
   p1, p2: Str76;
+  tot, k, idx, prevIdx, showN: Integer;
+  ln: Str64;
 begin
   pid := gW.PlayerId;
   tribs := 0;
@@ -792,6 +812,27 @@ begin
   WriteLn('  Provinces: ', gW.Nat[pid].Provinces, '  |  Tributaries: ', tribs,
           '  |  Pop: ', FmtPop(gW.Nat[pid].TotalPop),
           '  |  Prestige: ', FmtFx0(gW.Nat[pid].Prestige));
+  tot := ChronLogCount;
+  if tot = 0 then tot := gW.ChronCnt;
+  if tot > 0 then
+  begin
+    WriteLn;
+    WriteLn('  WHAT THE CHRONICLE REMEMBERS:');
+    if tot <= 5 then showN := tot else showN := 5;
+    prevIdx := -1;
+    for k := 0 to showN - 1 do
+    begin
+      if showN = 1 then idx := tot - 1
+      else idx := (k * (tot - 1)) div (showN - 1);
+      if idx > prevIdx then
+      begin
+        prevIdx := idx;
+        if ChronLogCount > 0 then ln := ChronLogRead(idx)
+        else ln := gW.Chron[(gW.ChronHead + idx) mod MAX_CHRON];
+        if Length(ln) > 0 then WriteLn('    * ', ln);
+      end;
+    end;
+  end;
   WriteLn;
   WriteLn('  FINAL WORLD STANDINGS:');
   for i := 0 to NAT_COUNT - 1 do

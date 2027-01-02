@@ -166,6 +166,7 @@ var
     gW.TradeM[1] := gW.TradeM[1] or BitMask(5);
     gW.TradeImp[1] := gW.TradeImp[1] or ENDOW_TIMBER;
 
+    ChronLogReset;
     AddChron('A new ruler ascends in ' + NatShort[pid] + '.');
   end;
 
@@ -502,7 +503,14 @@ begin
   begin
     PagerLn('  CHRONICLE OF KALYRIA (newest first)');
     PagerLn('  --------------------------------------------------------------------------');
-    if gW.ChronCnt = 0 then PagerLn('  The chronicle is yet unwritten.')
+    mc := ChronLogCount;
+    if mc > 0 then
+    begin
+      for k := mc - 1 downto 0 do
+        PagerLn('  * ' + ChronLogRead(k));
+    end
+    else if gW.ChronCnt = 0 then
+      PagerLn('  The chronicle is yet unwritten.')
     else
       for k := gW.ChronCnt - 1 downto 0 do
       begin

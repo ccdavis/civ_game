@@ -123,6 +123,7 @@ void sim_new_world(u8 player_id, u8 doctrine, u32 seed) {
     g_world.trade_pact[0] |= (1 << 4); g_world.trade_pact[4] |= (1 << 0);
     g_world.trade_pact[1] |= (1 << 6); g_world.trade_pact[6] |= (1 << 1);
 
+    g_world.chron_disk_cnt = 0;
     char msg[68];
     k_strcpy(msg, "A new ruler ascends in ", 68);
     k_strcat(msg, NAT_SHORT[player_id], 68);
@@ -573,6 +574,7 @@ u8 sim_diplomacy(u8 nid, u8 tgt, u8 act, s16 offer_coin, char *msg) {
         g_world.relations[nid][tgt] = (s8)clamp16((s16)(g_world.relations[nid][tgt] + 8), -100, 100);
         g_world.relations[tgt][nid] = g_world.relations[nid][tgt];
         k_strcpy(msg, "Trade pact sealed with ", 76); k_strcat(msg, NAT_SHORT[tgt], 76);
+        if (nid == g_world.player_id) sim_add_chron(msg);
         return 1;
     } else if (act == 3) { /* Alliance */
         if (sim_at_war(nid, tgt)) { k_strcpy(msg, "Cannot ally while at war.", 76); return 0; }
@@ -580,6 +582,7 @@ u8 sim_diplomacy(u8 nid, u8 tgt, u8 act, s16 offer_coin, char *msg) {
         if (g_world.relations[nid][tgt] < 25) { k_strcpy(msg, "Need +25 relations for an alliance.", 76); return 0; }
         g_world.allied[nid] |= (u8)(1 << tgt); g_world.allied[tgt] |= (u8)(1 << nid);
         k_strcpy(msg, "Sworn alliance forged with ", 76); k_strcat(msg, NAT_SHORT[tgt], 76);
+        if (nid == g_world.player_id) sim_add_chron(msg);
         return 1;
     } else if (act == 4 || act == 8) { /* Peace */
         if (!sim_at_war(nid, tgt)) { k_strcpy(msg, "Not at war with that realm.", 76); return 0; }
@@ -607,6 +610,7 @@ u8 sim_diplomacy(u8 nid, u8 tgt, u8 act, s16 offer_coin, char *msg) {
         }
         k_strcpy(msg, "Peace treaty & 5-year truce signed with ", 76);
         k_strcat(msg, NAT_SHORT[tgt], 76);
+        if (nid == g_world.player_id) sim_add_chron(msg);
         return 1;
     } else if (act == 5) { /* Declare War */
         if (sim_at_war(nid, tgt)) { k_strcpy(msg, "Already at war.", 76); return 0; }
@@ -616,6 +620,7 @@ u8 sim_diplomacy(u8 nid, u8 tgt, u8 act, s16 offer_coin, char *msg) {
         g_world.allied[nid] &= (u8)~(1 << tgt); g_world.allied[tgt] &= (u8)~(1 << nid);
         g_world.relations[nid][tgt] = -85; g_world.relations[tgt][nid] = -85;
         k_strcpy(msg, "War declared upon ", 76); k_strcat(msg, NAT_SHORT[tgt], 76);
+        if (nid == g_world.player_id) sim_add_chron(msg);
         return 1;
     } else { /* Break pact (6=trade, 7=ally) */
         if (act == 6) {
@@ -747,6 +752,7 @@ u8 sim_temple_action(u8 nid, u8 act, u8 arg, char *msg) {
         n->stability = clamp16((s16)(n->stability - 120), 0, 1000);
         n->rel_sat = 600;
         k_strcpy(msg, "Adopted ", 76); k_strcat(msg, REL_SHORT[arg], 76);
+        if (nid == g_world.player_id) sim_add_chron(msg);
         return 1;
     }
 }

@@ -515,6 +515,10 @@ begin
         notes.Add(tag + NationShort(atk^.Id) + PS(' carried off ') +
                   FmtFx0(loot) + PS(' coin, ') + FmtFx0(grainLoot) + PS('k grain & ') +
                   FmtFx1(civCap) + PS('k captives.'));
+        if (atk^.Id = w^.Core.PlayerId) or (dfn^.Id = w^.Core.PlayerId) then
+          w^.AddChronicle('Year ' + FmtInt(w^.Core.Year) + ': ' + NationShort(atk^.Id) +
+                          ' raided ' + NationShort(dfn^.Id) + ' (' + FmtFx0(loot) + 'c, ' +
+                          FmtFx0(grainLoot) + 'k grain).');
         SendHome(w, c);
       end;
       objConquerBorder: begin

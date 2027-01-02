@@ -114,7 +114,7 @@ u16 ov_call(u8 ov_id, u8 fn_id) {
 }
 
 /* Scratch 256-byte sector buffer */
-static u8 g_sec_buf[256];
+u8 g_sec_buf[256];
 
 /* QA Playscript buffer (loaded from Drive 1 Track 34 Sector 1 if "K3QA" present) */
 static u8  g_qa_load_slot;
@@ -686,14 +686,20 @@ static void decode_packbits_to_banks(u8 src_base_bank, u16 src_pos, u16 src_end,
 
 /* ---- QA Playscript Check on Drive 1 Track 34 Sector 1 (LBA 612) ---- */
 
+/* Drive 1 raw sector read/write into shared g_sec_buf (used by QA, slots & Chronicle Log) */
+u8 c3_d1_sec(u16 lba, u8 wr) {
+    u8 ok = wr ? fdc_write_lba(1, lba, g_sec_buf) : fdc_read_lba(1, lba, g_sec_buf);
+    fdc_motor_off();
+    return ok;
+}
+
 static void load_qa_script(void) {
     u8 i;
     g_script_active = 0;
     g_script_len = 0;
     g_script_pos = 0;
     g_qa_load_slot = 0;
-    if (!fdc_read_lba(1, 612, g_sec_buf)) { fdc_motor_off(); return; }
-    fdc_motor_off();
+    if (!c3_d1_sec(612, 0)) return;
     if (g_sec_buf[0] != 'K' || g_sec_buf[1] != '3' || g_sec_buf[2] != 'Q' || g_sec_buf[3] != 'A')
         return;
     g_qa_load_slot = g_sec_buf[4];
@@ -719,7 +725,7 @@ void c3_qa_mark(const char *tag) {
     g_sec_buf[255] = 0;
     i = 0;
     while (tag[i] && i < 60) { g_sec_buf[i] = (u8)tag[i]; ++i; }
-    fdc_write_lba(1, 629, g_sec_buf); /* Track 34 Sector 18 */
+    c3_d1_sec(629, 1); /* Track 34 Sector 18 */
 }
 
 /* ---- Hardware Init & Double-Buffer Present ---- */
@@ -1413,9 +1419,7 @@ u8 c3_save_slot(u8 slot, const char *name, const u8 *buf, u16 len) {
 u8 c3_slot_info(u8 slot, char *name_out) {
     u8 i;
     if (slot >= 6) return 0;
-    u16 base_lba = (u16)(18u + (u16)slot * 32u);
-    if (!fdc_read_lba(1, base_lba, g_sec_buf)) { fdc_motor_off(); return 0; }
-    fdc_motor_off();
+    if (!c3_d1_sec((u16)(18u + (u16)slot * 32u), 0)) return 0;
     if (g_sec_buf[0] != 'K' || g_sec_buf[1] != '3' || g_sec_buf[2] != 'S' || g_sec_buf[3] != 'V')
         return 0;
     for (i = 0; i < 9 && g_sec_buf[6 + i]; ++i) name_out[i] = (char)g_sec_buf[6 + i];

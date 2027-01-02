@@ -238,6 +238,13 @@ begin
         nd := tmpNotes.Head;
         tmpNotes.Head := nd^.Next;
         summary.PlayerNotes.Add(nd^.Text);
+        if (Pos('FAMINE', nd^.Text) > 0) or (Pos('MAINTENANCE CRISIS', nd^.Text) > 0) or
+           (Pos('SEVERE DECLINE', nd^.Text) > 0) or (Pos('BREAKTHROUGH', nd^.Text) > 0) or
+           (Pos('SERVILE REVOLT', nd^.Text) > 0) or (Pos('COUP ATTEMPT', nd^.Text) > 0) or
+           (Pos('PESTILENCE', nd^.Text) > 0) or (Pos('EARTHQUAKE', nd^.Text) > 0) or
+           (Pos('GREAT FLOOD', nd^.Text) > 0) or (Pos('BLIGHT AND LOCUSTS', nd^.Text) > 0) or
+           (Pos('Religious strife', nd^.Text) > 0) then
+          w^.AddChronicle('Year ' + FmtInt(w^.Core.Year) + ': ' + nd^.Text);
         Dispose(nd);
       end;
       tmpNotes.Tail := nil; tmpNotes.Count := 0;

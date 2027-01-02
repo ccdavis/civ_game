@@ -174,6 +174,7 @@ typedef struct {
 
     u8  chron_count;
     u8  chron_head;
+    u8  chron_disk_cnt;
     char chron[MAX_CHRON][64];
 } World;
 

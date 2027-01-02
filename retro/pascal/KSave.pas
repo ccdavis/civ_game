@@ -214,6 +214,8 @@ begin
   chk := AdlerVal(ad);
   if ok then begin {$I-} BlockWrite(f, chk, SizeOf(chk)); {$I+} ok := IOResult = 0; end;
   {$I-} Close(f); {$I+} if IOResult <> 0 then ;
+  if ok then
+    CopyChronLog(gChronLogPath, ChronSidecarPath(path));
   if not ok then err := PS('Disk write error while saving.') else err := '';
   SaveWorldBin := ok;
 end;
@@ -230,6 +232,7 @@ var
   ok: Boolean;
   s: string;
   c: PCampaign;
+  nd: PNoteNode;
 begin
   LoadWorldBin := nil;
   err := '';
@@ -260,6 +263,7 @@ begin
   if ok and (w^.RetCount > 0) then
     ok := ReadChk(f, ad, w^.Returning[0], Word(w^.RetCount) * SizeOf(TReturningArmy));
   if ok then ok := ReadChk(f, ad, cnt, SizeOf(cnt));
+  gChronLogMuted := True;
   for i := 1 to Integer(cnt) do
     if ok then
     begin
@@ -271,6 +275,7 @@ begin
         if ok then w^.AddChronicle(s);
       end;
     end;
+  gChronLogMuted := False;
   if ok then
   begin
     chk := AdlerVal(ad);
@@ -285,6 +290,25 @@ begin
     w^.FreeAll; Dispose(w); Exit;
   end;
   NormalizeWorld(w);
+  { Restore full on-disk chronicle log from sidecar .CHR if present, else seed from saved RAM list }
+  s := ChronSidecarPath(path);
+  Assign(f, s);
+  {$I-} Reset(f, 1); {$I+}
+  if IOResult = 0 then
+  begin
+    {$I-} Close(f); {$I+} if IOResult <> 0 then ;
+    CopyChronLog(s, gChronLogPath);
+  end
+  else
+  begin
+    ResetChronLog;
+    nd := w^.Chronicle.Head;
+    while nd <> nil do
+    begin
+      AppendChronLog(nd^.Text);
+      nd := nd^.Next;
+    end;
+  end;
   err := '';
   LoadWorldBin := w;
 end;

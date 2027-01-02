@@ -495,6 +495,7 @@ begin
   w^.SetTrade(NAT_QART, NAT_SOLYMA, True);
   w^.SetTrade(NAT_ORESTIA, NAT_THALASSOS, True);
   w^.Core.RNGSeed := seed;
+  ResetChronLog;
   w^.AddChronicle(
     'Year 1: You ascend to the rule of ' + NationName(playerId) +
     ' at ' + NationCapital(playerId) + ', marshaling its forces in the ' +

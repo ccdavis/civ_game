@@ -229,6 +229,14 @@ void sim_add_chron(const char *txt) {
     if (g_world.chron_count < MAX_CHRON) g_world.chron_count++;
     else g_world.chron_head = (u8)((g_world.chron_head + 1) % MAX_CHRON);
     k_strcpy(g_world.chron[slot], line, 64);
+    u8 dc = g_world.chron_disk_cnt;
+    if (dc < 224) {
+        u16 lba = (u16)(210u + (dc >> 2));
+        u8 off = (u8)((dc & 3) << 6);
+        if (off) c3_d1_sec(lba, 0);
+        k_strcpy((char *)(g_sec_buf + off), line, 64);
+        if (c3_d1_sec(lba, 1)) g_world.chron_disk_cnt = (u8)(dc + 1);
+    }
 }
 
 

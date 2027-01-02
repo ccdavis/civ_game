@@ -434,9 +434,9 @@ function StEndgame(w: PWorld): Boolean;
 var
   p, n, startN: PNation;
   i: TNationIdx;
-  title, shortNm: string;
+  title: string;
   nd: PNoteNode;
-  shown: Integer;
+  moments: TNoteList;
 begin
   p := w^.Nations[w^.Core.PlayerId];
   if p^.IsAlive then SfxVictory else SfxDefeat;
@@ -468,19 +468,18 @@ begin
            '     Prestige:   ' + FmtFx0(startN^.Prestige) + ' -> ' + FmtFx0(p^.Prestige), COL_IVORY);
   Dispose(startN);
 
-  shortNm := NationShort(p^.Id);
-  shown := 0;
-  nd := w^.Chronicle.Head;
-  while (nd <> nil) and (shown < 3) do
+  CollectEndgameMoments(w, 5, moments);
+  if moments.Count > 0 then
   begin
-    if (Pos(shortNm, nd^.Text) > 0) or (Pos(NationName(p^.Id), nd^.Text) > 0) then
+    StPageLn('MEMORABLE MOMENTS:', COL_GOLD);
+    nd := moments.Head;
+    while nd <> nil do
     begin
-      if shown = 0 then StPageLn('MEMORABLE MOMENTS:', COL_GOLD);
       StPageWrap('* ' + nd^.Text, COL_IVORY);
-      Inc(shown);
+      nd := nd^.Next;
     end;
-    nd := nd^.Next;
   end;
+  moments.Clear;
 
   StPageLn('FINAL WORLD STANDINGS:', COL_GOLD);
   for i := 0 to NATION_COUNT - 1 do

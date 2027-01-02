@@ -133,10 +133,14 @@ static void resolve_campaign_battle(Campaign *c, const SimCallbacks *cb, YearSum
             if (took && dfn->provinces == 0) {
                 dfn->alive = 0; dfn->conquered_by = c->attacker;
                 if (c->defender == g_world.player_id) g_world.game_over = 1;
+                k_strcpy(res.summary, NAT_SHORT[c->defender], 76);
+                k_strcat(res.summary, " fell to ", 76);
+                k_strcat(res.summary, NAT_SHORT[c->attacker], 76);
+            } else {
+                k_strcpy(res.summary, NAT_SHORT[c->attacker], 76);
+                k_strcat(res.summary, " seized a province from ", 76);
+                k_strcat(res.summary, NAT_SHORT[c->defender], 76);
             }
-            k_strcpy(res.summary, NAT_SHORT[c->attacker], 76);
-            k_strcat(res.summary, " seized a province from ", 76);
-            k_strcat(res.summary, NAT_SHORT[c->defender], 76);
             c->active = 0;
         }
         atk->prestige = clamp16((s16)(atk->prestige + 50), 0, 1000);
@@ -233,7 +237,10 @@ void sim_advance_year(const SimCallbacks *cb, YearSummary *sum) {
         if (n->grain == 0 && gb.net < 0) {
             n->total_pop = clamp16((s16)(n->total_pop - 5), 20, 900);
             n->stability = clamp16((s16)(n->stability - 80), 0, 1000);
-            if (i == pid) add_note(sum, "FAMINE! Empty granaries starved the countryside (-8 stab).");
+            if (i == pid) {
+                add_note(sum, "FAMINE! Empty granaries starved the countryside (-8 stab).");
+                sim_add_chron("Famine struck the countryside.");
+            }
         } else {
             s16 grow = (gb.net > 100) ? 2 : 1;
             n->total_pop = clamp16((s16)(n->total_pop + grow), 20, 900);
@@ -264,7 +271,10 @@ void sim_advance_year(const SimCallbacks *cb, YearSummary *sum) {
             n->maint_debt = clamp16((s16)(n->maint_debt + 40), 0, 2000);
             if (n->maint_debt > 120 && n->collapse_stage < 4) {
                 n->collapse_stage++;
-                if (i == pid) add_note(sum, "Civic maintenance deficit deepened structural decline!");
+                if (i == pid) {
+                    add_note(sum, "Civic maintenance deficit deepened structural decline!");
+                    sim_add_chron("Structural decline deepened across the realm.");
+                }
             }
         }
 
@@ -317,7 +327,10 @@ void sim_advance_year(const SimCallbacks *cb, YearSummary *sum) {
                 n->doctrine = n->reform_target;
                 n->reform_target = DOC_NONE;
                 n->reform_years = 0;
-                if (i == pid) add_note(sum, "Military doctrine reform completed!");
+                if (i == pid) {
+                    add_note(sum, "Military doctrine reform completed!");
+                    sim_add_chron("Military doctrine reform completed.");
+                }
             }
         }
 
@@ -514,9 +527,36 @@ static u8 show_endgame(void) {
     char line[76], b1[12];
     k_strcpy(line, NAT_NAME[pid], 76);
     k_strcat(line, p->alive ? " endured with " : " fell with ", 76);
-    fmt_int(b1, (s32)p->provinces); k_strcat(line, b1, 76); k_strcat(line, " provinces and Prestige ", 76);
+    fmt_int(b1, (s32)p->provinces); k_strcat(line, b1, 76); k_strcat(line, " provinces, ", 76);
+    fmt_pop(b1, p->total_pop); k_strcat(line, b1, 76); k_strcat(line, " people, Prestige ", 76);
     fmt_fx0(b1, p->prestige); k_strcat(line, b1, 76);
     page_wrap(line, COL_AQUA);
+
+    /* Reconstruct key moments across the entire reign from Drive 1 log (or RAM fallback) */
+    u16 tot = (g_world.chron_disk_cnt > 0) ? (u16)g_world.chron_disk_cnt : (u16)g_world.chron_count;
+    if (tot > 0) {
+        page_ln("WHAT THE CHRONICLE REMEMBERS:", COL_GOLD);
+        u16 show_n = (tot <= 6u) ? tot : 6u;
+        s16 prev = -1;
+        u16 k;
+        char cbuf[64];
+        for (k = 0; k < show_n; ++k) {
+            u16 idx = (show_n == 1u) ? (u16)(tot - 1u) : (u16)((u32)k * (u32)(tot - 1u) / (u32)(show_n - 1u));
+            if ((s16)idx <= prev) continue;
+            prev = (s16)idx;
+            if (g_world.chron_disk_cnt > 0 && c3_d1_sec((u16)(210u + (idx >> 2)), 0)) {
+                k_strcpy(cbuf, (const char *)(g_sec_buf + ((idx & 3u) << 6)), 64);
+                if (cbuf[0]) {
+                    k_strcpy(line, "* ", 76); k_strcat(line, cbuf, 76);
+                    page_wrap(line, COL_IVORY);
+                }
+            } else if (idx < (u16)g_world.chron_count) {
+                u8 rslot = (u8)((g_world.chron_head + (u8)idx) % MAX_CHRON);
+                k_strcpy(line, "* ", 76); k_strcat(line, g_world.chron[rslot], 76);
+                page_wrap(line, COL_IVORY);
+            }
+        }
+    }
     if (p->alive) { c3_present(); return ui_confirm("Continue ruling in Endless Mode?"); }
     page_end("[Any key] Return to Title");
     return 0;

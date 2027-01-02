@@ -718,6 +718,15 @@ type
     function TradeCount(n: TNationId): Byte;
   end;
 
+var
+  gChronLogPath: string[80];
+  gChronLogMuted: Boolean;
+
+procedure ResetChronLog;
+procedure AppendChronLog(const s: string);
+function ChronSidecarPath(const savPath: string): string;
+procedure CopyChronLog(const srcPath, dstPath: string);
+
 implementation
 
 procedure TNoteList.Init;
@@ -853,11 +862,88 @@ begin
   DeputyLetter.Clear;
 end;
 
+procedure ResetChronLog;
+var
+  f: Text;
+begin
+  if Length(gChronLogPath) = 0 then Exit;
+  Assign(f, gChronLogPath);
+  {$I-} Rewrite(f); {$I+}
+  if IOResult = 0 then
+  begin
+    {$I-} Close(f); {$I+}
+    if IOResult <> 0 then ;
+  end;
+end;
+
+procedure AppendChronLog(const s: string);
+var
+  f: Text;
+begin
+  if gChronLogMuted or (Length(gChronLogPath) = 0) then Exit;
+  Assign(f, gChronLogPath);
+  {$I-} Append(f); {$I+}
+  if IOResult <> 0 then
+  begin
+    {$I-} Rewrite(f); {$I+}
+    if IOResult <> 0 then Exit;
+  end;
+  {$I-} WriteLn(f, s); Close(f); {$I+}
+  if IOResult <> 0 then ;
+end;
+
+function ChronSidecarPath(const savPath: string): string;
+var
+  l: Integer;
+  ext: string[4];
+begin
+  l := Length(savPath);
+  if l >= 4 then
+  begin
+    ext := Copy(savPath, l - 3, 4);
+    if (ext = '.SAV') or (ext = '.sav') or (ext = '.Sav') then
+    begin
+      ChronSidecarPath := Copy(savPath, 1, l - 4) + '.CHR';
+      Exit;
+    end;
+  end;
+  ChronSidecarPath := savPath + '.CHR';
+end;
+
+procedure CopyChronLog(const srcPath, dstPath: string);
+var
+  sf, df: Text;
+  ln: string;
+begin
+  if (Length(srcPath) = 0) or (Length(dstPath) = 0) or (srcPath = dstPath) then Exit;
+  Assign(sf, srcPath);
+  {$I-} Reset(sf); {$I+}
+  if IOResult <> 0 then Exit;
+  Assign(df, dstPath);
+  {$I-} Rewrite(df); {$I+}
+  if IOResult <> 0 then
+  begin
+    {$I-} Close(sf); {$I+}
+    if IOResult <> 0 then ;
+    Exit;
+  end;
+  while not Eof(sf) do
+  begin
+    {$I-} ReadLn(sf, ln); {$I+}
+    if IOResult <> 0 then Break;
+    {$I-} WriteLn(df, ln); {$I+}
+    if IOResult <> 0 then Break;
+  end;
+  {$I-} Close(df); {$I+} if IOResult <> 0 then ;
+  {$I-} Close(sf); {$I+} if IOResult <> 0 then ;
+end;
+
 procedure TWorld.AddChronicle(const s: string);
 var
   old: PNoteNode;
 begin
   Chronicle.Add(s);
+  AppendChronLog(s);
   while Chronicle.Count > MAX_CHRONICLE do
   begin
     old := Chronicle.Head;
@@ -1047,4 +1133,7 @@ begin
   TradeCount := c;
 end;
 
+begin
+  gChronLogPath := 'KALYRIA.CHR';
+  gChronLogMuted := False;
 end.

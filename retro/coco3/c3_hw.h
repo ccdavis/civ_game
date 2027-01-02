@@ -116,6 +116,10 @@ u8   c3_load_slot(u8 slot, u8 *buf, u16 max_len, u16 *out_len);
 u8   c3_slot_info(u8 slot, char *name_out);
 u8   c3_has_qa_script(u8 *load_slot_out);
 
+/* Drive 1 raw sector helper (uses shared 256B g_sec_buf; LBA 210..601 = Chronicle Log) */
+extern u8 g_sec_buf[256];
+u8   c3_d1_sec(u16 lba, u8 wr);
+
 /* CoCo 3 6-Bit DAC Audio ($FF20) */
 void sfx_click(void);
 void sfx_title(void);

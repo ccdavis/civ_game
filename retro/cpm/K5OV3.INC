@@ -543,8 +543,10 @@ var
   hdr: array[0..127] of Byte;
   m, recs: Integer;
   fn, raw: Str80;
+  chrFn: Str16;
   ch: Char;
   ok: Boolean;
+  ci: Integer;
 
   function CleanName(s: Str80): Str80;
   var
@@ -638,6 +640,8 @@ begin
     end;
     if ok then
     begin
+      chrFn := Copy(fn, 1, Length(fn) - 4) + '.CHR';
+      if ChronLogCopy('KALYRIA.CHR', chrFn) then ;
       WriteLn('  Chronicle saved to ', fn, '.');
       OvSaveLoad := 1;
     end
@@ -670,6 +674,14 @@ begin
     end;
     if ok then
     begin
+      chrFn := Copy(fn, 1, Length(fn) - 4) + '.CHR';
+      if not ChronLogCopy(chrFn, 'KALYRIA.CHR') then
+      begin
+        ChronLogReset;
+        if gW.ChronCnt > 0 then
+          for ci := 0 to gW.ChronCnt - 1 do
+            ChronLogAppendRaw(gW.Chron[(gW.ChronHead + ci) mod MAX_CHRON]);
+      end;
       WriteLn('  Loaded chronicle ', fn, ' (Year ', gW.Year, ', ',
               NatShort[gW.PlayerId], ').');
       OvSaveLoad := 2;
