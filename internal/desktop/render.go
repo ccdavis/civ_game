@@ -353,10 +353,10 @@ func RenderMap(w *game.WorldState, width, height int) (*image.RGBA, []MapHitRegi
 		drawHaloLabel(dst, pt.X, pt.Y-7, label)
 	}
 
-	// 4. Title strip at top-left
+	// 4. Title strip at top-left (basicfont.Face7x13 is 7-bit ASCII; avoid em-dash tofu glyph)
 	title := "Kalyria & the Gulf of Saron"
 	if w != nil {
-		title = fmt.Sprintf("Kalyria — Year %d (%s)", w.Year, w.ClimatePhase)
+		title = fmt.Sprintf("Kalyria - Year %d (%s)", w.Year, w.ClimatePhase)
 	}
 	drawHaloLabelLeft(dst, 8, 16, title)
 	drawRectBorder(dst, color.RGBA{0x5A, 0x47, 0x30, 0xFF})

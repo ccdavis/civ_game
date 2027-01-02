@@ -1084,7 +1084,7 @@ func AnswerReligiousRequestAction(nation *Nation, world *WorldState, accept bool
 	switch req.Kind {
 	case "donation":
 		if nation.Treasury < req.CoinCost {
-			return false, fmt.Sprintf("Need %.0f %s to fulfill the donation request (have %.0f).", req.CoinCost, nation.CurrencyName, nation.Treasury)
+			return false, fmt.Sprintf("Need %.0f %s to fulfill the donation request (have %.0f).", req.CoinCost, nation.CurrencyName, math.Floor(nation.Treasury))
 		}
 		nation.Treasury -= req.CoinCost
 		nation.Religion.TempleWealth += req.CoinCost
@@ -1107,7 +1107,7 @@ func AnswerReligiousRequestAction(nation *Nation, world *WorldState, accept bool
 			timberCost = 0
 		}
 		if nation.Treasury < coinCost {
-			return false, fmt.Sprintf("Need %.0f %s for the grand sanctuary (have %.0f).", coinCost, nation.CurrencyName, nation.Treasury)
+			return false, fmt.Sprintf("Need %.0f %s for the grand sanctuary (have %.0f).", coinCost, nation.CurrencyName, math.Floor(nation.Treasury))
 		}
 		nation.Treasury -= coinCost
 		if timberCost > 0 {

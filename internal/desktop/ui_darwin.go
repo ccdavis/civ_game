@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math"
 	"runtime"
 	"strings"
 	"structs"
 	"unsafe"
+
+	"kalyria/internal/game"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
@@ -33,6 +36,12 @@ type nsRect struct {
 	Size   nsSize
 }
 
+type nsRange struct {
+	_        structs.HostLayout
+	Location uintptr
+	Length   uintptr
+}
+
 const (
 	nsWindowStyleTitled         uintptr = 1 << 0
 	nsWindowStyleClosable       uintptr = 1 << 1
@@ -44,13 +53,22 @@ const (
 	nsButtonTypeSwitch          uintptr = 3
 	nsButtonTypeRadio           uintptr = 4
 	nsBezelStyleRounded         uintptr = 1
+	nsBezelStyleRegularSquare   uintptr = 2
 
 	nsControlStateOff int64 = 0
 	nsControlStateOn  int64 = 1
 
 	nsImageScaleProportionallyUpOrDown uintptr = 3
 	nsBoxPrimary                       uintptr = 0
+	nsBoxCustom                        uintptr = 4
+	nsBorderNone                       uintptr = 0
+	nsBorderBezel                      uintptr = 2
 	nsFocusRingNone                    uintptr = 1
+	nsLineBreakByWordWrapping          uintptr = 0
+	nsTextAlignmentLeft                uintptr = 0
+
+	nsAlertStyleWarning      uintptr = 0
+	nsAlertFirstButtonReturn int64   = 1000
 
 	macMenuNewGame   int64 = 101
 	macMenuSaveCopy  int64 = 102
@@ -88,13 +106,20 @@ type macUI struct {
 	subLbl    objc.ID
 	mapView   objc.ID
 	artView   objc.ID
-	artAltLbl objc.ID
+	artAltSV  objc.ID
+	artAltTV  objc.ID
 	scrollVw  objc.ID
 	docView   objc.ID
-	fbLbl     objc.ID
+	fbSV      objc.ID
+	fbTV      objc.ID
 	statusLbl objc.ID
 	btnBack   objc.ID
 	btnPrim   objc.ID
+
+	menuSaveCopy  objc.ID
+	menuOverview  objc.ID
+	menuChronicle objc.ID
+	menuDoors     [5]objc.ID
 
 	fontTitle objc.ID
 	fontBold  objc.ID
@@ -104,10 +129,15 @@ type macUI struct {
 	screen     Screen
 	mapRegions []MapHitRegion
 	mapW, mapH int
+	lastMapKey string
+	lastArtKey string
 
-	byTag      map[int64]macBinding
-	textByView map[objc.ID]macBinding
-	rebuilding bool
+	byTag       map[int64]macBinding
+	textByView  map[objc.ID]macBinding
+	lastTitle   string
+	lastRightW  float64
+	rebuilding  bool
+	skipConfirm bool
 }
 
 var activeMacUI *macUI
@@ -123,7 +153,7 @@ func Run(app *App) error {
 		return fmt.Errorf("load AppKit: %w", err)
 	}
 
-	pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(sel("alloc")).Send(sel("init"))
+	pool := allocInit("NSAutoreleasePool")
 	defer pool.Send(sel("drain"))
 
 	m := &macUI{
@@ -141,14 +171,14 @@ func Run(app *App) error {
 	m.nsApp = objc.ID(objc.GetClass("NSApplication")).Send(sel("sharedApplication"))
 	m.nsApp.Send(sel("setActivationPolicy:"), int64(0)) // NSApplicationActivationPolicyRegular
 
-	m.controller = objc.ID(ctrlCls).Send(sel("alloc")).Send(sel("init"))
+	m.controller = allocInitClass(ctrlCls)
 	m.nsApp.Send(sel("setDelegate:"), m.controller)
 
 	m.buildMenus()
 	m.initFonts()
 	m.buildWindow(flippedCls, mapCls)
-	m.rebuildScreen()
 	m.layoutWindow()
+	m.rebuildScreen()
 
 	m.window.Send(sel("center"))
 	m.window.Send(sel("makeKeyAndOrderFront:"), objc.ID(0))
@@ -158,85 +188,103 @@ func Run(app *App) error {
 }
 
 func registerMacClasses() (flippedCls, mapCls, ctrlCls objc.Class, err error) {
-	flippedCls, err = objc.RegisterClass(
-		"KalyriaFlippedView",
-		objc.GetClass("NSView"),
-		nil, nil,
-		[]objc.MethodDef{
-			{
-				Cmd: sel("isFlipped"),
-				Fn:  func(id objc.ID, _ objc.SEL) bool { return true },
+	flippedCls = objc.GetClass("KalyriaFlippedView")
+	if flippedCls == 0 {
+		flippedCls, err = objc.RegisterClass(
+			"KalyriaFlippedView",
+			objc.GetClass("NSView"),
+			nil, nil,
+			[]objc.MethodDef{
+				{
+					Cmd: sel("isFlipped"),
+					Fn:  func(id objc.ID, _ objc.SEL) bool { return true },
+				},
 			},
-		},
-	)
-	if err != nil {
-		return 0, 0, 0, err
+		)
+		if err != nil {
+			return 0, 0, 0, err
+		}
 	}
 
-	mapCls, err = objc.RegisterClass(
-		"KalyriaMapImageView",
-		objc.GetClass("NSImageView"),
-		nil, nil,
-		[]objc.MethodDef{
-			{
-				Cmd: sel("mouseDown:"),
-				Fn: func(id objc.ID, _ objc.SEL, event objc.ID) {
-					if activeMacUI != nil {
-						activeMacUI.handleMapClick(id, event)
-					}
+	mapCls = objc.GetClass("KalyriaMapImageView")
+	if mapCls == 0 {
+		mapCls, err = objc.RegisterClass(
+			"KalyriaMapImageView",
+			objc.GetClass("NSImageView"),
+			nil, nil,
+			[]objc.MethodDef{
+				{
+					Cmd: sel("mouseDown:"),
+					Fn: func(id objc.ID, _ objc.SEL, event objc.ID) {
+						if activeMacUI != nil {
+							activeMacUI.handleMapClick(id, event)
+						}
+					},
 				},
 			},
-		},
-	)
-	if err != nil {
-		return 0, 0, 0, err
+		)
+		if err != nil {
+			return 0, 0, 0, err
+		}
 	}
 
-	ctrlCls, err = objc.RegisterClass(
-		"KalyriaController",
-		objc.GetClass("NSObject"),
-		nil, nil,
-		[]objc.MethodDef{
-			{
-				Cmd: sel("onControl:"),
-				Fn: func(_ objc.ID, _ objc.SEL, sender objc.ID) {
-					if activeMacUI != nil {
-						activeMacUI.handleControl(sender)
-					}
+	ctrlCls = objc.GetClass("KalyriaController")
+	if ctrlCls == 0 {
+		ctrlCls, err = objc.RegisterClass(
+			"KalyriaController",
+			objc.GetClass("NSObject"),
+			nil, nil,
+			[]objc.MethodDef{
+				{
+					Cmd: sel("onControl:"),
+					Fn: func(_ objc.ID, _ objc.SEL, sender objc.ID) {
+						if activeMacUI != nil {
+							activeMacUI.handleControl(sender)
+						}
+					},
+				},
+				{
+					Cmd: sel("onMenu:"),
+					Fn: func(_ objc.ID, _ objc.SEL, sender objc.ID) {
+						if activeMacUI != nil {
+							activeMacUI.handleMenu(sender)
+						}
+					},
+				},
+				{
+					Cmd: sel("controlTextDidChange:"),
+					Fn: func(_ objc.ID, _ objc.SEL, notif objc.ID) {
+						if activeMacUI != nil {
+							activeMacUI.handleTextChange(notif)
+						}
+					},
+				},
+				{
+					Cmd: sel("windowDidResize:"),
+					Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
+						if activeMacUI != nil {
+							activeMacUI.layoutWindow()
+						}
+					},
+				},
+				{
+					Cmd: sel("windowShouldClose:"),
+					Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) bool {
+						if activeMacUI == nil {
+							return true
+						}
+						return activeMacUI.confirmDiscardUnsaved("Exit Kalyria", "You have unsaved progress in this chronicle. Exit without saving?")
+					},
+				},
+				{
+					Cmd: sel("applicationShouldTerminateAfterLastWindowClosed:"),
+					Fn:  func(_ objc.ID, _ objc.SEL, _ objc.ID) bool { return true },
 				},
 			},
-			{
-				Cmd: sel("onMenu:"),
-				Fn: func(_ objc.ID, _ objc.SEL, sender objc.ID) {
-					if activeMacUI != nil {
-						activeMacUI.handleMenu(sender)
-					}
-				},
-			},
-			{
-				Cmd: sel("controlTextDidChange:"),
-				Fn: func(_ objc.ID, _ objc.SEL, notif objc.ID) {
-					if activeMacUI != nil {
-						activeMacUI.handleTextChange(notif)
-					}
-				},
-			},
-			{
-				Cmd: sel("windowDidResize:"),
-				Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
-					if activeMacUI != nil {
-						activeMacUI.layoutWindow()
-					}
-				},
-			},
-			{
-				Cmd: sel("applicationShouldTerminateAfterLastWindowClosed:"),
-				Fn:  func(_ objc.ID, _ objc.SEL, _ objc.ID) bool { return true },
-			},
-		},
-	)
-	if err != nil {
-		return 0, 0, 0, err
+		)
+		if err != nil {
+			return 0, 0, 0, err
+		}
 	}
 	return flippedCls, mapCls, ctrlCls, nil
 }
@@ -253,56 +301,59 @@ func (m *macUI) initFonts() {
 }
 
 func (m *macUI) buildMenus() {
-	menuBar := allocInit("NSMenu")
+	menuBar := autorelease(allocInit("NSMenu"))
 
-	addTopMenu := func(title string) objc.ID {
-		item := allocInit("NSMenuItem")
-		sub := objc.ID(objc.GetClass("NSMenu")).Send(sel("alloc")).Send(sel("initWithTitle:"), nsString(title))
+	addTopMenu := func(title string, autoEnable bool) objc.ID {
+		item := autorelease(allocInit("NSMenuItem"))
+		sub := autorelease(objc.ID(objc.GetClass("NSMenu")).Send(sel("alloc")).Send(sel("initWithTitle:"), nsString(title)))
+		sub.Send(sel("setAutoenablesItems:"), autoEnable)
 		item.Send(sel("setSubmenu:"), sub)
 		menuBar.Send(sel("addItem:"), item)
 		return sub
 	}
-	addItem := func(menu objc.ID, title, key string, action string, target objc.ID, tag int64) {
-		it := objc.ID(objc.GetClass("NSMenuItem")).Send(sel("alloc")).Send(
+	addItem := func(menu objc.ID, title, key string, action string, target objc.ID, tag int64) objc.ID {
+		it := autorelease(objc.ID(objc.GetClass("NSMenuItem")).Send(sel("alloc")).Send(
 			sel("initWithTitle:action:keyEquivalent:"),
 			nsString(title), sel(action), nsString(key),
-		)
+		))
 		if target != 0 {
 			it.Send(sel("setTarget:"), target)
 		}
 		it.Send(sel("setTag:"), tag)
 		menu.Send(sel("addItem:"), it)
+		return it
 	}
 
-	appMenu := addTopMenu("Kalyria")
+	appMenu := addTopMenu("Kalyria", true)
 	addItem(appMenu, "Quit Kalyria", "q", "terminate:", m.nsApp, 0)
 
-	fileMenu := addTopMenu("File")
+	fileMenu := addTopMenu("File", false)
 	addItem(fileMenu, "New / Load Chronicle...", "n", "onMenu:", m.controller, macMenuNewGame)
-	addItem(fileMenu, "Save Copy to Disk...", "s", "onMenu:", m.controller, macMenuSaveCopy)
+	m.menuSaveCopy = addItem(fileMenu, "Save Copy to Disk...", "s", "onMenu:", m.controller, macMenuSaveCopy)
 
-	viewMenu := addTopMenu("View")
-	addItem(viewMenu, "Realm Overview", "o", "onMenu:", m.controller, macMenuOverview)
-	addItem(viewMenu, "Chronicle", "l", "onMenu:", m.controller, macMenuChronicle)
+	viewMenu := addTopMenu("View", false)
+	m.menuOverview = addItem(viewMenu, "Realm Overview", "o", "onMenu:", m.controller, macMenuOverview)
+	m.menuChronicle = addItem(viewMenu, "Chronicle", "l", "onMenu:", m.controller, macMenuChronicle)
 	addItem(viewMenu, "Keyboard & VoiceOver Help", "?", "onMenu:", m.controller, macMenuHelp)
 
-	councilMenu := addTopMenu("Council")
-	addItem(councilMenu, "1. The Steward", "1", "onMenu:", m.controller, macMenuSteward)
-	addItem(councilMenu, "2. The Scholars", "2", "onMenu:", m.controller, macMenuScholars)
-	addItem(councilMenu, "3. The Marshal", "3", "onMenu:", m.controller, macMenuMarshal)
-	addItem(councilMenu, "4. The Envoys", "4", "onMenu:", m.controller, macMenuEnvoys)
-	addItem(councilMenu, "5. The Temple", "5", "onMenu:", m.controller, macMenuTemple)
+	councilMenu := addTopMenu("Council", false)
+	m.menuDoors[0] = addItem(councilMenu, "1. The Steward", "1", "onMenu:", m.controller, macMenuSteward)
+	m.menuDoors[1] = addItem(councilMenu, "2. The Scholars", "2", "onMenu:", m.controller, macMenuScholars)
+	m.menuDoors[2] = addItem(councilMenu, "3. The Marshal", "3", "onMenu:", m.controller, macMenuMarshal)
+	m.menuDoors[3] = addItem(councilMenu, "4. The Envoys", "4", "onMenu:", m.controller, macMenuEnvoys)
+	m.menuDoors[4] = addItem(councilMenu, "5. The Temple", "5", "onMenu:", m.controller, macMenuTemple)
 
 	m.nsApp.Send(sel("setMainMenu:"), menuBar)
 }
 
 func (m *macUI) buildWindow(flippedCls, mapCls objc.Class) {
-	frame := nsRect{Origin: nsPoint{X: 100, Y: 100}, Size: nsSize{W: 1060, H: 720}}
+	frame := nsRect{Origin: nsPoint{X: 100, Y: 100}, Size: nsSize{W: 1080, H: 740}}
 	style := nsWindowStyleTitled | nsWindowStyleClosable | nsWindowStyleMiniaturizable | nsWindowStyleResizable
 	m.window = objc.ID(objc.GetClass("NSWindow")).Send(sel("alloc")).Send(
 		sel("initWithContentRect:styleMask:backing:defer:"),
 		frame, style, nsBackingStoreBuffered, false,
 	)
+	m.window.Send(sel("setMinSize:"), nsSize{W: 780, H: 540})
 	m.window.Send(sel("setTitle:"), nsString("Kalyria — Classical Civilization Chronicle"))
 	m.window.Send(sel("setDelegate:"), m.controller)
 
@@ -310,31 +361,35 @@ func (m *macUI) buildWindow(flippedCls, mapCls objc.Class) {
 
 	m.titleLbl = makeLabel(nsRect{}, "", m.fontTitle)
 	m.subLbl = makeLabel(nsRect{}, "", m.fontBody)
-	m.artAltLbl = makeLabel(nsRect{}, "", m.fontBody)
-	m.fbLbl = makeLabel(nsRect{}, "", m.fontBold)
 	m.statusLbl = makeLabel(nsRect{}, "", m.fontBody)
 
-	m.mapView = objc.ID(mapCls).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{})
+	m.artAltSV, m.artAltTV = makeScrollTextBox(nsRect{Size: nsSize{W: 400, H: 56}}, m.fontBody, nsBorderBezel)
+	m.artAltTV.Send(sel("setAccessibilityLabel:"), nsString("Scene illustration description"))
+
+	m.fbSV, m.fbTV = makeScrollTextBox(nsRect{Size: nsSize{W: 600, H: 46}}, m.fontBold, nsBorderBezel)
+	m.fbTV.Send(sel("setAccessibilityLabel:"), nsString("Status feedback"))
+
+	m.mapView = autorelease(objc.ID(mapCls).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{}))
 	m.mapView.Send(sel("setImageScaling:"), nsImageScaleProportionallyUpOrDown)
 	m.mapView.Send(sel("setAccessibilityRoleDescription:"), nsString("Interactive map of Kalyria"))
 
-	m.artView = objc.ID(objc.GetClass("NSImageView")).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{})
+	m.artView = autorelease(objc.ID(objc.GetClass("NSImageView")).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{}))
 	m.artView.Send(sel("setImageScaling:"), nsImageScaleProportionallyUpOrDown)
 
-	m.scrollVw = objc.ID(objc.GetClass("NSScrollView")).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{})
+	m.scrollVw = autorelease(objc.ID(objc.GetClass("NSScrollView")).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{}))
 	m.scrollVw.Send(sel("setHasVerticalScroller:"), true)
-	m.scrollVw.Send(sel("setBorderType:"), uintptr(2)) // NSBezelBorder
+	m.scrollVw.Send(sel("setBorderType:"), nsBorderBezel)
 
-	m.docView = objc.ID(flippedCls).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{Size: nsSize{W: 580, H: 520}})
+	m.docView = autorelease(objc.ID(flippedCls).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{Size: nsSize{W: 600, H: 520}}))
 	m.scrollVw.Send(sel("setDocumentView:"), m.docView)
 
-	m.btnBack = makeButton(nsRect{}, "Back", nsButtonTypeMomentaryPushIn, m.controller, macTagBack, m.fontBody)
+	m.btnBack = makePushButton(nsRect{}, "Back", nsBezelStyleRounded, m.controller, macTagBack, m.fontBody)
 	m.btnBack.Send(sel("setKeyEquivalent:"), nsString("\x1b"))
 
-	m.btnPrim = makeButton(nsRect{}, "Begin Reign", nsButtonTypeMomentaryPushIn, m.controller, macTagPrimary, m.fontBold)
+	m.btnPrim = makePushButton(nsRect{}, "Begin Reign", nsBezelStyleRounded, m.controller, macTagPrimary, m.fontBold)
 	m.btnPrim.Send(sel("setKeyEquivalent:"), nsString("\r"))
 
-	for _, v := range []objc.ID{m.titleLbl, m.subLbl, m.mapView, m.artView, m.artAltLbl, m.scrollVw, m.fbLbl, m.btnBack, m.btnPrim, m.statusLbl} {
+	for _, v := range []objc.ID{m.titleLbl, m.subLbl, m.mapView, m.artView, m.artAltSV, m.scrollVw, m.fbSV, m.btnBack, m.btnPrim, m.statusLbl} {
 		m.contentView.Send(sel("addSubview:"), v)
 	}
 }
@@ -347,11 +402,11 @@ func (m *macUI) layoutWindow() {
 		return
 	}
 	const pad = 12.0
-	statusH := 22.0
-	footerH := 38.0
+	statusH := 20.0
+	footerH := 48.0
 	topH := 56.0
 
-	// AppKit default NSView origin is bottom-left!
+	// AppKit default NSView origin is bottom-left.
 	m.titleLbl.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: pad, Y: ch - 30}, Size: nsSize{W: cw - pad*2, H: 24}})
 	m.subLbl.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: pad, Y: ch - 52}, Size: nsSize{W: cw - pad*2, H: 20}})
 
@@ -361,7 +416,7 @@ func (m *macUI) layoutWindow() {
 		bodyH = 150
 	}
 
-	leftW := cw * 0.39
+	leftW := cw * 0.38
 	if leftW < 300 {
 		leftW = 300
 	}
@@ -371,11 +426,15 @@ func (m *macUI) layoutWindow() {
 	rightX := pad + leftW + pad
 	rightW := cw - rightX - pad
 
-	altH := 48.0
+	altH := 58.0
+	if !m.screen.ShowMap {
+		altH = 84.0
+	}
 	visBottom := bodyBottom + altH + 6
 	visH := bodyH - altH - 6
 
-	m.artAltLbl.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: pad, Y: bodyBottom}, Size: nsSize{W: leftW, H: altH}})
+	m.artAltSV.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: pad, Y: bodyBottom}, Size: nsSize{W: leftW, H: altH}})
+	syncScrollTextWidth(m.artAltSV, m.artAltTV)
 
 	if m.screen.ShowMap {
 		mapH := visH * 0.58
@@ -386,61 +445,161 @@ func (m *macUI) layoutWindow() {
 		m.renderMapAndArt(int(leftW), int(mapH), int(leftW), int(artH))
 	} else {
 		m.mapView.Send(sel("setHidden:"), true)
-		m.artView.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: pad, Y: visBottom}, Size: nsSize{W: leftW, H: visH}})
-		m.renderMapAndArt(0, 0, int(leftW), int(visH))
+		artH := math.Min(visH, leftW*0.62)
+		artY := visBottom + (visH-artH)/2
+		m.artView.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: pad, Y: artY}, Size: nsSize{W: leftW, H: artH}})
+		m.renderMapAndArt(0, 0, int(leftW), int(artH))
 	}
 
 	m.scrollVw.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: rightX, Y: bodyBottom}, Size: nsSize{W: rightW, H: bodyH}})
 
-	footerY := statusH + 8
-	primW := 175.0
+	footerY := statusH + 6
+	primW := 180.0
 	backW := 100.0
-	m.btnPrim.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: cw - pad - primW, Y: footerY}, Size: nsSize{W: primW, H: 30}})
-	m.btnBack.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: cw - pad - primW - 8 - backW, Y: footerY}, Size: nsSize{W: backW, H: 30}})
-	m.fbLbl.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: pad, Y: footerY + 4}, Size: nsSize{W: cw - pad*2 - primW - backW - 18, H: 24}})
-	m.statusLbl.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: pad, Y: 4}, Size: nsSize{W: cw - pad*2, H: 18}})
+	hasPrim := m.screen.PrimaryAction != ""
+	hasBack := m.screen.CanBack
+	rightEdge := cw - pad
+	if hasPrim {
+		m.btnPrim.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: rightEdge - primW, Y: footerY + 8}, Size: nsSize{W: primW, H: 32}})
+		rightEdge -= primW + 8
+	}
+	if hasBack {
+		m.btnBack.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: rightEdge - backW, Y: footerY + 8}, Size: nsSize{W: backW, H: 32}})
+		rightEdge -= backW + 10
+	}
+	fbW := math.Max(120, rightEdge-pad)
+	m.fbSV.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: pad, Y: footerY}, Size: nsSize{W: fbW, H: footerH - 4}})
+	syncScrollTextWidth(m.fbSV, m.fbTV)
+	m.statusLbl.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: pad, Y: 2}, Size: nsSize{W: cw - pad*2, H: 18}})
+
+	// Reflow wrapped controls when the window is resized meaningfully.
+	if !m.rebuilding && m.lastRightW > 0 && math.Abs(rightW-m.lastRightW) >= 12 {
+		m.rebuildScreen()
+	}
 }
 
 func (m *macUI) renderMapAndArt(mw, mh, aw, ah int) {
+	pool := allocInit("NSAutoreleasePool")
+	defer pool.Send(sel("drain"))
+
 	if mw > 20 && mh > 20 {
-		img, regs := m.screen.MapImage(mw, mh)
-		m.mapRegions = regs
-		m.mapW, m.mapH = img.Bounds().Dx(), img.Bounds().Dy()
-		if nsImg := rgbaToNSImage(img); nsImg != 0 {
-			m.mapView.Send(sel("setImage:"), nsImg)
+		mapKey := m.computeMapCacheKey(mw, mh)
+		if mapKey != m.lastMapKey {
+			img, regs := m.screen.MapImage(mw, mh)
+			m.mapRegions = regs
+			m.mapW, m.mapH = img.Bounds().Dx(), img.Bounds().Dy()
+			if nsImg := rgbaToNSImage(img); nsImg != 0 {
+				m.mapView.Send(sel("setImage:"), nsImg)
+			}
+			m.lastMapKey = mapKey
 		}
 		m.mapView.Send(sel("setAccessibilityLabel:"), nsString(m.screen.MapCaption))
 	} else {
 		m.mapRegions = nil
+		m.lastMapKey = ""
 	}
 	if aw > 20 && ah > 20 {
-		artImg, _ := m.screen.PictureImage(aw, ah)
-		if nsImg := rgbaToNSImage(artImg); nsImg != 0 {
-			m.artView.Send(sel("setImage:"), nsImg)
+		artKey := fmt.Sprintf("%dx%d:%d:%s", aw, ah, len(m.screen.PictureSVG), m.screen.PictureAlt)
+		if artKey != m.lastArtKey {
+			artImg, _ := m.screen.PictureImage(aw, ah)
+			if nsImg := rgbaToNSImage(artImg); nsImg != 0 {
+				m.artView.Send(sel("setImage:"), nsImg)
+			}
+			m.lastArtKey = artKey
 		}
 		m.artView.Send(sel("setAccessibilityLabel:"), nsString(m.screen.PictureAlt))
 	}
 }
 
+func (m *macUI) computeMapCacheKey(mw, mh int) string {
+	w := m.screen.World
+	if w == nil {
+		return fmt.Sprintf("title:%dx%d", mw, mh)
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "%dx%d:%d:%s:%s:%d:", mw, mh, w.Year, w.ClimatePhase, w.PlayerID, len(w.Campaigns))
+	for _, cp := range w.Campaigns {
+		sb.WriteString(cp.AttackerID)
+		sb.WriteByte('>')
+		sb.WriteString(cp.DefenderID)
+		sb.WriteByte(',')
+	}
+	for _, spec := range game.KalyriaProvinces {
+		sb.WriteString(w.ProvinceOwners[spec.ID])
+		sb.WriteByte(';')
+	}
+	return sb.String()
+}
+
+func (m *macUI) updateMenuStates() {
+	inGame := m.screen.InGame
+	inCouncil := m.app.State().Phase == "council"
+	if m.menuSaveCopy != 0 {
+		m.menuSaveCopy.Send(sel("setEnabled:"), m.screen.CanSave)
+	}
+	if m.menuOverview != 0 {
+		m.menuOverview.Send(sel("setEnabled:"), inGame)
+	}
+	if m.menuChronicle != 0 {
+		m.menuChronicle.Send(sel("setEnabled:"), inGame)
+	}
+	for _, it := range m.menuDoors {
+		if it != 0 {
+			it.Send(sel("setEnabled:"), inCouncil)
+		}
+	}
+}
+
 func (m *macUI) rebuildScreen() {
+	pool := allocInit("NSAutoreleasePool")
+	defer pool.Send(sel("drain"))
+
 	m.rebuilding = true
 	defer func() { m.rebuilding = false }()
 
+	prevTitle := m.lastTitle
+	prevScrollY := 0.0
+	if clip := m.scrollVw.Send(sel("contentView")); clip != 0 {
+		prevScrollY = objc.Send[nsRect](clip, sel("bounds")).Origin.Y
+	}
+
 	m.screen = m.app.Screen()
+	m.lastTitle = m.screen.Title
+	m.updateMenuStates()
+
 	m.window.Send(sel("setTitle:"), nsString(m.screen.WindowTitle))
 	m.titleLbl.Send(sel("setStringValue:"), nsString(m.screen.Title))
 	m.subLbl.Send(sel("setStringValue:"), nsString(m.screen.Subtitle))
-	m.artAltLbl.Send(sel("setStringValue:"), nsString(m.screen.PictureAlt))
 	m.statusLbl.Send(sel("setStringValue:"), nsString(m.screen.StatusBar))
 
+	// Update scrollable art alt-text
+	m.artAltTV.Send(sel("setString:"), nsString(m.screen.PictureAlt))
+	m.artAltTV.Send(sel("scrollRangeToVisible:"), nsRange{Location: 0, Length: 0})
+
+	// Update color-coded scrollable feedback banner
 	fb := m.screen.FeedbackMsg
-	if fb != "" && !m.screen.FeedbackOK && !strings.HasPrefix(fb, "Error:") {
+	isErr := fb != "" && !m.screen.FeedbackOK
+	isGood := fb != "" && m.screen.FeedbackOK && m.app.State().Feedback != nil
+	if isErr && !strings.HasPrefix(fb, "Error:") {
 		fb = "Error: " + fb
 	}
 	if fb == "" {
 		fb = m.screen.MapCaption
 	}
-	m.fbLbl.Send(sel("setStringValue:"), nsString(fb))
+	m.fbTV.Send(sel("setString:"), nsString(fb))
+	m.fbTV.Send(sel("scrollRangeToVisible:"), nsRange{Location: 0, Length: 0})
+	switch {
+	case isErr:
+		m.fbTV.Send(sel("setBackgroundColor:"), rgbColor(0xFC, 0xE6, 0xE6))
+		m.fbTV.Send(sel("setTextColor:"), rgbColor(0x80, 0x0A, 0x0A))
+	case isGood:
+		m.fbTV.Send(sel("setBackgroundColor:"), rgbColor(0xE8, 0xF5, 0xE8))
+		m.fbTV.Send(sel("setTextColor:"), rgbColor(0x14, 0x52, 0x1D))
+	default:
+		nsColor := objc.ID(objc.GetClass("NSColor"))
+		m.fbTV.Send(sel("setBackgroundColor:"), nsColor.Send(sel("textBackgroundColor")))
+		m.fbTV.Send(sel("setTextColor:"), nsColor.Send(sel("labelColor")))
+	}
 
 	if m.screen.CanBack {
 		lbl := stripMnemonic(m.screen.BackLabel)
@@ -477,9 +636,11 @@ func (m *macUI) rebuildScreen() {
 	m.byTag = make(map[int64]macBinding)
 	m.textByView = make(map[objc.ID]macBinding)
 
-	docW := 580.0
-	if b := objc.Send[nsRect](m.scrollVw, sel("bounds")); b.Size.W > 200 {
-		docW = b.Size.W - 26
+	svBounds := objc.Send[nsRect](m.scrollVw, sel("bounds"))
+	docW := 590.0
+	if svBounds.Size.W > 200 {
+		m.lastRightW = svBounds.Size.W
+		docW = svBounds.Size.W - 20
 	}
 	availW := docW - 20
 	y := 10.0
@@ -494,23 +655,45 @@ func (m *macUI) rebuildScreen() {
 			y += 24
 
 		case WidgetText:
-			h := float64(macEstimateLines(wd.Text, int(availW), 7)*17 + 6)
-			lbl := makeLabel(nsRect{Origin: nsPoint{X: 12, Y: y}, Size: nsSize{W: availW - 4, H: h}}, wd.Text, m.fontBody)
+			lbl := makeLabel(nsRect{Origin: nsPoint{X: 12, Y: y}, Size: nsSize{W: availW - 4, H: 20}}, wd.Text, m.fontBody)
+			h := measureLabelHeight(lbl, availW-4)
+			lbl.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: 12, Y: y}, Size: nsSize{W: availW - 4, H: h}})
 			m.docView.Send(sel("addSubview:"), lbl)
 			y += h + 6
 
 		case WidgetAlert:
 			body := wd.Text
-			if wd.Label != "" {
-				body = wd.Label + "\n" + body
+			hdr := wd.Label
+			if prefix := macAlertTonePrefix(wd.Tone); prefix != "" && !strings.Contains(strings.ToUpper(hdr), prefix) && !strings.HasPrefix(strings.ToUpper(body), prefix) {
+				if hdr != "" {
+					hdr = "[" + prefix + "] " + hdr
+				} else {
+					body = "[" + prefix + "] " + body
+				}
 			}
-			h := float64(min(180, max(38, macEstimateLines(body, int(availW-16), 7)*17+14)))
-			box := objc.ID(objc.GetClass("NSBox")).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{Origin: nsPoint{X: 10, Y: y}, Size: nsSize{W: availW, H: h}})
-			box.Send(sel("setBoxType:"), nsBoxPrimary)
-			box.Send(sel("setTitlePosition:"), uintptr(0)) // NSNoTitle
-			lbl := makeLabel(nsRect{Origin: nsPoint{X: 8, Y: 4}, Size: nsSize{W: availW - 20, H: h - 10}}, body, m.fontBody)
-			box.Send(sel("contentView")).Send(sel("addSubview:"), lbl)
-			m.docView.Send(sel("addSubview:"), box)
+			if hdr != "" {
+				body = hdr + "\n" + body
+			}
+			innerW := availW - 20
+			probe := makeLabel(nsRect{Size: nsSize{W: innerW, H: 20}}, body, m.fontBody)
+			rawH := measureLabelHeight(probe, innerW) + 14
+			h := math.Min(210, math.Max(38, rawH))
+
+			if rawH > 210 {
+				// Long alerts (such as detailed battle charts) render in a scrollable read-only text box.
+				sv, tv := makeScrollTextBox(nsRect{Origin: nsPoint{X: 10, Y: y}, Size: nsSize{W: availW, H: h}}, m.fontBody, nsBorderBezel)
+				tv.Send(sel("setString:"), nsString(body))
+				applyAlertColorsToTextView(tv, wd.Tone)
+				tv.Send(sel("scrollRangeToVisible:"), nsRange{Location: 0, Length: 0})
+				m.docView.Send(sel("addSubview:"), sv)
+			} else {
+				box := autorelease(objc.ID(objc.GetClass("NSBox")).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{Origin: nsPoint{X: 10, Y: y}, Size: nsSize{W: availW, H: h}}))
+				box.Send(sel("setTitlePosition:"), uintptr(0)) // NSNoTitle
+				applyAlertColorsToBox(box, probe, wd.Tone)
+				probe.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: 8, Y: 4}, Size: nsSize{W: innerW, H: h - 10}})
+				box.Send(sel("contentView")).Send(sel("addSubview:"), probe)
+				m.docView.Send(sel("addSubview:"), box)
+			}
 			y += h + 8
 
 		case WidgetReadOnlyBox:
@@ -520,25 +703,21 @@ func (m *macUI) rebuildScreen() {
 				y += 20
 			}
 			h := float64(min(280, max(90, macEstimateLines(wd.Text, int(availW-24), 7)*16+16)))
-			sv := objc.ID(objc.GetClass("NSScrollView")).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{Origin: nsPoint{X: 10, Y: y}, Size: nsSize{W: availW, H: h}})
-			sv.Send(sel("setHasVerticalScroller:"), true)
-			sv.Send(sel("setBorderType:"), uintptr(2))
-			tv := objc.ID(objc.GetClass("NSTextView")).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{Size: nsSize{W: availW - 18, H: h}})
-			tv.Send(sel("setEditable:"), false)
-			tv.Send(sel("setSelectable:"), true)
-			tv.Send(sel("setFont:"), m.fontMono)
+			sv, tv := makeScrollTextBox(nsRect{Origin: nsPoint{X: 10, Y: y}, Size: nsSize{W: availW, H: h}}, m.fontMono, nsBorderBezel)
 			tv.Send(sel("setString:"), nsString(wd.Text))
 			if wd.Label != "" {
 				tv.Send(sel("setAccessibilityLabel:"), nsString(stripMnemonic(wd.Label)))
 			}
-			sv.Send(sel("setDocumentView:"), tv)
+			tv.Send(sel("scrollRangeToVisible:"), nsRange{Location: 0, Length: 0})
 			m.docView.Send(sel("addSubview:"), sv)
 			y += h + 10
 
 		case WidgetCheckBox:
 			tag := nextTag
 			nextTag++
-			cb := makeButton(nsRect{Origin: nsPoint{X: 12, Y: y}, Size: nsSize{W: availW - 4, H: 24}}, stripMnemonic(wd.Label), nsButtonTypeSwitch, m.controller, tag, m.fontBody)
+			cb := makeToggleButton(nsRect{Origin: nsPoint{X: 12, Y: y}, Size: nsSize{W: availW - 4, H: 24}}, stripMnemonic(wd.Label), nsButtonTypeSwitch, m.controller, tag, m.fontBody)
+			h := measureButtonHeight(cb, availW-4, 24)
+			cb.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: 12, Y: y}, Size: nsSize{W: availW - 4, H: h}})
 			if wd.Checked {
 				cb.Send(sel("setState:"), nsControlStateOn)
 			} else {
@@ -547,13 +726,15 @@ func (m *macUI) rebuildScreen() {
 			cb.Send(sel("setEnabled:"), !wd.Disabled)
 			m.docView.Send(sel("addSubview:"), cb)
 			m.byTag[tag] = macBinding{kind: WidgetCheckBox, action: wd.Action, arg: wd.Arg, secondary: wd.Secondary, view: cb}
-			y += 28
+			y += h + 6
 
 		case WidgetTextInput:
 			lbl := makeLabel(nsRect{Origin: nsPoint{X: 10, Y: y}, Size: nsSize{W: availW, H: 18}}, stripMnemonic(wd.Label), m.fontBold)
+			lh := measureLabelHeight(lbl, availW)
+			lbl.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: 10, Y: y}, Size: nsSize{W: availW, H: lh}})
 			m.docView.Send(sel("addSubview:"), lbl)
-			y += 20
-			tf := objc.ID(objc.GetClass("NSTextField")).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{Origin: nsPoint{X: 10, Y: y}, Size: nsSize{W: availW, H: 24}})
+			y += lh + 2
+			tf := autorelease(objc.ID(objc.GetClass("NSTextField")).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{Origin: nsPoint{X: 10, Y: y}, Size: nsSize{W: availW, H: 24}}))
 			tf.Send(sel("setFont:"), m.fontBody)
 			tf.Send(sel("setStringValue:"), nsString(wd.Text))
 			tf.Send(sel("setAccessibilityLabel:"), nsString(stripMnemonic(wd.Label)))
@@ -564,35 +745,60 @@ func (m *macUI) rebuildScreen() {
 
 		case WidgetRadioGroup:
 			// Native NSBox grouping sibling NSButtonTypeRadio buttons for automatic macOS exclusivity & VoiceOver grouping.
-			optH := 24.0
-			boxH := 28.0 + float64(len(wd.Options))*optH + 10.0
-			box := objc.ID(objc.GetClass("NSBox")).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{Origin: nsPoint{X: 10, Y: y}, Size: nsSize{W: availW, H: boxH}})
-			box.Send(sel("setTitle:"), nsString(stripMnemonic(wd.Label)))
-			boxContent := box.Send(sel("contentView"))
-			// Inside NSBox contentView, default coordinate origin is bottom-left.
-			for i, opt := range wd.Options {
+			radioW := availW - 28
+			type builtOpt struct {
+				rb  objc.ID
+				h   float64
+				tag int64
+				b   macBinding
+			}
+			built := make([]builtOpt, 0, len(wd.Options))
+			totalInnerH := 6.0
+			for _, opt := range wd.Options {
 				tag := nextTag
 				nextTag++
 				lbl := stripMnemonic(opt.Label)
 				if opt.Note != "" {
 					lbl += " — " + opt.Note
 				}
-				ry := float64(len(wd.Options)-1-i)*optH + 6.0
-				rb := makeButton(nsRect{Origin: nsPoint{X: 8, Y: ry}, Size: nsSize{W: availW - 28, H: 22}}, lbl, nsButtonTypeRadio, m.controller, tag, m.fontBody)
+				rb := makeToggleButton(nsRect{Size: nsSize{W: radioW, H: 22}}, lbl, nsButtonTypeRadio, m.controller, tag, m.fontBody)
+				rh := measureButtonHeight(rb, radioW, 22)
 				if opt.Selected {
 					rb.Send(sel("setState:"), nsControlStateOn)
 				} else {
 					rb.Send(sel("setState:"), nsControlStateOff)
 				}
 				rb.Send(sel("setEnabled:"), !(opt.Disabled || wd.Disabled))
-				boxContent.Send(sel("addSubview:"), rb)
 				arg1 := opt.Value
 				arg2 := ""
 				if wd.Arg != "" {
 					arg1 = wd.Arg
 					arg2 = opt.Value
 				}
-				m.byTag[tag] = macBinding{kind: WidgetRadioGroup, action: wd.Action, arg: arg1, secondary: arg2, view: rb}
+				built = append(built, builtOpt{
+					rb:  rb,
+					h:   rh,
+					tag: tag,
+					b:   macBinding{kind: WidgetRadioGroup, action: wd.Action, arg: arg1, secondary: arg2, view: rb},
+				})
+				totalInnerH += rh + 4.0
+			}
+			boxH := 26.0 + totalInnerH + 6.0
+			box := autorelease(objc.ID(objc.GetClass("NSBox")).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{Origin: nsPoint{X: 10, Y: y}, Size: nsSize{W: availW, H: boxH}}))
+			box.Send(sel("setTitle:"), nsString(stripMnemonic(wd.Label)))
+			boxContent := box.Send(sel("contentView"))
+			contentBounds := objc.Send[nsRect](boxContent, sel("bounds"))
+			curTop := contentBounds.Size.H - 6.0
+			if curTop < totalInnerH {
+				curTop = totalInnerH
+			}
+			// Inside NSBox contentView, default coordinate origin is bottom-left.
+			for _, bo := range built {
+				curTop -= bo.h
+				bo.rb.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: 8, Y: math.Max(4, curTop)}, Size: nsSize{W: radioW, H: bo.h}})
+				boxContent.Send(sel("addSubview:"), bo.rb)
+				m.byTag[bo.tag] = bo.b
+				curTop -= 4.0
 			}
 			m.docView.Send(sel("addSubview:"), box)
 			y += boxH + 8
@@ -600,17 +806,25 @@ func (m *macUI) rebuildScreen() {
 		case WidgetButton:
 			tag := nextTag
 			nextTag++
-			btn := makeButton(nsRect{Origin: nsPoint{X: 10, Y: y}, Size: nsSize{W: availW, H: 30}}, stripMnemonic(wd.Label), nsButtonTypeMomentaryPushIn, m.controller, tag, m.fontBody)
+			font := m.fontBody
+			if wd.Tone == "bad" || wd.Tone == "warn" {
+				font = m.fontBold
+			}
+			lbl := stripMnemonic(wd.Label)
+			btn := makePushButton(nsRect{Origin: nsPoint{X: 10, Y: y}, Size: nsSize{W: availW, H: 30}}, lbl, nsBezelStyleRegularSquare, m.controller, tag, font)
+			bh := measurePushButtonHeight(btn, availW, 30)
+			btn.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: 10, Y: y}, Size: nsSize{W: availW, H: bh}})
 			btn.Send(sel("setEnabled:"), !wd.Disabled)
 			if wd.Text != "" {
 				btn.Send(sel("setAccessibilityHelp:"), nsString(wd.Text))
 			}
 			m.docView.Send(sel("addSubview:"), btn)
 			m.byTag[tag] = macBinding{kind: WidgetButton, action: wd.Action, arg: wd.Arg, secondary: wd.Secondary, view: btn}
-			y += 32
+			y += bh + 3
 			if wd.Text != "" {
-				nh := float64(macEstimateLines(wd.Text, int(availW-16), 7)*16 + 4)
-				note := makeLabel(nsRect{Origin: nsPoint{X: 18, Y: y}, Size: nsSize{W: availW - 18, H: nh}}, wd.Text, m.fontBody)
+				note := makeLabel(nsRect{Origin: nsPoint{X: 18, Y: y}, Size: nsSize{W: availW - 18, H: 18}}, wd.Text, m.fontBody)
+				nh := measureLabelHeight(note, availW-18)
+				note.Send(sel("setFrame:"), nsRect{Origin: nsPoint{X: 18, Y: y}, Size: nsSize{W: availW - 18, H: nh}})
 				m.docView.Send(sel("addSubview:"), note)
 				y += nh + 6
 			} else {
@@ -619,8 +833,32 @@ func (m *macUI) rebuildScreen() {
 		}
 	}
 
-	m.docView.Send(sel("setFrame:"), nsRect{Size: nsSize{W: docW, H: max(480.0, y+16)}})
+	docH := math.Max(480.0, y+16)
+	m.docView.Send(sel("setFrame:"), nsRect{Size: nsSize{W: docW, H: docH}})
 	m.layoutWindow()
+
+	// Preserve scroll position when updating the same screen; reset to top on navigation.
+	targetY := 0.0
+	if prevTitle == m.screen.Title {
+		clipH := objc.Send[nsRect](m.scrollVw.Send(sel("contentView")), sel("bounds")).Size.H
+		maxY := math.Max(0, docH-clipH)
+		targetY = math.Min(math.Max(0, prevScrollY), maxY)
+	}
+	m.docView.Send(sel("scrollPoint:"), nsPoint{X: 0, Y: targetY})
+}
+
+func (m *macUI) confirmDiscardUnsaved(title, info string) bool {
+	if m.skipConfirm || !m.app.HasUnsavedProgress() {
+		return true
+	}
+	alert := autorelease(allocInit("NSAlert"))
+	alert.Send(sel("setAlertStyle:"), nsAlertStyleWarning)
+	alert.Send(sel("setMessageText:"), nsString(title))
+	alert.Send(sel("setInformativeText:"), nsString(info))
+	alert.Send(sel("addButtonWithTitle:"), nsString("Discard & Continue"))
+	alert.Send(sel("addButtonWithTitle:"), nsString("Cancel"))
+	resp := objc.Send[int64](alert, sel("runModal"))
+	return resp == nsAlertFirstButtonReturn
 }
 
 func (m *macUI) handleControl(sender objc.ID) {
@@ -652,6 +890,9 @@ func (m *macUI) handleMenu(sender objc.ID) {
 	tag := objc.Send[int64](sender, sel("tag"))
 	switch tag {
 	case macMenuNewGame:
+		if !m.confirmDiscardUnsaved("New / Load Chronicle", "Return to the title screen? Any unsaved progress in the current game will be lost.") {
+			return
+		}
 		m.app.Dispatch("return_title", "", "")
 	case macMenuSaveCopy:
 		if m.screen.CanSave {
@@ -714,7 +955,7 @@ func (m *macUI) handleMapClick(view, event objc.ID) {
 	if bounds.Size.W <= 0 || bounds.Size.H <= 0 {
 		return
 	}
-	// Convert from bottom-left AppKit coordinates to top-left bitmap coordinates
+	// Convert from bottom-left AppKit coordinates to top-left bitmap coordinates.
 	px := int(localPt.X * float64(m.mapW) / bounds.Size.W)
 	py := int((bounds.Size.H - localPt.Y) * float64(m.mapH) / bounds.Size.H)
 	if hit, ok := HitTestMap(m.mapRegions, px, py); ok {
@@ -741,16 +982,23 @@ func rgbaToNSImage(img *image.RGBA) objc.ID {
 		uintptr(unsafe.Pointer(&data[0])),
 		uintptr(len(data)),
 	)
-	return objc.ID(objc.GetClass("NSImage")).Send(sel("alloc")).Send(sel("initWithData:"), nsData)
+	return autorelease(objc.ID(objc.GetClass("NSImage")).Send(sel("alloc")).Send(sel("initWithData:"), nsData))
 }
 
 func makeLabel(frame nsRect, text string, font objc.ID) objc.ID {
-	tf := objc.ID(objc.GetClass("NSTextField")).Send(sel("alloc")).Send(sel("initWithFrame:"), frame)
+	tf := autorelease(objc.ID(objc.GetClass("NSTextField")).Send(sel("alloc")).Send(sel("initWithFrame:"), frame))
 	tf.Send(sel("setBezeled:"), false)
 	tf.Send(sel("setDrawsBackground:"), false)
 	tf.Send(sel("setEditable:"), false)
 	tf.Send(sel("setSelectable:"), true)
 	tf.Send(sel("setFocusRingType:"), nsFocusRingNone)
+	tf.Send(sel("setUsesSingleLineMode:"), false)
+	tf.Send(sel("setLineBreakMode:"), nsLineBreakByWordWrapping)
+	if cell := tf.Send(sel("cell")); cell != 0 {
+		cell.Send(sel("setWraps:"), true)
+		cell.Send(sel("setScrollable:"), false)
+		cell.Send(sel("setLineBreakMode:"), nsLineBreakByWordWrapping)
+	}
 	if font != 0 {
 		tf.Send(sel("setFont:"), font)
 	}
@@ -758,20 +1006,168 @@ func makeLabel(frame nsRect, text string, font objc.ID) objc.ID {
 	return tf
 }
 
-func makeButton(frame nsRect, title string, btnType uintptr, target objc.ID, tag int64, font objc.ID) objc.ID {
-	btn := objc.ID(objc.GetClass("NSButton")).Send(sel("alloc")).Send(sel("initWithFrame:"), frame)
-	btn.Send(sel("setButtonType:"), btnType)
-	if btnType == nsButtonTypeMomentaryPushIn {
-		btn.Send(sel("setBezelStyle:"), nsBezelStyleRounded)
-	}
+func makePushButton(frame nsRect, title string, bezel uintptr, target objc.ID, tag int64, font objc.ID) objc.ID {
+	btn := autorelease(objc.ID(objc.GetClass("NSButton")).Send(sel("alloc")).Send(sel("initWithFrame:"), frame))
+	btn.Send(sel("setButtonType:"), nsButtonTypeMomentaryPushIn)
+	btn.Send(sel("setBezelStyle:"), bezel)
 	btn.Send(sel("setTitle:"), nsString(title))
 	if font != 0 {
 		btn.Send(sel("setFont:"), font)
+	}
+	if bezel == nsBezelStyleRegularSquare {
+		btn.Send(sel("setAlignment:"), nsTextAlignmentLeft)
+		if cell := btn.Send(sel("cell")); cell != 0 {
+			cell.Send(sel("setWraps:"), true)
+			cell.Send(sel("setLineBreakMode:"), nsLineBreakByWordWrapping)
+		}
 	}
 	btn.Send(sel("setTarget:"), target)
 	btn.Send(sel("setAction:"), sel("onControl:"))
 	btn.Send(sel("setTag:"), tag)
 	return btn
+}
+
+func makeToggleButton(frame nsRect, title string, btnType uintptr, target objc.ID, tag int64, font objc.ID) objc.ID {
+	btn := autorelease(objc.ID(objc.GetClass("NSButton")).Send(sel("alloc")).Send(sel("initWithFrame:"), frame))
+	btn.Send(sel("setButtonType:"), btnType)
+	btn.Send(sel("setTitle:"), nsString(title))
+	if font != 0 {
+		btn.Send(sel("setFont:"), font)
+	}
+	if cell := btn.Send(sel("cell")); cell != 0 {
+		cell.Send(sel("setWraps:"), true)
+		cell.Send(sel("setLineBreakMode:"), nsLineBreakByWordWrapping)
+	}
+	btn.Send(sel("setTarget:"), target)
+	btn.Send(sel("setAction:"), sel("onControl:"))
+	btn.Send(sel("setTag:"), tag)
+	return btn
+}
+
+func makeScrollTextBox(frame nsRect, font objc.ID, border uintptr) (sv, tv objc.ID) {
+	sv = autorelease(objc.ID(objc.GetClass("NSScrollView")).Send(sel("alloc")).Send(sel("initWithFrame:"), frame))
+	sv.Send(sel("setHasVerticalScroller:"), true)
+	sv.Send(sel("setAutohidesScrollers:"), true)
+	sv.Send(sel("setBorderType:"), border)
+
+	innerW := math.Max(40, frame.Size.W-16)
+	tv = autorelease(objc.ID(objc.GetClass("NSTextView")).Send(sel("alloc")).Send(sel("initWithFrame:"), nsRect{Size: nsSize{W: innerW, H: frame.Size.H}}))
+	tv.Send(sel("setEditable:"), false)
+	tv.Send(sel("setSelectable:"), true)
+	tv.Send(sel("setTextContainerInset:"), nsSize{W: 4, H: 4})
+	tv.Send(sel("setVerticallyResizable:"), true)
+	tv.Send(sel("setHorizontallyResizable:"), false)
+	tv.Send(sel("setMinSize:"), nsSize{W: 0, H: frame.Size.H})
+	tv.Send(sel("setMaxSize:"), nsSize{W: 1e7, H: 1e7})
+	if tc := tv.Send(sel("textContainer")); tc != 0 {
+		tc.Send(sel("setContainerSize:"), nsSize{W: innerW, H: 1e7})
+		tc.Send(sel("setWidthTracksTextView:"), true)
+	}
+	if font != 0 {
+		tv.Send(sel("setFont:"), font)
+	}
+	sv.Send(sel("setDocumentView:"), tv)
+	return sv, tv
+}
+
+func syncScrollTextWidth(sv, tv objc.ID) {
+	if sv == 0 || tv == 0 {
+		return
+	}
+	cs := objc.Send[nsSize](sv, sel("contentSize"))
+	if cs.W < 40 {
+		return
+	}
+	fr := objc.Send[nsRect](tv, sel("frame"))
+	tv.Send(sel("setFrame:"), nsRect{Origin: fr.Origin, Size: nsSize{W: cs.W, H: math.Max(cs.H, fr.Size.H)}})
+	tv.Send(sel("setMinSize:"), nsSize{W: 0, H: cs.H})
+	if tc := tv.Send(sel("textContainer")); tc != 0 {
+		tc.Send(sel("setContainerSize:"), nsSize{W: cs.W, H: 1e7})
+	}
+}
+
+func measureLabelHeight(tf objc.ID, width float64) float64 {
+	if cell := tf.Send(sel("cell")); cell != 0 {
+		sz := objc.Send[nsSize](cell, sel("cellSizeForBounds:"), nsRect{Size: nsSize{W: math.Max(40, width), H: 10000}})
+		return math.Max(18, math.Ceil(sz.H)+4)
+	}
+	return 20
+}
+
+func measureButtonHeight(btn objc.ID, width, minH float64) float64 {
+	if cell := btn.Send(sel("cell")); cell != 0 {
+		sz := objc.Send[nsSize](cell, sel("cellSizeForBounds:"), nsRect{Size: nsSize{W: math.Max(40, width), H: 10000}})
+		return math.Max(minH, math.Ceil(sz.H)+4)
+	}
+	return minH
+}
+
+func measurePushButtonHeight(btn objc.ID, width, minH float64) float64 {
+	if cell := btn.Send(sel("cell")); cell != 0 {
+		sz := objc.Send[nsSize](cell, sel("cellSizeForBounds:"), nsRect{Size: nsSize{W: math.Max(40, width-16), H: 10000}})
+		return math.Max(minH, math.Ceil(sz.H)+12)
+	}
+	return minH
+}
+
+func macAlertTonePrefix(tone string) string {
+	switch tone {
+	case "bad":
+		return "URGENT"
+	case "warn":
+		return "WARNING"
+	default:
+		return ""
+	}
+}
+
+func applyAlertColorsToBox(box, lbl objc.ID, tone string) {
+	switch tone {
+	case "bad":
+		box.Send(sel("setBoxType:"), nsBoxCustom)
+		box.Send(sel("setFillColor:"), rgbColor(0xFC, 0xE6, 0xE6))
+		box.Send(sel("setBorderColor:"), rgbColor(0xC8, 0x6A, 0x6A))
+		box.Send(sel("setBorderWidth:"), float64(1.0))
+		box.Send(sel("setCornerRadius:"), float64(5.0))
+		lbl.Send(sel("setTextColor:"), rgbColor(0x7A, 0x0B, 0x0B))
+	case "warn":
+		box.Send(sel("setBoxType:"), nsBoxCustom)
+		box.Send(sel("setFillColor:"), rgbColor(0xFF, 0xF4, 0xD6))
+		box.Send(sel("setBorderColor:"), rgbColor(0xC4, 0x9B, 0x38))
+		box.Send(sel("setBorderWidth:"), float64(1.0))
+		box.Send(sel("setCornerRadius:"), float64(5.0))
+		lbl.Send(sel("setTextColor:"), rgbColor(0x5C, 0x38, 0x00))
+	case "good":
+		box.Send(sel("setBoxType:"), nsBoxCustom)
+		box.Send(sel("setFillColor:"), rgbColor(0xE8, 0xF5, 0xE8))
+		box.Send(sel("setBorderColor:"), rgbColor(0x6A, 0xA6, 0x72))
+		box.Send(sel("setBorderWidth:"), float64(1.0))
+		box.Send(sel("setCornerRadius:"), float64(5.0))
+		lbl.Send(sel("setTextColor:"), rgbColor(0x14, 0x52, 0x1D))
+	default:
+		box.Send(sel("setBoxType:"), nsBoxPrimary)
+	}
+}
+
+func applyAlertColorsToTextView(tv objc.ID, tone string) {
+	switch tone {
+	case "bad":
+		tv.Send(sel("setBackgroundColor:"), rgbColor(0xFC, 0xE6, 0xE6))
+		tv.Send(sel("setTextColor:"), rgbColor(0x7A, 0x0B, 0x0B))
+	case "warn":
+		tv.Send(sel("setBackgroundColor:"), rgbColor(0xFF, 0xF4, 0xD6))
+		tv.Send(sel("setTextColor:"), rgbColor(0x5C, 0x38, 0x00))
+	case "good":
+		tv.Send(sel("setBackgroundColor:"), rgbColor(0xE8, 0xF5, 0xE8))
+		tv.Send(sel("setTextColor:"), rgbColor(0x14, 0x52, 0x1D))
+	}
+}
+
+func rgbColor(r, g, b uint8) objc.ID {
+	return objc.ID(objc.GetClass("NSColor")).Send(
+		sel("colorWithSRGBRed:green:blue:alpha:"),
+		float64(r)/255.0, float64(g)/255.0, float64(b)/255.0, float64(1.0),
+	)
 }
 
 func sel(name string) objc.SEL {
@@ -780,6 +1176,17 @@ func sel(name string) objc.SEL {
 
 func allocInit(className string) objc.ID {
 	return objc.ID(objc.GetClass(className)).Send(sel("alloc")).Send(sel("init"))
+}
+
+func allocInitClass(cls objc.Class) objc.ID {
+	return objc.ID(cls).Send(sel("alloc")).Send(sel("init"))
+}
+
+func autorelease(id objc.ID) objc.ID {
+	if id != 0 {
+		id.Send(sel("autorelease"))
+	}
+	return id
 }
 
 func nsString(s string) objc.ID {
@@ -801,8 +1208,11 @@ func fromNSString(id objc.ID) string {
 	return string(out)
 }
 
+// stripMnemonic removes Windows Alt-key '&X' shortcut markers while preserving literal
+// ampersands written as '& ' (e.g., "Taxes & Coinage") or '&&'.
 func stripMnemonic(s string) string {
 	s = strings.ReplaceAll(s, "&&", "\x00")
+	s = strings.ReplaceAll(s, "& ", "\x00 ")
 	s = strings.ReplaceAll(s, "&", "")
 	return strings.ReplaceAll(s, "\x00", "&")
 }

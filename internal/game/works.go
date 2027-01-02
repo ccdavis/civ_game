@@ -349,7 +349,7 @@ func quoteRepairs(nation *Nation, world *WorldState) (points, coin, timber float
 func fundRepairs(nation *Nation, world *WorldState) (bool, string) {
 	points, coin, timber := quoteRepairs(nation, world)
 	if nation.Treasury < coin {
-		return false, fmt.Sprintf("Hiring repair gangs requires %.0f %s (treasury holds %.0f).", coin, nation.CurrencyName, nation.Treasury)
+		return false, fmt.Sprintf("Hiring repair gangs requires %.0f %s (treasury holds %.0f).", coin, nation.CurrencyName, math.Floor(nation.Treasury))
 	}
 	nation.Treasury -= coin
 	nation.Greer.Forests -= timber

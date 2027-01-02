@@ -84,7 +84,7 @@ func (a *App) buildTitleScreen(sc Screen) Screen {
 	if a.catalogs != nil && a.catalogs.WorldOverview != "" {
 		sc.Widgets = append(sc.Widgets, Widget{
 			Kind: WidgetText,
-			Text: a.catalogs.WorldOverview,
+			Text: reflowOverviewProse(a.catalogs.WorldOverview),
 		})
 	}
 
@@ -404,9 +404,15 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 		sc.Title = "The Steward — Land & Farms"
 		sc.Subtitle = fmt.Sprintf("Soil Fertility: %.0f | Forests: %.0f | Virgin Land: %.0f | Estates: %.0f%% | Smallholders: %.0fK", p.SoilFertility, p.Forests, p.VirginLand, p.EstateSharePct, p.Smallholders)
 		agMax := p.SoilFertility >= 110 && p.Smallholders >= p.UrbanFree
+		agCost := 50.0
 		agCostLbl := "50 coin, 2 timber"
 		if p.Forests < 16 {
-			agCostLbl = "50 coin + imported timber surcharge"
+			if a.hasTimberPartner() {
+				agCost += 12.0
+			} else {
+				agCost += 30.0
+			}
+			agCostLbl = fmt.Sprintf("%.0f coin (incl. imported timber)", agCost)
 		}
 		agNote := "Cuts irrigation channels, terraces plots, and restores tired soil."
 		if a.hasActionUsed("ag_invest") {
@@ -433,7 +439,7 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 				Kind:     WidgetButton,
 				Label:    fmt.Sprintf("&Improve Farmland (%s, once per year)", agCostLbl),
 				Text:     agNote,
-				Disabled: a.hasActionUsed("ag_invest") || agMax || p.Treasury < 50,
+				Disabled: a.hasActionUsed("ag_invest") || agMax || a.rawTreasury() < agCost,
 				Action:   "domestic",
 				Arg:      "ag_invest",
 			},
@@ -533,7 +539,7 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			Kind:     WidgetButton,
 			Label:    fmt.Sprintf("&Pay for Repairs (%.0f coin)", p.Works.RepairCoin),
 			Text:     repairText,
-			Disabled: a.hasActionUsed("repairs") || p.Treasury < p.Works.RepairCoin,
+			Disabled: a.hasActionUsed("repairs") || a.rawTreasury() < p.Works.RepairCoin,
 			Action:   "domestic",
 			Arg:      "repairs",
 		})
@@ -549,11 +555,19 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			} else if atCap {
 				note += " (At overall works ceiling: shifts lesser works into this network.)"
 			}
+			cantAffordWork := false
+			if w := a.World(); w != nil {
+				if pn := w.Nations[w.PlayerID]; pn != nil {
+					if q, ok := game.QuoteCommissionPublicWork(pn, w, net.ID); ok && pn.Treasury < q.CoinCost {
+						cantAffordWork = true
+					}
+				}
+			}
 			sc.Widgets = append(sc.Widgets, Widget{
 				Kind:      WidgetButton,
 				Label:     lbl,
 				Text:      note,
-				Disabled:  a.hasActionUsed("commission_work") || (atCap && net.Extent >= 90),
+				Disabled:  a.hasActionUsed("commission_work") || (atCap && net.Extent >= 90) || cantAffordWork,
 				Action:    "domestic",
 				Arg:       "commission_work",
 				Secondary: net.ID,
@@ -678,7 +692,7 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 				Kind:     WidgetButton,
 				Label:    fmt.Sprintf("Build &Granaries (+%.0fK cap for %.0f coin)", p.GranaryBuildGain, p.GranaryBuildCoin), // avoid &B collision with &Back
 				Text:     granNote,
-				Disabled: p.Granaries >= p.MaxGranaries || p.Treasury < p.GranaryBuildCoin || a.hasActionUsed("build_granaries"),
+				Disabled: p.Granaries >= p.MaxGranaries || a.rawTreasury() < p.GranaryBuildCoin || a.hasActionUsed("build_granaries"),
 				Action:   "domestic",
 				Arg:      "build_granaries",
 			},
@@ -686,7 +700,7 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 				Kind:     WidgetButton,
 				Label:    "Hold Civic &Festival (55 coin, 12K grain)",
 				Text:     festNote,
-				Disabled: a.hasActionUsed("festival") || p.Treasury < 55 || p.GrainStores < 12,
+				Disabled: a.hasActionUsed("festival") || a.rawTreasury() < 55 || a.rawGrain() < 12,
 				Action:   "domestic",
 				Arg:      "festival",
 			},
@@ -722,9 +736,9 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			blockConvoyNote = "Too large a convoy to slip past the naval blockade."
 		}
 		sc.Widgets = append(sc.Widgets,
-			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Buy 20K Grain (%.0f coin)", p.GrainPriceK*20), Text: buy20Note, Disabled: (tightBlockade && ranBlockade) || p.Treasury < p.GrainPriceK*20, Action: "buy_grain", Arg: "20"},
-			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Buy 40K Grain (%.0f coin)", p.GrainPriceK*40), Text: blockConvoyNote, Disabled: tightBlockade || p.Treasury < p.GrainPriceK*40, Action: "buy_grain", Arg: "40"},
-			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Buy 80K Grain (%.0f coin)", p.GrainPriceK*80), Text: blockConvoyNote, Disabled: tightBlockade || p.Treasury < p.GrainPriceK*80, Action: "buy_grain", Arg: "80"},
+			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Buy 20K Grain (%.0f coin)", p.GrainPriceK*20), Text: buy20Note, Disabled: (tightBlockade && ranBlockade) || a.rawTreasury() < p.GrainPriceK*20, Action: "buy_grain", Arg: "20"},
+			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Buy 40K Grain (%.0f coin)", p.GrainPriceK*40), Text: blockConvoyNote, Disabled: tightBlockade || a.rawTreasury() < p.GrainPriceK*40, Action: "buy_grain", Arg: "40"},
+			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Buy 80K Grain (%.0f coin)", p.GrainPriceK*80), Text: blockConvoyNote, Disabled: tightBlockade || a.rawTreasury() < p.GrainPriceK*80, Action: "buy_grain", Arg: "80"},
 		)
 		return sc
 	}
@@ -941,7 +955,7 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 				Kind:     WidgetButton,
 				Label:    fmt.Sprintf("&Drill the Army (35 %s)", p.CurrencyName),
 				Text:     drillNote,
-				Disabled: a.hasActionUsed("drill") || p.ArmyTraining >= p.DrillCeiling || p.StandingTroops <= 0 || p.Treasury < 35,
+				Disabled: a.hasActionUsed("drill") || p.ArmyTraining >= p.DrillCeiling || p.StandingTroops <= 0 || a.rawTreasury() < 35,
 				Action:   "military",
 				Arg:      "drill",
 			},
@@ -949,7 +963,7 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 				Kind:     WidgetButton,
 				Label:    fmt.Sprintf("&Strengthen Fortifications (45 %s)", p.CurrencyName),
 				Text:     fortNote,
-				Disabled: a.hasActionUsed("fortify") || p.Fortifications >= 95 || p.Treasury < 45,
+				Disabled: a.hasActionUsed("fortify") || p.Fortifications >= 95 || a.rawTreasury() < 45,
 				Action:   "military",
 				Arg:      "fortify",
 			},
@@ -1317,8 +1331,8 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			})
 		}
 		sc.Widgets = append(sc.Widgets,
-			Widget{Kind: WidgetButton, Label: fmt.Sprintf("&Reward Gen. %s (30 %s)", p.General.Name, p.CurrencyName), Text: fmt.Sprintf("%d yrs in post | +16 Loyalty, +0.8 Prestige", p.General.YearsInPost), Disabled: p.Treasury < 30 || a.hasActionUsed("reward_general"), Action: "military", Arg: "reward_general"},
-			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Reward &Deputy %s (30 %s)", p.Deputy.Name, p.CurrencyName), Text: fmt.Sprintf("%d yrs in post | +16 Loyalty, +0.8 Prestige", p.Deputy.YearsInPost), Disabled: p.Treasury < 30 || a.hasActionUsed("reward_deputy"), Action: "military", Arg: "reward_deputy"},
+			Widget{Kind: WidgetButton, Label: fmt.Sprintf("&Reward Gen. %s (30 %s)", p.General.Name, p.CurrencyName), Text: fmt.Sprintf("%d yrs in post | +16 Loyalty, +0.8 Prestige", p.General.YearsInPost), Disabled: a.rawTreasury() < 30 || a.hasActionUsed("reward_general"), Action: "military", Arg: "reward_general"},
+			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Reward &Deputy %s (30 %s)", p.Deputy.Name, p.CurrencyName), Text: fmt.Sprintf("%d yrs in post | +16 Loyalty, +0.8 Prestige", p.Deputy.YearsInPost), Disabled: a.rawTreasury() < 30 || a.hasActionUsed("reward_deputy"), Action: "military", Arg: "reward_deputy"},
 		)
 		if a.catalogs != nil {
 			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: fmt.Sprintf("Appoint a New General (35 %s)", p.CurrencyName)})
@@ -1326,7 +1340,7 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 				sc.Widgets = append(sc.Widgets, Widget{
 					Kind:      WidgetButton,
 					Label:     fmt.Sprintf("Appoint %s (Skill %d/10, Trait: %s — 35 %s)", cand.Name, cand.Competence, cand.RoleTrait, p.CurrencyName),
-					Disabled:  p.Treasury < 35,
+					Disabled:  a.rawTreasury() < 35,
 					Action:    "military",
 					Arg:       "appoint_general",
 					Secondary: fmt.Sprintf("%d", i),
@@ -1337,7 +1351,7 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 				sc.Widgets = append(sc.Widgets, Widget{
 					Kind:      WidgetButton,
 					Label:     fmt.Sprintf("Appoint %s (Skill %d/10, Trait: %s — 30 %s)", cand.Name, cand.Competence, cand.RoleTrait, p.CurrencyName),
-					Disabled:  p.Treasury < 30,
+					Disabled:  a.rawTreasury() < 30,
 					Action:    "military",
 					Arg:       "appoint_deputy",
 					Secondary: fmt.Sprintf("%d", i),
@@ -1362,6 +1376,7 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 						Label:     lbl,
 						Text:      d.Description,
 						Tone:      tone,
+						Disabled:  a.rawTreasury() < d.ReformCostCoin,
 						Action:    "military",
 						Arg:       "reform",
 						Secondary: d.ID,
@@ -1660,14 +1675,14 @@ func (a *App) buildEnvoysScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 				})
 			}
 			sc.Widgets = append(sc.Widgets,
-				Widget{Kind: WidgetButton, Label: fmt.Sprintf("Send Wartime &Gift (40 %s)", p.CurrencyName), Text: "Softens hostility slightly; peace still rests on arms or indemnity.", Disabled: tgt.GiftUsed || p.Treasury < 40, Action: "diplomacy", Arg: tgt.ID, Secondary: "gift"},
+				Widget{Kind: WidgetButton, Label: fmt.Sprintf("Send Wartime &Gift (40 %s)", p.CurrencyName), Text: "Softens hostility slightly; peace still rests on arms or indemnity.", Disabled: tgt.GiftUsed || a.rawTreasury() < 40, Action: "diplomacy", Arg: tgt.ID, Secondary: "gift"},
 				Widget{Kind: WidgetButton, Label: "&Propose White Peace", Action: "diplomacy", Arg: tgt.ID, Secondary: "peace"},
-				Widget{Kind: WidgetButton, Label: fmt.Sprintf("Offer Peace with &Indemnity (%.0f %s)", payAmt, p.CurrencyName), Disabled: p.Treasury < payAmt, Action: "diplomacy", Arg: tgt.ID, Secondary: "peace_indemnity"},
+				Widget{Kind: WidgetButton, Label: fmt.Sprintf("Offer Peace with &Indemnity (%.0f %s)", payAmt, p.CurrencyName), Disabled: a.rawTreasury() < payAmt, Action: "diplomacy", Arg: tgt.ID, Secondary: "peace_indemnity"},
 				Widget{Kind: WidgetButton, Label: "&Demand Victor's Peace & Tribute", Text: "Requires peace score >= +12.", Disabled: !canDemand, Action: "diplomacy", Arg: tgt.ID, Secondary: "peace_demand"},
 			)
 		} else {
 			sc.Widgets = append(sc.Widgets,
-				Widget{Kind: WidgetButton, Label: fmt.Sprintf("Send Diplomatic &Gift (40 %s)", p.CurrencyName), Disabled: tgt.GiftUsed || p.Treasury < 40, Action: "diplomacy", Arg: tgt.ID, Secondary: "gift"},
+				Widget{Kind: WidgetButton, Label: fmt.Sprintf("Send Diplomatic &Gift (40 %s)", p.CurrencyName), Disabled: tgt.GiftUsed || a.rawTreasury() < 40, Action: "diplomacy", Arg: tgt.ID, Secondary: "gift"},
 			)
 			if tgt.HasTrade {
 				cancelLbl := "End &Trade Pact with " + tgt.ShortName
@@ -1747,6 +1762,23 @@ func (a *App) buildTempleScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 	if p.PendingRequest != nil {
 		req := p.PendingRequest
 		if !req.Accepted {
+			reqCoin := a.pendingRequestCoinCost(req)
+			grantLbl := "&Grant Priesthood Petition"
+			grantNote := ""
+			grantDisabled := false
+			if reqCoin > 0 {
+				grantLbl = fmt.Sprintf("&Grant Priesthood Petition (%.0f %s)", reqCoin, p.CurrencyName)
+				if a.rawTreasury() < reqCoin {
+					grantDisabled = true
+					grantNote = fmt.Sprintf("Requires %.0f %s in the treasury (have %.0f).", reqCoin, p.CurrencyName, math.Floor(a.rawTreasury()))
+				}
+			}
+			if req.Kind == "conquest_urge" && req.TargetNationID != "" {
+				if tgt := a.nationByID(req.TargetNationID); tgt != nil && tgt.Alive && !tgt.AtWar && tgt.TruceYears > 0 {
+					grantDisabled = true
+					grantNote = fmt.Sprintf("Blocked by Peace Truce with %s (%d yr left); refuse or wait until the truce expires.", tgt.ShortName, tgt.TruceYears)
+				}
+			}
 			sc.Widgets = append(sc.Widgets,
 				Widget{
 					Kind:  WidgetAlert,
@@ -1754,7 +1786,7 @@ func (a *App) buildTempleScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 					Label: fmt.Sprintf("Petition from %s: %s (%d yr left to answer)", p.PriesthoodName, req.Title, req.YearsLeft),
 					Text:  req.Description,
 				},
-				Widget{Kind: WidgetButton, Label: "&Grant Priesthood Petition", Action: "religion", Arg: "answer_request", Secondary: "accept"},
+				Widget{Kind: WidgetButton, Label: grantLbl, Text: grantNote, Disabled: grantDisabled, Action: "religion", Arg: "answer_request", Secondary: "accept"},
 				Widget{Kind: WidgetButton, Label: "Re&fuse Petition", Action: "religion", Arg: "answer_request", Secondary: "refuse"},
 			)
 		} else {
@@ -1804,19 +1836,25 @@ func (a *App) buildTempleScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 		}
 	}
 	alreadyUnified := stateShare >= 98.0
+	projCost := 85.0
 	projCostLbl := fmt.Sprintf("85 %s + timber", p.CurrencyName)
 	if p.Forests < 17 {
-		projCostLbl = fmt.Sprintf("85 %s + imported timber", p.CurrencyName)
+		if a.hasTimberPartner() {
+			projCost += 18.0
+		} else {
+			projCost += 40.0
+		}
+		projCostLbl = fmt.Sprintf("%.0f %s (incl. imported timber)", projCost, p.CurrencyName)
 	}
 	missNote := "Converts minority faiths toward " + p.StateReligionShort + "."
 	if alreadyUnified {
 		missNote = "Your populace is already unified in the state religion."
 	}
 	sc.Widgets = append(sc.Widgets,
-		Widget{Kind: WidgetButton, Label: fmt.Sprintf("&Donate to Temples (35 %s)", p.CurrencyName), Text: "Pleases the priesthood (+10 Satisfaction) and steadies the people (+3 Stability).", Disabled: p.Treasury < 35 || a.hasActionUsed("temple_donate"), Action: "religion", Arg: "donate"},
-		Widget{Kind: WidgetButton, Label: fmt.Sprintf("Sponsor Temple &Project (%s)", projCostLbl), Text: "Builds a grand sanctuary (+10 Temples, +12 Satisfaction, +4 Stability, +2 Works).", Disabled: p.Treasury < 85 || a.hasActionUsed("temple_project"), Action: "religion", Arg: "project"},
-		Widget{Kind: WidgetButton, Label: fmt.Sprintf("Hold Sacred &Rites (25 %s, 6K grain)", p.CurrencyName), Text: "Heartens soldiers in battle and steadies the people against bad seasons and plague.", Disabled: p.Treasury < 25 || p.GrainStores < 6 || ritesUsed, Action: "religion", Arg: "rites"},
-		Widget{Kind: WidgetButton, Label: fmt.Sprintf("Dispatch &Missionaries (45 %s)", p.CurrencyName), Text: missNote, Disabled: p.Treasury < 45 || a.hasActionUsed("missionary") || alreadyUnified, Action: "religion", Arg: "missionary"},
+		Widget{Kind: WidgetButton, Label: fmt.Sprintf("&Donate to Temples (35 %s)", p.CurrencyName), Text: "Pleases the priesthood (+10 Satisfaction) and steadies the people (+3 Stability).", Disabled: a.rawTreasury() < 35 || a.hasActionUsed("temple_donate"), Action: "religion", Arg: "donate"},
+		Widget{Kind: WidgetButton, Label: fmt.Sprintf("Sponsor Temple &Project (%s)", projCostLbl), Text: "Builds a grand sanctuary (+10 Temples, +12 Satisfaction, +4 Stability, +2 Works).", Disabled: a.rawTreasury() < projCost || a.hasActionUsed("temple_project"), Action: "religion", Arg: "project"},
+		Widget{Kind: WidgetButton, Label: fmt.Sprintf("Hold Sacred &Rites (25 %s, 6K grain)", p.CurrencyName), Text: "Heartens soldiers in battle and steadies the people against bad seasons and plague.", Disabled: a.rawTreasury() < 25 || a.rawGrain() < 6 || ritesUsed, Action: "religion", Arg: "rites"},
+		Widget{Kind: WidgetButton, Label: fmt.Sprintf("Dispatch &Missionaries (45 %s)", p.CurrencyName), Text: missNote, Disabled: a.rawTreasury() < 45 || a.hasActionUsed("missionary") || alreadyUnified, Action: "religion", Arg: "missionary"},
 	)
 
 	if len(p.FaithShares) > 0 {
@@ -2657,6 +2695,95 @@ func fmtSortieOdds(v string) string {
 		return "Too Few Ships"
 	}
 	return v
+}
+
+func (a *App) rawTreasury() float64 {
+	if w := a.World(); w != nil {
+		if pn := w.Nations[w.PlayerID]; pn != nil {
+			return pn.Treasury
+		}
+	}
+	if a.state.Player != nil {
+		return a.state.Player.Treasury
+	}
+	return 0
+}
+
+func (a *App) rawGrain() float64 {
+	if w := a.World(); w != nil {
+		if pn := w.Nations[w.PlayerID]; pn != nil {
+			return pn.GrainStores
+		}
+	}
+	if a.state.Player != nil {
+		return a.state.Player.GrainStores
+	}
+	return 0
+}
+
+func (a *App) hasTimberPartner() bool {
+	if w := a.World(); w != nil {
+		if pn := w.Nations[w.PlayerID]; pn != nil {
+			_, _, hasTimber, _ := game.TradeEndowmentBonuses(pn, w)
+			return hasTimber
+		}
+	}
+	return false
+}
+
+func (a *App) pendingRequestCoinCost(req *game.ReligiousRequest) float64 {
+	if req == nil {
+		return 0
+	}
+	switch req.Kind {
+	case "donation":
+		return req.CoinCost
+	case "temple_project":
+		coinCost := req.CoinCost
+		if w := a.World(); w != nil {
+			if pn := w.Nations[w.PlayerID]; pn != nil && pn.Greer.Forests < 14.0+req.TimberCost {
+				_, _, hasTimber, _ := game.TradeEndowmentBonuses(pn, w)
+				if hasTimber {
+					coinCost += math.Round(req.TimberCost * 6.0)
+				} else {
+					coinCost += math.Round(req.TimberCost * 14.0)
+				}
+			}
+		}
+		return coinCost
+	}
+	return 0
+}
+
+func reflowOverviewProse(s string) string {
+	blocks := strings.Split(strings.TrimSpace(s), "\n\n")
+	for i, blk := range blocks {
+		lines := strings.Split(blk, "\n")
+		// Keep banner heading lines (with === underline) intact while unwrapping prose paragraphs.
+		if len(lines) >= 2 && strings.HasPrefix(strings.TrimSpace(lines[1]), "===") {
+			head := lines[0] + "\n" + lines[1]
+			if len(lines) > 2 {
+				var rest []string
+				for _, l := range lines[2:] {
+					if t := strings.TrimSpace(l); t != "" {
+						rest = append(rest, t)
+					}
+				}
+				blocks[i] = head + "\n" + strings.Join(rest, " ")
+			} else {
+				blocks[i] = head
+			}
+			continue
+		}
+		var parts []string
+		for _, l := range lines {
+			if t := strings.TrimSpace(l); t != "" {
+				parts = append(parts, t)
+			}
+		}
+		blocks[i] = strings.Join(parts, " ")
+	}
+	return strings.Join(blocks, "\n\n")
 }
 
 func uniqueInts(vals []int) []int {
