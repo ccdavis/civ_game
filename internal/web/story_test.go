@@ -415,3 +415,62 @@ func TestPicturesAreOfferedAndDrawn(t *testing.T) {
 		t.Fatalf("a picture that does not exist should not be found: %d", rec.Code)
 	}
 }
+
+func TestBattleDispatchesSeasonAndEndYearWarnings(t *testing.T) {
+	srv, err := NewServer(t.TempDir(), "", nil, Hosting{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	seed := int64(5)
+	st, err := srv.newGame(srv.local, "orestia", "roman", "", &seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lg, err := srv.openGame(srv.local, st.GameID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := lg.session
+
+	// Trigger a critical crisis and confirm EndYearWarnings surfaces it in council UIState.
+	p := s.World.Nations[s.World.PlayerID]
+	p.General.Loyalty = 25
+	st = s.State(false)
+	if len(st.EndYearWarnings) == 0 {
+		t.Fatalf("expected EndYearWarnings when general loyalty is 25")
+	}
+
+	// Launch a battle led by the ruler and confirm Season + immediate BattleDispatches appear.
+	s.LaunchCampaign("kratos", "conquer_border", 5000, 0, true, "", false)
+	st = s.EndYear()
+	sawSummerSeason := false
+	sawDispatch := false
+	for guard := 0; st.Phase == "prompt" && guard < 60; guard++ {
+		if st.PendingPrompt.Kind == "tactic" && st.PendingPrompt.Season == "summer" {
+			sawSummerSeason = true
+		}
+		if len(st.BattleDispatches) > 0 {
+			sawDispatch = true
+		}
+		st = s.RespondPrompt(false, 0, st.PendingPrompt.AdvisedTactic)
+	}
+	if len(st.BattleDispatches) > 0 {
+		sawDispatch = true
+		d := st.BattleDispatches[0]
+		if d.Title == "" || d.Summary == "" || d.Chart == nil {
+			t.Fatalf("incomplete battle dispatch: %+v", d)
+		}
+		if d.PictureKey != "" {
+			if _, ok := st.Pictures[d.PictureKey]; !ok {
+				t.Fatalf("dispatch picture %q missing from UIState.Pictures", d.PictureKey)
+			}
+		}
+	}
+	if !sawSummerSeason {
+		t.Fatalf("expected summer season on tactic prompt")
+	}
+	if !sawDispatch {
+		t.Fatalf("expected BattleDispatches after player-commanded battle")
+	}
+}

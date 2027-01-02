@@ -43,6 +43,11 @@ func (a *App) Screen() Screen {
 		sc.StatusBar = "Choose a realm of Kalyria or load a saved chronicle."
 	}
 
+	// Immediate battle aftermath dispatches appear before the next prompt or summary.
+	if len(a.pendingDispatches) > 0 {
+		return a.buildBattleDispatchScreen(sc, a.pendingDispatches[0])
+	}
+
 	// Overlays take priority when open
 	if a.overlay != "" {
 		return a.buildOverlay(sc)
@@ -371,6 +376,22 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 	case "taxes":
 		sc.Title = "The Steward — Taxes & Coinage"
 		sc.Subtitle = fmt.Sprintf("Treasury: %.0f %s (last year %+.0f) | Coin Purity: %.0f%% | Monetization: %.0f%%", p.Treasury, p.CurrencyName, p.LastCoinNet, p.CoinPurity, p.MonetizationPct)
+		if p.Policy.TaxLevel == "punitive" {
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind:  WidgetAlert,
+				Tone:  "bad",
+				Label: "Punitive Taxation Active",
+				Text:  "Punitive taxes wring emergency silver at heavy cost to civic order, smallholders, and soil fertility.",
+			})
+		}
+		if p.Policy.CoinPolicy == "heavy_debase" {
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind:  WidgetAlert,
+				Tone:  "bad",
+				Label: "Heavy Debasement Active",
+				Text:  "Flooding the mint with base alloy rapidly erodes coin purity, inflates grain prices, and strains trade and troop morale.",
+			})
+		}
 		sc.Widgets = append(sc.Widgets,
 			Widget{
 				Kind:   WidgetRadioGroup,
@@ -455,6 +476,14 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			Text:  strings.TrimSpace(p.Works.Weighs + "\n" + p.Works.Breakdown),
 			Tone:  p.Works.Tone,
 		})
+		if p.Works.Tone == "bad" && p.Policy.CapitalStance == "expand" {
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind:  WidgetAlert,
+				Tone:  "bad",
+				Label: "Overextension Warning",
+				Text:  "Civic upkeep already exceeds production while policy is set to Expand. Switch to Maintain or Retrench, or pay for repairs to arrest decline.",
+			})
+		}
 		aqLow := p.UrbanFree > 350 && p.AqueductCoveragePct < 55
 		if aqLow {
 			sc.Widgets = append(sc.Widgets, Widget{
@@ -578,6 +607,24 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 	case "slavery":
 		sc.Title = "The Steward — Slavery & Captives"
 		sc.Subtitle = fmt.Sprintf("Slaves: %.0fK (%.0f%% of pop) | Slave Unrest: %.0f%% | Foreign Slaves: %.1fK (restive %.1fK)", p.Slaves, p.SlaveRatioPct, p.SlaveUnrest, p.ForeignSlavesK, p.RestiveSlavesK)
+		if p.SlaveUnrest >= 45 {
+			tone := "warn"
+			if p.SlaveUnrest >= 60 {
+				tone = "bad"
+			}
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind:  WidgetAlert,
+				Tone:  tone,
+				Label: "Servile Unrest Warning",
+				Text:  fmt.Sprintf("Slave unrest is high (%.0f/100); expanding bondage or enslaving war captives risks an armed slave uprising.", p.SlaveUnrest),
+			})
+		}
+		enslaveLbl := "E&nslave Held Prisoners" // avoid &E collision with &End the Year
+		enslaveTone := ""
+		if a.armedAction == "domestic:enslave_prisoners" {
+			enslaveLbl = "CONFIRM E&NSLAVE PRISONERS (Irreversible)"
+			enslaveTone = "bad"
+		}
 		sc.Widgets = append(sc.Widgets,
 			Widget{
 				Kind:   WidgetRadioGroup,
@@ -610,7 +657,9 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			},
 			Widget{
 				Kind:     WidgetButton,
-				Label:    "E&nslave Held Prisoners", // avoid &E collision with &End the Year
+				Label:    enslaveLbl,
+				Text:     "Irreversible: ends camp upkeep, forfeits ransom/exchange, and raises foreign-slave unrest for years.",
+				Tone:     enslaveTone,
 				Disabled: p.HeldMilPrisoners == 0 && p.HeldCivPrisonersK < 0.05,
 				Action:   "domestic",
 				Arg:      "enslave_prisoners",
@@ -719,10 +768,33 @@ func (a *App) buildStewardScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			}
 			return ""
 		}
+		sellBtn := func(amt, coin, minStores float64) Widget {
+			disabled := tightBlockade || p.GrainStores < minStores || coin <= 0
+			projected := p.GrainStores - math.Min(amt, p.GrainStores) + math.Min(0, p.GrainEstNet)
+			famineRisk := !disabled && projected < 15
+			arg := fmt.Sprintf("%.0f", amt)
+			lbl := fmt.Sprintf("Sell %.0fK Grain (+%.0f coin)", amt, coin)
+			tone := ""
+			note := sellNote(amt, coin)
+			if famineRisk {
+				tone = "warn"
+				if a.armedAction == "sell_grain:"+arg {
+					lbl = fmt.Sprintf("CONFIRM SELL %.0fK GRAIN (Famine Risk!)", amt)
+					tone = "bad"
+				} else {
+					lbl += " [Famine Risk]"
+				}
+				if note != "" {
+					note += " "
+				}
+				note += "Warning: leaves granaries dangerously thin before winter!"
+			}
+			return Widget{Kind: WidgetButton, Label: lbl, Text: note, Tone: tone, Disabled: disabled, Action: "sell_grain", Arg: arg}
+		}
 		sc.Widgets = append(sc.Widgets,
-			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Sell 20K Grain (+%.0f coin)", p.GrainSell20Coin), Text: sellNote(20, p.GrainSell20Coin), Disabled: tightBlockade || p.GrainStores < 1 || p.GrainSell20Coin <= 0, Action: "sell_grain", Arg: "20"},
-			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Sell 40K Grain (+%.0f coin)", p.GrainSell40Coin), Text: sellNote(40, p.GrainSell40Coin), Disabled: tightBlockade || p.GrainStores < 20 || p.GrainSell40Coin <= 0, Action: "sell_grain", Arg: "40"},
-			Widget{Kind: WidgetButton, Label: fmt.Sprintf("Sell 80K Grain (+%.0f coin)", p.GrainSell80Coin), Text: sellNote(80, p.GrainSell80Coin), Disabled: tightBlockade || p.GrainStores < 40 || p.GrainSell80Coin <= 0, Action: "sell_grain", Arg: "80"},
+			sellBtn(20, p.GrainSell20Coin, 1),
+			sellBtn(40, p.GrainSell40Coin, 20),
+			sellBtn(80, p.GrainSell80Coin, 40),
 		)
 		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Buy Emergency Grain"})
 		buy20Note := ""
@@ -1289,13 +1361,64 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 					}
 				}
 
+				// Contextual campaign warnings (betrayal, trade loss, allies, exposed homeland, distant march)
+				if selTarget != nil {
+					if selTarget.IsAllied {
+						sc.Widgets = append(sc.Widgets, Widget{
+							Kind:  WidgetAlert,
+							Tone:  "bad",
+							Label: "Ally Betrayal Warning",
+							Text:  fmt.Sprintf("%s is our sworn ally! Attacking breaks the alliance and costs 10 Prestige.", selTarget.ShortName),
+						})
+					}
+					if selTarget.HasTrade {
+						sc.Widgets = append(sc.Widgets, Widget{
+							Kind:  WidgetAlert,
+							Tone:  "warn",
+							Label: "Trade Pact Severed",
+							Text:  fmt.Sprintf("Launching war immediately ends our trade pact with %s.", selTarget.ShortName),
+						})
+					}
+					if !selTarget.AtWar && len(selTarget.AlliesWith) > 0 {
+						sc.Widgets = append(sc.Widgets, Widget{
+							Kind:  WidgetAlert,
+							Tone:  "warn",
+							Label: "Enemy Defensive Allies",
+							Text:  fmt.Sprintf("%s is allied with %s, who may join the war against us.", selTarget.ShortName, strings.Join(selTarget.AlliesWith, ", ")),
+						})
+					}
+					if p.HomeTroops-a.camp.Troops < 1000 {
+						sc.Widgets = append(sc.Widgets, Widget{
+							Kind:  WidgetAlert,
+							Tone:  "warn",
+							Label: "Homeland Exposed",
+							Text:  fmt.Sprintf("Only %s soldiers will remain at home to defend our borders this season.", game.FormatComma(max(0, p.HomeTroops-a.camp.Troops))),
+						})
+					}
+					if a.camp.RulerLeads && dist >= 2 {
+						sc.Widgets = append(sc.Widgets, Widget{
+							Kind:  WidgetAlert,
+							Tone:  "warn",
+							Label: "Distant March Regency",
+							Text:  fmt.Sprintf("Leading a two-year march leaves %s governing %s next spring.", p.Deputy.Titled(), p.Capital),
+						})
+					}
+				}
+
 				needShips := 0
 				if bySea {
 					needShips = a.shipsNeededFor(a.camp.Troops)
 				}
+				launchLbl := "&Launch Campaign"
+				launchTone := ""
+				if a.armedAction == "launch_campaign:"+a.camp.TargetID {
+					launchLbl = "CONFIRM &LAUNCH CAMPAIGN"
+					launchTone = "bad"
+				}
 				sc.Widgets = append(sc.Widgets, Widget{
 					Kind:     WidgetButton,
-					Label:    "&Launch Campaign",
+					Label:    launchLbl,
+					Tone:     launchTone,
 					Disabled: selTarget == nil || selTarget.TruceYears > 0 || a.camp.Troops < 1000 || (bySea && a.camp.Fleet < needShips),
 					Action:   "launch_campaign",
 				})
@@ -1336,6 +1459,14 @@ func (a *App) buildMarshalScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 		)
 		if a.catalogs != nil {
 			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: fmt.Sprintf("Appoint a New General (35 %s)", p.CurrencyName)})
+			if p.General.BattlesWon >= 3 && p.General.Loyalty < 55 {
+				sc.Widgets = append(sc.Widgets, Widget{
+					Kind:  WidgetAlert,
+					Tone:  "warn",
+					Label: "Veteran Grumbling Warning",
+					Text:  fmt.Sprintf("Dismissing victorious Gen. %s (%d battles won) while loyalty is strained will anger veteran troops (-3.5 Stability).", p.General.Name, p.General.BattlesWon),
+				})
+			}
 			for i, cand := range a.catalogs.GeneralPool {
 				sc.Widgets = append(sc.Widgets, Widget{
 					Kind:      WidgetButton,
@@ -1612,6 +1743,10 @@ func (a *App) buildEnvoysScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			})
 		}
 		for _, op := range tgt.CovertOps {
+			lbl := op.Name
+			if op.Available && !tgt.CovertUsed && op.DetectFailPct >= 60 {
+				lbl += " [High Exposure Risk]"
+			}
 			note := fmt.Sprintf("%s — Cost: %.0f %s | Success: %.0f%% | Exposure: %.0f%% (win) / %.0f%% (fail)", op.Desc, op.Cost, p.CurrencyName, op.SuccessPct, op.DetectSuccessPc, op.DetectFailPct)
 			if len(op.Factors) > 0 {
 				note += " | Factors: " + strings.Join(op.Factors, "; ")
@@ -1621,7 +1756,7 @@ func (a *App) buildEnvoysScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 			}
 			sc.Widgets = append(sc.Widgets, Widget{
 				Kind:      WidgetButton,
-				Label:     op.Name,
+				Label:     lbl,
 				Text:      note,
 				Disabled:  !op.Available || tgt.CovertUsed,
 				Action:    "covert",
@@ -1718,12 +1853,26 @@ func (a *App) buildEnvoysScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 				Widget{Kind: WidgetButton, Label: "Propose &Alliance", Disabled: tgt.IsAllied, Action: "diplomacy", Arg: tgt.ID, Secondary: "alliance"},
 			)
 			warLbl := "Declare &War on " + tgt.ShortName
+			if tgt.IsAllied {
+				warLbl = "Betray Ally & Declare &War on " + tgt.ShortName
+			}
 			if a.armedAction == "war:"+tgt.ID || a.armedAction == "declare_war:"+tgt.ID {
 				warLbl = "CONFIRM DECLARATION OF WAR on " + tgt.ShortName
+			}
+			var warNotes []string
+			if tgt.IsAllied {
+				warNotes = append(warNotes, "BETRAYAL: breaks our alliance (-10 Prestige)!")
+			}
+			if tgt.HasTrade {
+				warNotes = append(warNotes, "Severs our active trade pact.")
+			}
+			if len(tgt.AlliesWith) > 0 {
+				warNotes = append(warNotes, "Their allies ("+strings.Join(tgt.AlliesWith, ", ")+") may join them.")
 			}
 			sc.Widgets = append(sc.Widgets, Widget{
 				Kind:      WidgetButton,
 				Label:     warLbl,
+				Text:      strings.Join(warNotes, " "),
 				Tone:      "bad",
 				Disabled:  tgt.TruceYears > 0,
 				Action:    "diplomacy",
@@ -1779,15 +1928,29 @@ func (a *App) buildTempleScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 					grantNote = fmt.Sprintf("Blocked by Peace Truce with %s (%d yr left); refuse or wait until the truce expires.", tgt.ShortName, tgt.TruceYears)
 				}
 			}
+			reqDesc := req.Description
+			if req.Kind == "conquest_urge" {
+				reqDesc += "\nWarning: Granting swears a binding holy vow to strike them within the deadline; breaking it brings severe priestly wrath."
+			}
+			refuseLbl := "Re&fuse Petition"
+			refuseTone := ""
+			if a.armedAction == "religion:refuse" {
+				refuseLbl = "CONFIRM RE&FUSE PETITION"
+				refuseTone = "bad"
+			}
+			refuseNote := ""
+			if p.PriesthoodSatisfaction < 55 || p.PriesthoodInfluence >= 60 {
+				refuseNote = "Warning: Refusing sharply angers the priesthood and risks religious discord."
+			}
 			sc.Widgets = append(sc.Widgets,
 				Widget{
 					Kind:  WidgetAlert,
 					Tone:  "warn",
 					Label: fmt.Sprintf("Petition from %s: %s (%d yr left to answer)", p.PriesthoodName, req.Title, req.YearsLeft),
-					Text:  req.Description,
+					Text:  reqDesc,
 				},
 				Widget{Kind: WidgetButton, Label: grantLbl, Text: grantNote, Disabled: grantDisabled, Action: "religion", Arg: "answer_request", Secondary: "accept"},
-				Widget{Kind: WidgetButton, Label: "Re&fuse Petition", Action: "religion", Arg: "answer_request", Secondary: "refuse"},
+				Widget{Kind: WidgetButton, Label: refuseLbl, Text: refuseNote, Tone: refuseTone, Action: "religion", Arg: "answer_request", Secondary: "refuse"},
 			)
 		} else {
 			sc.Widgets = append(sc.Widgets, Widget{
@@ -1813,6 +1976,14 @@ func (a *App) buildTempleScreen(sc Screen, p *web.PlayerSnapshot) Screen {
 		}
 	}
 
+	if p.PriesthoodInfluence >= 60 && p.PriesthoodSatisfaction < 55 {
+		sc.Widgets = append(sc.Widgets, Widget{
+			Kind:  WidgetAlert,
+			Tone:  "warn",
+			Label: "Restless Priesthood Warning",
+			Text:  "The priesthood holds strong sway over the populace and is already uneasy; restraining them risks religious discord or strife.",
+		})
+	}
 	sc.Widgets = append(sc.Widgets, Widget{
 		Kind:   WidgetRadioGroup,
 		ID:     "rel_policy",
@@ -1942,8 +2113,20 @@ func (a *App) buildFieldCampScreen(sc Screen) Screen {
 				},
 			},
 			Widget{Kind: WidgetButton, Label: "&Remain with the Army and Press the Campaign", Action: "field_camp", Arg: "stay"},
-			Widget{Kind: WidgetButton, Label: "Ride &Home to " + p.Capital + " (leave General in command)", Action: "field_camp", Arg: "ride_home"},
-			Widget{Kind: WidgetButton, Label: "Sound the Re&call (bring the whole host home)", Action: "field_camp", Arg: "recall"},
+			Widget{
+				Kind:   WidgetButton,
+				Label:  ternaryStr(a.armedAction == "field_camp:ride_home", "CONFIRM RIDE &HOME to "+p.Capital, "Ride &Home to "+p.Capital+" (leave General in command)"),
+				Tone:   ternaryStr(a.armedAction == "field_camp:ride_home", "bad", ""),
+				Action: "field_camp",
+				Arg:    "ride_home",
+			},
+			Widget{
+				Kind:   WidgetButton,
+				Label:  ternaryStr(a.armedAction == "field_camp:recall", "CONFIRM SOUND RE&CALL (Abandon Campaign)", "Sound the Re&call (bring the whole host home)"),
+				Tone:   ternaryStr(a.armedAction == "field_camp:recall", "bad", ""),
+				Action: "field_camp",
+				Arg:    "recall",
+			},
 		)
 	} else {
 		sc.Widgets = append(sc.Widgets, Widget{
@@ -1996,6 +2179,39 @@ func (a *App) buildPromptScreen(sc Screen) Screen {
 	}
 	if pr.Description != "" {
 		sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetText, Text: pr.Description})
+	}
+	if pr.Kind == "tactic" && len(pr.PrevReports) > 0 && pr.Me != nil && pr.Enemy != nil {
+		rep := pr.PrevReports[len(pr.PrevReports)-1]
+		playerAtk := !pr.Me.IsDefender
+		myTacID, foeTacID := rep.DefenderTactic, rep.AttackerTactic
+		mySide := "defender"
+		if playerAtk {
+			myTacID, foeTacID = rep.AttackerTactic, rep.DefenderTactic
+			mySide = "attacker"
+		}
+		myTac, foeTac := tacticDisplayName(myTacID), tacticDisplayName(foeTacID)
+		edge := "Momentum: Evenly contested along the line."
+		tone := ""
+		if pr.Enemy.Morale < 22 || pr.Enemy.Troops <= 0 {
+			edge, tone = fmt.Sprintf("%s's line is breaking!", pr.Enemy.Name), "good"
+		} else if pr.Me.Morale < 22 || pr.Me.Troops <= 0 {
+			edge, tone = "Our line is wavering!", "bad"
+		} else if rep.Edge == mySide {
+			edge, tone = "Momentum: Our host holds the upper hand.", "good"
+		} else if rep.Edge != "" && rep.Edge != mySide {
+			edge, tone = fmt.Sprintf("Momentum: %s presses the advantage.", pr.Enemy.Name), "bad"
+		}
+		hdr := fmt.Sprintf("Field Dispatch — Round %d", rep.RoundNum)
+		if rep.CommanderControlledPlayer {
+			hdr += " (General Led)"
+		}
+		body := fmt.Sprintf("Our order: %s | Foe order: %s\n%s\n%s", myTac, foeTac, rep.Narrative, edge)
+		sc.Widgets = append(sc.Widgets, Widget{
+			Kind:  WidgetAlert,
+			Tone:  tone,
+			Label: hdr,
+			Text:  strings.TrimSpace(body),
+		})
 	}
 	if pr.Chart != nil {
 		sc.Widgets = append(sc.Widgets, Widget{
@@ -2198,7 +2414,17 @@ func (a *App) buildSummaryScreen(sc Screen) Screen {
 	if sum.Story != nil {
 		st := sum.Story
 		sc.Subtitle = st.Headline
-		if st.Climate != "" {
+		if len(st.Announcements) > 0 {
+			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetGroup, Label: "Major Announcements"})
+			for _, ann := range st.Announcements {
+				sc.Widgets = append(sc.Widgets, Widget{
+					Kind:  WidgetAlert,
+					Tone:  ann.Tone,
+					Label: ann.Title,
+					Text:  ann.Text,
+				})
+			}
+		} else if st.Climate != "" {
 			sc.Widgets = append(sc.Widgets, Widget{Kind: WidgetAlert, Tone: "warn", Label: "Climate Shift", Text: st.Climate})
 		}
 		if len(st.Deltas) > 0 {
@@ -2444,6 +2670,40 @@ func (a *App) buildOverlay(sc Screen) Screen {
 			Widget{Kind: WidgetButton, Label: "&Save Chronicle", Action: "save_copy"},
 		)
 
+	case "end_year_warn":
+		yr := 0
+		if a.state.WorldMeta != nil {
+			yr = a.state.WorldMeta.Year
+		}
+		sc.Title = fmt.Sprintf("Before the Council Rises — Year %d", yr)
+		sc.Subtitle = "Your advisors warn of urgent matters before the year ends."
+		sc.BackLabel = "&Stay in Council"
+		sc.PrimaryLabel = "&End the Year Anyway"
+		sc.PrimaryAction = "confirm_end_year"
+		sc.PrimaryDefault = false
+		for i, w := range a.state.EndYearWarnings {
+			sc.Widgets = append(sc.Widgets, Widget{
+				Kind:  WidgetAlert,
+				Tone:  w.Tone,
+				Label: w.Title,
+				Text:  w.Text,
+			})
+			if w.Door != "" {
+				lbl := w.ActionLabel
+				if lbl == "" {
+					lbl = "Attend to this"
+				}
+				sc.Widgets = append(sc.Widgets, Widget{
+					Kind:      WidgetButton,
+					Label:     fmt.Sprintf("&%d. %s", i+1, lbl),
+					Tone:      w.Tone,
+					Action:    "door",
+					Arg:       w.Door,
+					Secondary: w.Page,
+				})
+			}
+		}
+
 	case "help":
 		sc.Title = "Keyboard & Screen-Reader Guide"
 		sc.Subtitle = "Kalyria Native Desktop Edition"
@@ -2461,6 +2721,60 @@ func (a *App) buildOverlay(sc Screen) Screen {
 		})
 	}
 	return sc
+}
+
+func (a *App) buildBattleDispatchScreen(sc Screen, d web.BattleDispatchDTO) Screen {
+	sc.Title = d.Title
+	sc.Subtitle = fmt.Sprintf("Field Dispatch — %s (%d %s)", d.Terrain, d.RoundsFought, game.Pluralize(d.RoundsFought, "round", "rounds"))
+	sc.ShowMap = false
+	sc.PictureSVG, sc.PictureAlt = a.currentPicture(d.PictureKey)
+	sc.PrimaryLabel = "&Continue"
+	sc.PrimaryAction = "next_dispatch"
+	sc.PrimaryDefault = true
+
+	tone := "warn"
+	switch d.Outcome {
+	case "won":
+		tone = "good"
+	case "lost":
+		tone = "bad"
+	}
+	sc.Widgets = append(sc.Widgets, Widget{
+		Kind:  WidgetAlert,
+		Tone:  tone,
+		Label: d.Title,
+		Text:  d.Summary,
+	})
+	if d.NavalReport != "" {
+		sc.Widgets = append(sc.Widgets, Widget{
+			Kind:  WidgetAlert,
+			Tone:  "warn",
+			Label: "Naval Engagement",
+			Text:  d.NavalReport,
+		})
+	}
+	if d.Chart != nil {
+		sc.Widgets = append(sc.Widgets, Widget{
+			Kind:  WidgetReadOnlyBox,
+			Label: "Field Tally & Morale",
+			Text:  formatBattleChart(d.Chart),
+		})
+	}
+	return sc
+}
+
+func tacticDisplayName(id string) string {
+	if meta, ok := game.Tactics[id]; ok && meta.Name != "" {
+		return meta.Name
+	}
+	return id
+}
+
+func ternaryStr(cond bool, a, b string) string {
+	if cond {
+		return a
+	}
+	return b
 }
 
 // ---------------------------------------------------------------------------

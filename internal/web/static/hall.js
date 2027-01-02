@@ -26,7 +26,9 @@
     if (wars.length) envoys = `At war with ${list(wars)}`;
     else if (allies.length) envoys = `Allied with ${list(allies)}`;
     else if (trade.length) envoys = `Trading with ${list(trade)}`;
-    const temple = `The priests are ${words.mood(p.priesthood_satisfaction)}`;
+    let temple = `The priests are ${words.mood(p.priesthood_satisfaction)}`;
+    if (p.pending_request && !p.pending_request.accepted) temple = "Petition awaiting reply!";
+    else if (p.pending_request && p.pending_request.accepted) temple = `Sworn mandate (${p.pending_request.years_left}y left)`;
     return { steward, scholars, marshal, envoys, temple };
   }
 
@@ -67,7 +69,32 @@
   };
 
   actions.briefAll = () => { state.briefAll = true; render(); };
-  actions.endYear = () => post("end-year");
+  actions.endYear = () => {
+    const warns = state.ui?.end_year_warnings || [];
+    if (warns.length > 0) {
+      state.overlay = "end_year_warn";
+      state.overlayParent = null;
+      state.armed = null;
+      render();
+      return;
+    }
+    post("end-year");
+  };
+  actions.confirmEndYear = () => {
+    state.overlay = null;
+    state.overlayParent = null;
+    state.armed = null;
+    post("end-year");
+  };
+  actions.warnJump = (d) => {
+    state.overlay = null;
+    state.overlayParent = null;
+    state.armed = null;
+    state.door = d.a || null;
+    state.sub = d.b || null;
+    if (state.ui) state.ui.feedback = null;
+    render();
+  };
 
   // ---------- Overview ----------
   const land = (v) => words.soil(v);
@@ -246,9 +273,27 @@
     });
   }
 
+  function endYearWarn(ui) {
+    const warns = ui.end_year_warnings || [];
+    const key = keys();
+    const rows = warns.map((w) => {
+      const btn = w.door
+        ? `<div class="btn-row" style="margin-top:6px"><button type="button" class="btn" data-act="warnJump" data-a="${esc(w.door)}" data-b="${esc(w.page || "")}" data-key="${esc(key())}">${esc(w.action_label || "Attend to this")}</button></div>`
+        : "";
+      return `<div class="said ${esc(w.tone || "warn")}"><p><strong>${esc(w.title)}.</strong> ${esc(w.text)}</p>${btn}</div>`;
+    }).join("");
+    return page({
+      cls: "narrow", dialog: "Warnings before ending the year",
+      head: `<h1>Before the council rises</h1><p class="who">Your advisors urge caution before year ${ui.world_meta?.year || ""} ends:</p>`,
+      body: `<div class="warn-stack">${rows}</div>`,
+      foot: `<button type="button" class="btn back" data-act="closeOverlay">Stay in council<kbd aria-hidden="true">Esc</kbd></button><span class="spacer"></span>
+        <button type="button" class="btn danger" data-act="confirmEndYear" data-primary>End the year anyway<kbd aria-hidden="true">Enter</kbd></button>`,
+    });
+  }
+
   screens.overlay = (ui) => {
     const inner = {
-      chronicle, menu, games: gamesScreen, save: saveScreen, help: helpScreen,
+      chronicle, menu, games: gamesScreen, save: saveScreen, help: helpScreen, end_year_warn: endYearWarn,
     }[state.overlay] || overview;
     return `<div class="overlay" data-act="overlayBackdrop">${inner(ui)}</div>`;
   };

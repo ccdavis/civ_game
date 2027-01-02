@@ -5,6 +5,129 @@
 
   const single = (html, cls = "narrow") => ({ mode: "over", html: html.replace('class="page ', `class="page ${cls} `) });
 
+  // Two-step confirmation row for grave field-camp orders (mirrors doors.js sureChoice).
+  function sureChoice(o, armKey) {
+    const armed = state.armed === armKey;
+    return choice({
+      ...o,
+      fid: armKey,
+      label: armed ? `Press again to confirm: ${o.label}` : o.label,
+      act: armed ? o.act : "arm",
+      a: armed ? o.a : armKey,
+      cls: [o.cls, armed ? "armed" : ""].filter(Boolean).join(" "),
+    });
+  }
+
+  // ---------- Classical Hemicycle Sundial (Turning of the Seasons) ----------
+  const SEASONS = [
+    { name: "Spring", stage: "Weather, envoys & foreign courts…", sky: ["#3c83a6", "#64a8c4", "#a9d6df"], hill: "#5a8652", earth: "#9e8856", sun: "#f6d35e", ray: "#fae59b" },
+    { name: "Summer", stage: "Marches, fleets & campaigns…", sky: ["#1f5f99", "#3c84bd", "#7eb9dc"], hill: "#7a8c48", earth: "#c2a15e", sun: "#ffe25c", ray: "#fff0a6" },
+    { name: "Autumn", stage: "Harvest, trade & granaries…", sky: ["#783c24", "#b8632d", "#e3a252"], hill: "#7c5832", earth: "#a57942", sun: "#f5ae42", ray: "#fbd27c" },
+    { name: "Winter", stage: "Temples, laws & year-end reckoning…", sky: ["#121d33", "#1d2e4f", "#2f476e"], hill: "#2c3d52", earth: "#595e66", sun: "#e6e2cf", ray: "#b8c8dc" },
+  ];
+
+  function sunArcPt(step) {
+    const t = step / 11;
+    const ang = Math.PI * (0.90 - 0.80 * t);
+    return [320 + Math.cos(ang) * 238, 148 - Math.sin(ang) * 102];
+  }
+  function shadowPt(step) {
+    const t = step / 11;
+    const ang = Math.PI * (0.14 + 0.72 * t);
+    return [320 + Math.cos(ang) * 98, 212 - Math.sin(ang) * 38];
+  }
+
+  function sundialSVG(step) {
+    const season = Math.min(3, Math.floor(step / 3));
+    const pal = SEASONS[season];
+    const [sx, sy] = sunArcPt(step);
+    const [shX, shY] = shadowPt(step);
+    const dots = Array.from({ length: 12 }, (_, i) => {
+      const [ax, ay] = sunArcPt(i);
+      return `<circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="${i === step ? 3.4 : 2.2}" fill="#efe6ce" opacity="${i <= step ? 0.95 : 0.45}"/>`;
+    }).join("");
+    const rays = Array.from({ length: 12 }, (_, i) => {
+      const a = (i * Math.PI) / 6;
+      const r1 = i % 2 === 1 ? 24 : 29;
+      return `<line x1="${(sx + Math.cos(a) * 18).toFixed(1)}" y1="${(sy + Math.sin(a) * 18).toFixed(1)}" x2="${(sx + Math.cos(a) * r1).toFixed(1)}" y2="${(sy + Math.sin(a) * r1).toFixed(1)}" stroke="${pal.ray}" stroke-width="2.2" stroke-linecap="round"/>`;
+    }).join("");
+    const stars = season === 3
+      ? [[74, 38, 2.2], [132, 54, 1.6], [188, 32, 2.4], [264, 46, 1.8], [348, 34, 2.1], [416, 52, 1.6], [486, 36, 2.3], [554, 48, 1.9], [108, 86, 1.5], [522, 82, 1.7]]
+          .map(([x, y, r]) => `<circle cx="${x}" cy="${y}" r="${r}" fill="#f4f1df"/>`).join("")
+      : "";
+    const ticks = Array.from({ length: 12 }, (_, i) => {
+      const [hx, hy] = shadowPt(i);
+      const dx = 320 - hx, dy = 212 - hy, ln = Math.hypot(dx, dy) || 1;
+      return `<line x1="${hx.toFixed(1)}" y1="${hy.toFixed(1)}" x2="${(hx + (dx / ln) * 7).toFixed(1)}" y2="${(hy + (dy / ln) * 7).toFixed(1)}" stroke="#6b5638" stroke-width="1.6"/>`
+        + `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="2" fill="#3a2d1d"/>`;
+    }).join("");
+    return `<svg class="sundial-svg" viewBox="0 0 640 250" aria-hidden="true">
+      <rect x="0" y="0" width="640" height="58" fill="${pal.sky[0]}"/>
+      <rect x="0" y="58" width="640" height="48" fill="${pal.sky[1]}"/>
+      <rect x="0" y="106" width="640" height="48" fill="${pal.sky[2]}"/>
+      ${stars}
+      ${dots}
+      <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="23" fill="${pal.ray}" opacity="0.45"/>
+      ${rays}
+      <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="15" fill="${pal.sun}" stroke="#4a2e14" stroke-width="1.4"/>
+      <path d="M0 152 Q95 128 190 148 T390 144 T640 150 L640 156 L0 156 Z" fill="${pal.hill}"/>
+      <rect x="0" y="152" width="640" height="98" fill="${pal.earth}"/>
+      <line x1="0" y1="152" x2="640" y2="152" stroke="#d9be7a" stroke-width="2"/>
+      <rect x="134" y="224" width="372" height="16" fill="#d6cbb5" stroke="#4a3a24" stroke-width="1.2"/>
+      <rect x="158" y="212" width="324" height="13" fill="#e8dec8" stroke="#4a3a24" stroke-width="1.2"/>
+      <rect x="188" y="162" width="264" height="52" fill="#efe6d2" stroke="#4a3a24" stroke-width="1.2"/>
+      <path d="M206 212 A114 50 0 0 1 434 212 Z" fill="#f7f1e1" stroke="#4a3a24" stroke-width="1.2"/>
+      <path d="M216 212 A104 44 0 0 1 424 212" fill="none" stroke="#9a7b3c" stroke-width="1.8"/>
+      ${ticks}
+      <polygon points="317,212 324,212 ${(shX + 3).toFixed(1)},${shY.toFixed(1)} ${(shX - 2).toFixed(1)},${shY.toFixed(1)}" fill="#3a3026" opacity="0.55"/>
+      <line x1="320" y1="212" x2="${shX.toFixed(1)}" y2="${shY.toFixed(1)}" stroke="#1e1812" stroke-width="2.8" stroke-linecap="round"/>
+      <polygon points="317,212 320,168 338,212" fill="#b88a32" stroke="#4a2e14" stroke-width="1.2"/>
+      <line x1="320" y1="212" x2="320" y2="168" stroke="#f0cf73" stroke-width="2"/>
+      <rect x="2" y="2" width="636" height="246" fill="none" stroke="#9a7b3c" stroke-width="3"/>
+    </svg>`;
+  }
+
+  function sundialInner(sd) {
+    const season = Math.min(3, Math.floor(sd.step / 3));
+    const pal = SEASONS[season];
+    const atEnd = sd.step >= sd.lastStep && sd.interruptNote;
+    const stageText = atEnd ? sd.interruptNote : pal.stage;
+    const strip = SEASONS.map((s, i) => `<span class="season-pill${i === season ? " active" : i < season ? " passed" : ""}">${s.name}</span>`).join("");
+    return `
+      <div class="sundial-stage" data-act="skipSundial">
+        ${sundialSVG(sd.step)}
+        <div class="season-strip" aria-hidden="true">${strip}</div>
+        <p class="sundial-caption"><strong>Year ${sd.year} — ${pal.name}</strong> · ${esc(stageText)}</p>
+      </div>`;
+  }
+
+  screens.sundial = (ui, sd) => single(page({
+    cls: "sundial-page",
+    head: `<p class="chron-year">The turning of the year</p><h1 class="headline">Year ${sd.year}</h1>`,
+    body: `<div id="sundial-host">${sundialInner(sd)}</div>`,
+    foot: `<span class="soft">Click or press Space to continue immediately.</span><span class="spacer"></span><button type="button" class="btn primary" data-act="skipSundial" data-primary>Skip<kbd aria-hidden="true">Space</kbd></button>`,
+  }));
+
+  screens.updateSundial = (sd) => {
+    const host = document.getElementById("sundial-host");
+    if (host) host.innerHTML = sundialInner(sd);
+  };
+
+  // ---------- Immediate Battle Aftermath Dispatch ----------
+  screens.battleDispatch = (ui, d) => {
+    const tone = d.outcome === "won" ? "good" : d.outcome === "lost" ? "bad" : "warn";
+    return single(page({
+      cls: `dispatch-page dispatch-${esc(d.outcome)}`,
+      head: `<p class="chron-year">Field dispatch · ${esc(d.terrain || "the field")} (${d.rounds_fought} ${d.rounds_fought === 1 ? "round" : "rounds"})</p><h1 class="headline t-${tone}">${esc(d.title)}</h1>`,
+      body: `
+        ${d.picture_key ? frieze(d.picture_key, "set first") : ""}
+        ${battleChart(d.chart, { title: false })}
+        <div class="said ${tone}">${esc(d.summary)}</div>
+        ${d.naval_report ? `<div class="said warn">${esc(d.naval_report)}</div>` : ""}`,
+      foot: `<span class="spacer"></span><button type="button" class="btn primary" data-act="nextDispatch" data-primary>Continue<kbd aria-hidden="true">Enter</kbd></button>`,
+    }));
+  };
+
   // ---------- Field camp ----------
   screens.fieldCamp = (ui) => {
     const p = ui.player;
@@ -30,8 +153,8 @@
       <div class="form-line"><span aria-hidden="true">Provisions</span><span class="seg" role="group" aria-label="Provisions"><button type="button" class="btn ${supMode === "depot" ? "on" : ""}" aria-pressed="${supMode === "depot" ? "true" : "false"}" data-act="campSupply" data-a="${esc(camp.id)}:depot">Supply from home</button><button type="button" class="btn ${supMode === "forage" ? "on" : ""}" aria-pressed="${supMode === "forage" ? "true" : "false"}" data-act="campSupply" data-a="${esc(camp.id)}:forage">Live off the land</button></span></div>
       <div role="list" class="choices">
         ${choice({ key: key(), label: "Stay with the army", note: "Command it yourself this year.", act: "fieldCamp", a: "stay", cls: "opt" })}
-        ${choice({ key: key(), label: "Ride home", note: `Leave the army to Gen. ${camp.general_name}.`, act: "fieldCamp", a: "ride_home", cls: "opt" })}
-        ${choice({ key: key(), label: "Bring the whole army home", note: "Give up the campaign.", act: "fieldCamp", a: "recall", cls: "opt" })}
+        ${sureChoice({ key: key(), label: "Ride home", note: `Hand command to Gen. ${camp.general_name} and ride for ${p.capital}.`, act: "fieldCamp", a: "ride_home", cls: "opt" }, "fieldCamp:ride_home")}
+        ${sureChoice({ key: key(), label: "Bring the whole army home", note: "Abandon the campaign and march home.", act: "fieldCamp", a: "recall", cls: "opt" }, "fieldCamp:recall")}
       </div>` : `
       ${letter}
       <p class="sentence">You are on the road back to ${esc(p.capital)}. ${esc(K.titled(p.deputy))} governs until you arrive.</p>
@@ -152,6 +275,39 @@
     return bits.length || awayText ? `<p class="soft">${bits.length ? `${esc(name)}: ${esc(bits.join("; "))}.` : ""}${awayText}</p>` : "";
   }
 
+  // Round-by-round Field Dispatch shown between battle rounds (mirrors PC/Amiga/Atari GuiCbRoundReport).
+  const tacticNames = {
+    phalanx_push: "Advance Heavy Line",
+    flank_cavalry: "Flanking Cavalry",
+    skirmish_harass: "Skirmish & Volley",
+    shield_wall: "Defensive Shield Wall",
+    feigned_retreat: "Feigned Retreat",
+    orderly_withdraw: "Orderly Withdrawal",
+    irregular_ambush: "Terrain Ambush",
+    chariot_shock: "Chariot Shock",
+  };
+  function roundDispatch(pr) {
+    const reps = pr.prev_reports || [];
+    if (!reps.length || !pr.me || !pr.enemy) return "";
+    const rep = reps[reps.length - 1];
+    const playerAtk = !pr.me.IsDefender;
+    const myTac = tacticNames[playerAtk ? rep.AttackerTactic : rep.DefenderTactic] || (playerAtk ? rep.AttackerTactic : rep.DefenderTactic);
+    const foeTac = tacticNames[playerAtk ? rep.DefenderTactic : rep.AttackerTactic] || (playerAtk ? rep.DefenderTactic : rep.AttackerTactic);
+    const mySide = playerAtk ? "attacker" : "defender";
+    let edge = "Evenly contested along the line.";
+    let tone = "";
+    if (pr.enemy.Morale < 22 || pr.enemy.Troops <= 0) { edge = `${pr.enemy.Name}'s line is breaking!`; tone = "good"; }
+    else if (pr.me.Morale < 22 || pr.me.Troops <= 0) { edge = "Our line is wavering!"; tone = "bad"; }
+    else if (rep.Edge === mySide) { edge = "Our host holds the momentum."; tone = "good"; }
+    else if (rep.Edge && rep.Edge !== mySide) { edge = `${pr.enemy.Name} presses the advantage.`; tone = "bad"; }
+    const genTag = rep.CommanderControlledPlayer ? " (general led)" : "";
+    return `<div class="field-dispatch said ${tone}">
+      <div class="dispatch-meta"><strong>Field dispatch — Round ${rep.RoundNum}${genTag}:</strong> Our order: <em>${esc(myTac)}</em> · Foe order: <em>${esc(foeTac)}</em></div>
+      ${rep.Narrative ? `<p>${esc(rep.Narrative)}</p>` : ""}
+      <div class="dispatch-edge">${esc(edge)}</div>
+    </div>`;
+  }
+
   function battle(ui, pr) {
     const key = keys();
     const me = pr.me;
@@ -166,6 +322,7 @@
       body: `
         ${pr.round_num === 1 ? (pr.alerts || []).map((a) => `<div class="said bad">${esc(a)}</div>`).join("") : ""}
         ${pr.round_num === 1 && sea ? `<div class="said warn">${esc(sea.replace(/^NAVAL CLASH:\s*/, "At sea: "))}</div>` : ""}
+        ${roundDispatch(pr)}
         ${battleChart(pr.chart, { title: !first })}
         ${makeup(me, "Our army", first, first ? pr.away_troops || 0 : 0)}
         ${makeup(foe, foe.Name, first)}
@@ -238,10 +395,16 @@
     const over = ui.world_meta.game_over || !ui.player.alive;
     const deltas = (st.deltas || []).length ? `<ul class="deltas" aria-label="How the realm changed this year">${st.deltas.map((d) => `
       <li class="delta"><span class="what">${esc(d.label)}</span> <span class="${d.tone === "bad" ? "t-bad" : d.tone === "good" ? "t-good" : ""}">${esc(d.before)} to ${esc(d.after)}</span></li>`).join("")}</ul>` : "";
+    const heralds = (st.announcements || []).length
+      ? `<div class="heralds" aria-label="Major events this year">${st.announcements.map((a) => `
+          <div class="herald ${esc(a.tone || "warn")}">
+            <div class="herald-title">${esc(a.title)}</div>
+            <div class="herald-text">${esc(a.text)}</div>
+          </div>`).join("")}</div>` : "";
 
     const html = page({
           head: `<p class="chron-year">The chronicle of year ${s ? s.year : ""}</p><h1 class="headline">${esc(st.headline)}</h1>${st.climate ? `<p class="soft">${esc(st.climate)}</p>` : ""}`,
-          body: `${at === 0 ? deltas : ""}${pages[at].html}`,
+          body: `${at === 0 ? heralds + deltas : ""}${pages[at].html}`,
           foot: `
             ${at > 0 ? `<button type="button" class="btn back" data-act="chapter" data-a="${at - 1}">Back</button>` : ""}
             <span class="spacer"></span>

@@ -714,3 +714,99 @@ details li { margin-bottom: 3px; }
 .keys-table th[scope="row"] { white-space: nowrap; font-weight: bold; padding-right: 20px; vertical-align: top; }
 .keys-table td { vertical-align: top; }
 body.no-bar .overlay { inset: 0; }
+
+/* ---------- Classical Hemicycle Sundial (Between-Years Scene) ---------- */
+
+.sundial-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.sundial-svg {
+  width: 100%;
+  max-width: 640px;
+  height: auto;
+  display: block;
+  border: 1px solid var(--bronze);
+  border-radius: 2px;
+  background: var(--sea);
+}
+.season-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.season-pill {
+  font-size: 0.88em;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 10px;
+  border: 1px solid var(--stone-deep);
+  border-radius: 2px;
+  color: var(--ink-soft);
+}
+.season-pill.passed {
+  background: var(--stone-shade);
+  border-color: var(--bronze);
+  color: var(--ink);
+}
+.season-pill.active {
+  background: var(--tyrian);
+  border-color: var(--tyrian-deep);
+  color: #f6eedb;
+  font-weight: bold;
+}
+.sundial-caption {
+  text-align: center;
+  font-size: 1.05em;
+  color: var(--ink);
+}
+
+/* ---------- Event Herald Cards, Field Dispatches & Warnings ---------- */
+
+.heralds {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: none;
+}
+.herald {
+  padding: 7px 12px;
+  background: var(--stone-shade);
+  border: 1px solid var(--bronze);
+  border-left: 4px solid var(--warn);
+  border-radius: 2px;
+}
+.herald.good { border-left-color: var(--good); background: #e8ebd8; }
+.herald.bad { border-left-color: var(--bad); background: #f2dfd8; }
+.herald.warn { border-left-color: var(--warn); background: #f1e6cc; }
+.herald-title {
+  font-size: 0.86em;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  font-weight: bold;
+  color: var(--ink);
+}
+.herald.good .herald-title { color: var(--good); }
+.herald.bad .herald-title { color: var(--bad); }
+.herald.warn .herald-title { color: var(--warn); }
+.herald-text { margin-top: 2px; }
+
+.field-dispatch {
+  background: var(--stone-shade);
+  padding: 6px 12px;
+  border-radius: 2px;
+  font-size: 0.94em;
+  flex: none;
+}
+.field-dispatch .dispatch-meta { color: var(--ink); margin-bottom: 2px; }
+.field-dispatch .dispatch-edge { font-style: italic; color: var(--ink-soft); margin-top: 2px; }
+
+.warn-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}

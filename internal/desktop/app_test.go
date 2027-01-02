@@ -440,3 +440,92 @@ func TestDesktopEngineContractsAndAlerts(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopSundialWarningsAndDispatches(t *testing.T) {
+	seed := int64(5)
+	app, err := NewApp(t.TempDir(), "", &seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.SetInteractive(true)
+	app.Dispatch("setup_nation", "orestia", "")
+	app.Dispatch("start_game", "", "")
+
+	// 1. Sundial scene renders and rasterizes cleanly across all 4 seasons.
+	for season := range 4 {
+		sc := app.SundialScreen(1, season, season*3+1, "")
+		assertScreenAccessible(t, fmt.Sprintf("sundial/%d", season), sc)
+		assertNoDuplicateMnemonics(t, fmt.Sprintf("sundial/%d", season), sc)
+		img, err := sc.PictureImage(420, 220)
+		if err != nil || img == nil || img.Bounds().Dx() != 420 {
+			t.Fatalf("sundial season %d rasterize failed: img=%v err=%v", season, img, err)
+		}
+	}
+
+	// 2. Pre-end-year warning intercepts end_year when a critical crisis exists.
+	app.World().Nations["orestia"].General.Loyalty = 20
+	app.Refresh()
+	app.Dispatch("end_year", "", "")
+	scWarn := app.Screen()
+	if !strings.Contains(scWarn.Title, "Before the Council Rises") {
+		t.Fatalf("expected pre-end-year warning overlay, got screen %q", scWarn.Title)
+	}
+	assertScreenAccessible(t, "end_year_warn", scWarn)
+	assertNoDuplicateMnemonics(t, "end_year_warn", scWarn)
+
+	// Dismiss back to council, restore loyalty, launch battle led by ruler, and verify round dispatch + battle aftermath dispatch.
+	app.Dispatch("back", "", "")
+	app.World().Nations["orestia"].General.Loyalty = 85
+	app.Refresh()
+	if st := app.Session.LaunchCampaign("kratos", "conquer_border", 5000, 0, true, "", false); !st.Feedback.OK {
+		t.Fatalf("launch failed: %s", st.Feedback.Message)
+	}
+	app.Refresh()
+	app.Dispatch("confirm_end_year", "", "")
+
+	sawRoundDispatch := false
+	sawBattleAftermath := false
+	for guard := 0; guard < 40; guard++ {
+		if app.HasPendingDispatch() {
+			scDisp := app.Screen()
+			assertScreenAccessible(t, "battle_dispatch", scDisp)
+			assertNoDuplicateMnemonics(t, "battle_dispatch", scDisp)
+			sawBattleAftermath = true
+			app.Dispatch("next_dispatch", "", "")
+			continue
+		}
+		if app.State().Phase != "prompt" {
+			break
+		}
+		pr := app.State().PendingPrompt
+		if pr.Kind == "tactic" && pr.RoundNum >= 2 {
+			scTac := app.Screen()
+			for _, w := range scTac.Widgets {
+				if w.Kind == WidgetAlert && strings.Contains(w.Label, "Field Dispatch") {
+					sawRoundDispatch = true
+				}
+			}
+		}
+		switch pr.Kind {
+		case "tactic":
+			app.Dispatch("prompt_tactic", pr.AdvisedTactic, "")
+		case "militia":
+			app.Dispatch("prompt_militia", "0", "")
+		default:
+			app.Dispatch("prompt_bool", "false", "")
+		}
+	}
+	if app.HasPendingDispatch() {
+		scDisp := app.Screen()
+		assertScreenAccessible(t, "battle_dispatch_end", scDisp)
+		assertNoDuplicateMnemonics(t, "battle_dispatch_end", scDisp)
+		sawBattleAftermath = true
+		app.Dispatch("next_dispatch", "", "")
+	}
+	if !sawRoundDispatch {
+		t.Errorf("expected round-by-round Field Dispatch alert on Round 2+ of tactic prompt")
+	}
+	if !sawBattleAftermath {
+		t.Errorf("expected immediate Battle Dispatch aftermath screen after player-commanded battle")
+	}
+}

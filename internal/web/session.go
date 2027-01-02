@@ -26,11 +26,17 @@ type promptReply struct {
 	Aborted   bool
 }
 
+type battleDispatchEntry struct {
+	dto BattleDispatchDTO
+	pic art.Picture
+}
+
 type activeSim struct {
-	promptCh chan *PromptPayload
-	replyCh  chan promptReply
-	doneCh   chan game.YearSummary
-	failed   bool // the engine broke down; set before doneCh is sent on
+	promptCh   chan *PromptPayload
+	replyCh    chan promptReply
+	doneCh     chan game.YearSummary
+	dispatches []battleDispatchEntry
+	failed     bool // the engine broke down; set before doneCh is sent on
 }
 
 // GameSession manages a single interactive Kalyria web game session safely across HTTP calls.
@@ -50,10 +56,11 @@ type GameSession struct {
 	Feedback     *Feedback
 	MapVersion   int
 
-	yearStart *chronicle.YearStart
-	pictures  map[string]art.Picture // what buildStateLocked last offered, by name
-	sim       *activeSim
-	broken    bool // the engine broke down in mid-year, so the world can no longer be trusted
+	yearStart        *chronicle.YearStart
+	pictures         map[string]art.Picture // what buildStateLocked last offered, by name
+	recentDispatches []battleDispatchEntry
+	sim              *activeSim
+	broken           bool // the engine broke down in mid-year, so the world can no longer be trusted
 }
 
 // NewGameSession initializes a web game session, optionally pre-loading a save file.
@@ -107,6 +114,7 @@ func (s *GameSession) attachWorld(w *game.WorldState, msg string) {
 	s.World = w
 	s.LastSummary = nil
 	s.DeputyReport = nil
+	s.recentDispatches = nil
 	s.MapVersion++
 	if msg != "" {
 		s.Feedback = &Feedback{OK: true, Message: msg}
@@ -212,8 +220,15 @@ func (s *GameSession) buildStateLocked(includeCatalogs bool) UIState {
 	switch s.Phase {
 	case "council":
 		st.Briefing = chronicle.Briefing(w, p)
+		st.EndYearWarnings = chronicle.EndYearWarnings(w, p)
 	case "gameover":
 		st.Epitaph = chronicle.BuildEpitaph(w, p)
+	}
+	if len(s.recentDispatches) > 0 {
+		st.BattleDispatches = make([]BattleDispatchDTO, len(s.recentDispatches))
+		for i, d := range s.recentDispatches {
+			st.BattleDispatches[i] = d.dto
+		}
 	}
 	return st
 }
@@ -246,6 +261,13 @@ func (s *GameSession) hangPictures(w *game.WorldState, p *game.Nation) map[strin
 	}
 	if s.Pending != nil && s.Pending.picture != nil {
 		s.pictures["prompt"] = s.Pending.picture
+	}
+	for i, d := range s.recentDispatches {
+		if d.pic != nil {
+			key := fmt.Sprintf("dispatch-%d", i)
+			s.pictures[key] = d.pic
+			s.recentDispatches[i].dto.PictureKey = key
+		}
 	}
 	if s.LastSummary != nil {
 		told := 0
@@ -863,6 +885,8 @@ func (s *GameSession) endYearLocked() UIState {
 	var battleAlerts []string
 	var battleBrief []string
 	var lastBattle *chronicle.BattleChart
+	var playerCommandedBattle bool
+	s.recentDispatches = nil
 
 	askPrompt := func(payload *PromptPayload) promptReply {
 		if len(battleAlerts) > 0 {
@@ -911,6 +935,7 @@ func (s *GameSession) endYearLocked() UIState {
 			rep := askPrompt(&PromptPayload{
 				picture:      art.OfMarch(w, attackerID),
 				Kind:         "transit",
+				Season:       "spring",
 				Title:        "A petition for military passage",
 				Description:  desc,
 				AttackerName: atk.ShortName,
@@ -929,6 +954,7 @@ func (s *GameSession) endYearLocked() UIState {
 			rep := askPrompt(&PromptPayload{
 				picture:      art.OfEnvoys(w, pr.FromID),
 				Kind:         "envoy",
+				Season:       "spring",
 				EnvoyKind:    pr.Kind,
 				Title:        pr.Title,
 				Description:  pr.Text,
@@ -945,8 +971,52 @@ func (s *GameSession) endYearLocked() UIState {
 			// Nothing said about an earlier battle carries over into this one.
 			battleAlerts = nil
 			battleBrief = nil
+			playerCommandedBattle = false
 		},
-		BattleEnd: func(br game.BattleResult) { lastBattle = chronicle.ResultChart(w, p.ID, br) },
+		BattleEnd: func(br game.BattleResult) {
+			lastBattle = chronicle.ResultChart(w, p.ID, br)
+			if !playerCommandedBattle {
+				return
+			}
+			playerAtk := br.AttackerID == p.ID
+			won := (playerAtk && br.WinnerSide == "attacker") || (!playerAtk && br.WinnerSide == "defender")
+			outcome := "draw"
+			title := "Stalemate on the Field"
+			if br.WinnerSide != "draw" && br.WinnerSide != "" {
+				if won {
+					outcome = "won"
+					if br.OverwhelmingVictory {
+						title = "Overwhelming Victory on the Field!"
+					} else {
+						title = "Victory on the Field!"
+					}
+				} else {
+					outcome = "lost"
+					if br.OverwhelmingVictory {
+						title = "Crushing Defeat on the Field"
+					} else {
+						title = "Defeat on the Field"
+					}
+				}
+			}
+			var pic art.Picture
+			if b, ok := art.OfResult(w, br); ok {
+				pic = b
+			}
+			sim.dispatches = append(sim.dispatches, battleDispatchEntry{
+				dto: BattleDispatchDTO{
+					Title:        title,
+					Outcome:      outcome,
+					Overwhelming: br.OverwhelmingVictory,
+					Summary:      chronicle.CleanNote(br.Summary),
+					NavalReport:  chronicle.CleanNote(br.NavalReport),
+					RoundsFought: br.RoundsFought,
+					Terrain:      chronicle.TerrainPhrase(br.Terrain),
+					Chart:        lastBattle,
+				},
+				pic: pic,
+			})
+		},
 		BattleAnnounce: func(ev game.BattleEvent, camp *game.Campaign) {
 			if ev.FifthColumn != "" {
 				// Called a second time, just before the battle, when traitors inside the walls have acted.
@@ -994,6 +1064,7 @@ func (s *GameSession) endYearLocked() UIState {
 			rep := askPrompt(&PromptPayload{
 				picture:         art.OfThreat(w, ev),
 				Kind:            "militia",
+				Season:          "summer",
 				Title:           "Call out the militia?",
 				Description:     desc,
 				AttackerName:    atk.ShortName,
@@ -1043,6 +1114,7 @@ func (s *GameSession) endYearLocked() UIState {
 			rep := askPrompt(&PromptPayload{
 				picture:        art.OfThreat(w, ev),
 				Kind:           "visit",
+				Season:         "summer",
 				Title:          title,
 				Description:    desc,
 				IsSurprise:     ev.IsSurpriseAttack,
@@ -1075,9 +1147,11 @@ func (s *GameSession) endYearLocked() UIState {
 			if me.Fortifications > 0 || me.MilitiaTroops > 0 {
 				away = awayTroops()
 			}
+			playerCommandedBattle = true
 			rep := askPrompt(&PromptPayload{
 				picture:        art.OfRound(w, me, enemy, terrain, lastRound(prevReports), !me.IsDefender, me.Fortifications == 0 && enemy.Fortifications == 0),
 				Kind:           "tactic",
+				Season:         "summer",
 				Chart:          chronicle.RoundChart(me, enemy, prevReports),
 				AwayTroops:     away,
 				Title:          fmt.Sprintf("Battle %s, round %d", chronicle.TerrainPhrase(terrain), roundNum),
@@ -1099,9 +1173,12 @@ func (s *GameSession) endYearLocked() UIState {
 		},
 		PostVisitStay: func(camp *game.Campaign) bool {
 			dfn := w.Nations[camp.DefenderID]
+			// PostVisitStay already displays lastBattle chart & outcome, so avoid a redundant dispatch card.
+			sim.dispatches = nil
 			rep := askPrompt(&PromptPayload{
 				picture:     art.OfCamp(w, camp),
 				Kind:        "post_visit",
+				Season:      "summer",
 				Chart:       lastBattle,
 				Title:       "The battle is over",
 				Description: fmt.Sprintf("The season's fighting against %s is over. You may winter in camp with the army, leaving %s to govern %s, or take the road home.", dfn.ShortName, p.Deputy.Titled(), p.Capital),
@@ -1141,6 +1218,7 @@ func (s *GameSession) RespondPrompt(boolVal bool, intVal int, strVal string) UIS
 		return s.buildStateLocked(false)
 	}
 	s.Pending = nil
+	s.recentDispatches = nil
 	sim.replyCh <- promptReply{
 		BoolVal:   boolVal,
 		IntVal:    intVal,
@@ -1154,10 +1232,14 @@ func (s *GameSession) RespondPrompt(boolVal bool, intVal int, strVal string) UIS
 func (s *GameSession) waitForSimStepLocked(sim *activeSim) UIState {
 	select {
 	case prompt := <-sim.promptCh:
+		s.recentDispatches = sim.dispatches
+		sim.dispatches = nil
 		s.Pending = prompt
 		s.Phase = "prompt"
 		return s.buildStateLocked(false)
 	case summary := <-sim.doneCh:
+		s.recentDispatches = sim.dispatches
+		sim.dispatches = nil
 		s.sim = nil
 		s.Pending = nil
 		if sim.failed {
@@ -1192,6 +1274,7 @@ func (s *GameSession) ContinueAfterSummary() UIState {
 		return s.buildStateLocked(true)
 	}
 	s.LastSummary = nil
+	s.recentDispatches = nil
 	s.Feedback = nil
 	s.enterTurnPhaseLocked()
 	return s.buildStateLocked(false)

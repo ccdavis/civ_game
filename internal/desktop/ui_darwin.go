@@ -13,7 +13,9 @@ import (
 	"structs"
 	"unsafe"
 
+	"kalyria/internal/art"
 	"kalyria/internal/game"
+	"kalyria/internal/web"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
@@ -94,6 +96,13 @@ type macBinding struct {
 	view      objc.ID
 }
 
+type macSundialPlan struct {
+	year          int
+	fromSeason    int
+	toSeason      int
+	interruptNote string
+}
+
 type macUI struct {
 	app *App
 
@@ -138,6 +147,16 @@ type macUI struct {
 	lastRightW  float64
 	rebuilding  bool
 	skipConfirm bool
+
+	// Classical hemicycle sundial interlude state
+	sundialActive   bool
+	sundialYear     int
+	sundialStep     int
+	sundialLastStep int
+	sundialNote     string
+	sundialTimer    objc.ID
+	seasonReached   int
+	pendingSundial  *macSundialPlan
 }
 
 var activeMacUI *macUI
@@ -156,10 +175,13 @@ func Run(app *App) error {
 	pool := allocInit("NSAutoreleasePool")
 	defer pool.Send(sel("drain"))
 
+	app.SetInteractive(true)
+
 	m := &macUI{
-		app:        app,
-		byTag:      make(map[int64]macBinding),
-		textByView: make(map[objc.ID]macBinding),
+		app:           app,
+		byTag:         make(map[int64]macBinding),
+		textByView:    make(map[objc.ID]macBinding),
+		seasonReached: -1,
 	}
 	activeMacUI = m
 
@@ -252,6 +274,14 @@ func registerMacClasses() (flippedCls, mapCls, ctrlCls objc.Class, err error) {
 					},
 				},
 				{
+					Cmd: sel("onSundialTick:"),
+					Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
+						if activeMacUI != nil {
+							activeMacUI.onSundialTick()
+						}
+					},
+				},
+				{
 					Cmd: sel("controlTextDidChange:"),
 					Fn: func(_ objc.ID, _ objc.SEL, notif objc.ID) {
 						if activeMacUI != nil {
@@ -273,7 +303,11 @@ func registerMacClasses() (flippedCls, mapCls, ctrlCls objc.Class, err error) {
 						if activeMacUI == nil {
 							return true
 						}
-						return activeMacUI.confirmDiscardUnsaved("Exit Kalyria", "You have unsaved progress in this chronicle. Exit without saving?")
+						ok := activeMacUI.confirmDiscardUnsaved("Exit Kalyria", "You have unsaved progress in this chronicle. Exit without saving?")
+						if ok {
+							activeMacUI.stopSundial()
+						}
+						return ok
 					},
 				},
 				{
@@ -532,10 +566,10 @@ func (m *macUI) computeMapCacheKey(mw, mh int) string {
 }
 
 func (m *macUI) updateMenuStates() {
-	inGame := m.screen.InGame
-	inCouncil := m.app.State().Phase == "council"
+	inGame := m.screen.InGame && !m.sundialActive
+	inCouncil := m.app.State().Phase == "council" && !m.sundialActive
 	if m.menuSaveCopy != 0 {
-		m.menuSaveCopy.Send(sel("setEnabled:"), m.screen.CanSave)
+		m.menuSaveCopy.Send(sel("setEnabled:"), m.screen.CanSave && !m.sundialActive)
 	}
 	if m.menuOverview != 0 {
 		m.menuOverview.Send(sel("setEnabled:"), inGame)
@@ -563,7 +597,16 @@ func (m *macUI) rebuildScreen() {
 		prevScrollY = objc.Send[nsRect](clip, sel("bounds")).Origin.Y
 	}
 
-	m.screen = m.app.Screen()
+	if m.sundialActive {
+		season := min(3, m.sundialStep/3)
+		stage := art.SeasonStage[season]
+		if m.sundialStep >= m.sundialLastStep && m.sundialNote != "" {
+			stage = m.sundialNote
+		}
+		m.screen = m.app.SundialScreen(m.sundialYear, season, m.sundialStep, stage)
+	} else {
+		m.screen = m.app.Screen()
+	}
 	m.lastTitle = m.screen.Title
 	m.updateMenuStates()
 
@@ -861,38 +904,176 @@ func (m *macUI) confirmDiscardUnsaved(title, info string) bool {
 	return resp == nsAlertFirstButtonReturn
 }
 
+func (m *macUI) planSundial(prevPhase string, prevYear int, next web.UIState) *macSundialPlan {
+	if m.skipConfirm || next.WorldMeta == nil {
+		return nil
+	}
+	fromSpring := prevPhase == "council" || prevPhase == "field_camp"
+	fromPrompt := prevPhase == "prompt"
+	year := prevYear
+	if next.Phase == "summary" && next.LastSummary != nil && next.LastSummary.Year > 0 {
+		year = next.LastSummary.Year
+	} else if year <= 0 {
+		year = next.WorldMeta.Year
+	}
+
+	if fromSpring && next.Phase == "summary" {
+		m.seasonReached = 3
+		return &macSundialPlan{year: year, fromSeason: 0, toSeason: 3}
+	}
+	if fromSpring && next.Phase == "prompt" && next.PendingPrompt != nil {
+		target := 1
+		note := "War horns sound across the frontier..."
+		if next.PendingPrompt.Season == "spring" {
+			target = 0
+			note = "Envoys & dispatches arrive at court..."
+		}
+		m.seasonReached = target
+		return &macSundialPlan{year: year, fromSeason: 0, toSeason: target, interruptNote: note}
+	}
+	if fromPrompt && next.Phase == "prompt" && next.PendingPrompt != nil {
+		target := 1
+		if next.PendingPrompt.Season == "spring" {
+			target = 0
+		}
+		if target > m.seasonReached {
+			start := max(0, m.seasonReached+1)
+			m.seasonReached = target
+			return &macSundialPlan{year: year, fromSeason: start, toSeason: target, interruptNote: "Campaigns & battles join..."}
+		}
+		return nil
+	}
+	if fromPrompt && next.Phase == "summary" {
+		start := max(2, m.seasonReached+1)
+		m.seasonReached = 3
+		return &macSundialPlan{year: year, fromSeason: min(start, 3), toSeason: 3}
+	}
+	return nil
+}
+
+func (m *macUI) stopSundial() {
+	if m.sundialTimer != 0 {
+		m.sundialTimer.Send(sel("invalidate"))
+		m.sundialTimer = 0
+	}
+	m.sundialActive = false
+}
+
+func (m *macUI) startSundial(plan *macSundialPlan) {
+	if plan == nil {
+		m.rebuildScreen()
+		return
+	}
+	m.stopSundial()
+	m.sundialActive = true
+	m.sundialYear = plan.year
+	m.sundialStep = plan.fromSeason * 3
+	m.sundialLastStep = plan.toSeason*3 + 2
+	m.sundialNote = plan.interruptNote
+	m.rebuildScreen()
+	m.sundialTimer = objc.ID(objc.GetClass("NSTimer")).Send(
+		sel("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"),
+		float64(0.17), m.controller, sel("onSundialTick:"), objc.ID(0), true,
+	)
+}
+
+func (m *macUI) onSundialTick() {
+	if !m.sundialActive {
+		m.stopSundial()
+		return
+	}
+	if m.sundialStep >= m.sundialLastStep {
+		m.stopSundial()
+		m.rebuildScreen()
+		return
+	}
+	m.sundialStep++
+	m.rebuildScreen()
+}
+
+func (m *macUI) dispatchAndRefresh(action, arg, arg2 string) {
+	if m.sundialActive {
+		m.stopSundial()
+		m.rebuildScreen()
+		return
+	}
+	prevSt := m.app.State()
+	prevPhase := prevSt.Phase
+	prevYear := 0
+	if prevSt.WorldMeta != nil {
+		prevYear = prevSt.WorldMeta.Year
+	}
+
+	m.app.Dispatch(action, arg, arg2)
+	nextSt := m.app.State()
+
+	if nextSt.Phase == "council" || nextSt.Phase == "field_camp" || nextSt.Phase == "title" {
+		m.seasonReached = -1
+		m.pendingSundial = nil
+	}
+
+	if action == "next_dispatch" {
+		if !m.app.HasPendingDispatch() && m.pendingSundial != nil {
+			plan := m.pendingSundial
+			m.pendingSundial = nil
+			m.startSundial(plan)
+			return
+		}
+		m.rebuildScreen()
+		return
+	}
+
+	if plan := m.planSundial(prevPhase, prevYear, nextSt); plan != nil {
+		if m.app.HasPendingDispatch() {
+			m.pendingSundial = plan
+			m.rebuildScreen()
+			return
+		}
+		m.startSundial(plan)
+		return
+	}
+	m.rebuildScreen()
+}
+
 func (m *macUI) handleControl(sender objc.ID) {
 	if m.rebuilding {
 		return
 	}
 	tag := objc.Send[int64](sender, sel("tag"))
+	if m.sundialActive {
+		m.stopSundial()
+		m.rebuildScreen()
+		return
+	}
 	switch tag {
 	case macTagBack:
 		if m.screen.CanBack {
-			m.app.Dispatch("back", "", "")
-			m.rebuildScreen()
+			m.dispatchAndRefresh("back", "", "")
 		}
 		return
 	case macTagPrimary:
 		if m.screen.PrimaryAction != "" {
-			m.app.Dispatch(m.screen.PrimaryAction, m.screen.PrimaryArg, "")
-			m.rebuildScreen()
+			m.dispatchAndRefresh(m.screen.PrimaryAction, m.screen.PrimaryArg, "")
 		}
 		return
 	}
 	if b, ok := m.byTag[tag]; ok {
-		m.app.Dispatch(b.action, b.arg, b.secondary)
-		m.rebuildScreen()
+		m.dispatchAndRefresh(b.action, b.arg, b.secondary)
 	}
 }
 
 func (m *macUI) handleMenu(sender objc.ID) {
+	if m.sundialActive {
+		m.stopSundial()
+	}
 	tag := objc.Send[int64](sender, sel("tag"))
 	switch tag {
 	case macMenuNewGame:
 		if !m.confirmDiscardUnsaved("New / Load Chronicle", "Return to the title screen? Any unsaved progress in the current game will be lost.") {
 			return
 		}
+		m.seasonReached = -1
+		m.pendingSundial = nil
 		m.app.Dispatch("return_title", "", "")
 	case macMenuSaveCopy:
 		if m.screen.CanSave {

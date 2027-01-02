@@ -2,6 +2,7 @@ package art
 
 import (
 	"encoding/xml"
+	"fmt"
 	"io"
 	"regexp"
 	"strings"
@@ -115,6 +116,19 @@ func TestWordsAreTrueAtTheEdges(t *testing.T) {
 
 // What stands in the city follows the game: works rise and fall into ruin, temples are founded, walls and
 // ships come and go. The drawing and the words change together.
+func TestSundialSeasonsDrawnAndTold(t *testing.T) {
+	for _, id := range game.NationOrder {
+		for season := range 4 {
+			s := Sundial{Nation: id, Year: 5, Season: season, Step: season*3 + 1}
+			wellFormed(t, fmt.Sprintf("sundial %s season %d", id, season), s.SVG())
+			w := s.Words()
+			if !strings.Contains(w, SeasonNames[season]) || !strings.Contains(w, "Year 5") || strings.Contains(w, "  ") {
+				t.Fatalf("sundial words bad for %s season %d: %q", id, season, w)
+			}
+		}
+	}
+}
+
 func TestCityFollowsTheGame(t *testing.T) {
 	for _, id := range game.NationOrder {
 		w, err := game.CreateNewWorld(id, "", 5, 50)

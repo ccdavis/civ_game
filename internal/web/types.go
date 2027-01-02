@@ -32,14 +32,30 @@ type UIState struct {
 	Nations     []NationReport  `json:"nations,omitempty"`
 	Chronicle   []string        `json:"chronicle,omitempty"`
 	// Pictures are the scenes that may be shown now, by name: "city", "muster" and so on.
-	Pictures      map[string]PictureDTO `json:"pictures,omitempty"`
-	Briefing      []chronicle.BriefItem `json:"briefing,omitempty"`
-	Epitaph       *chronicle.Epitaph    `json:"epitaph,omitempty"`
-	DeputyReport  []string              `json:"deputy_report,omitempty"`
-	PendingPrompt *PromptPayload        `json:"pending_prompt,omitempty"`
-	LastSummary   *SummaryDTO           `json:"last_summary,omitempty"`
-	Feedback      *Feedback             `json:"feedback,omitempty"`
-	Catalogs      *CatalogsDTO          `json:"catalogs,omitempty"`
+	Pictures         map[string]PictureDTO   `json:"pictures,omitempty"`
+	Briefing         []chronicle.BriefItem   `json:"briefing,omitempty"`
+	EndYearWarnings  []chronicle.WarningItem `json:"end_year_warnings,omitempty"`
+	BattleDispatches []BattleDispatchDTO     `json:"battle_dispatches,omitempty"`
+	Epitaph          *chronicle.Epitaph      `json:"epitaph,omitempty"`
+	DeputyReport     []string                `json:"deputy_report,omitempty"`
+	PendingPrompt    *PromptPayload          `json:"pending_prompt,omitempty"`
+	LastSummary      *SummaryDTO             `json:"last_summary,omitempty"`
+	Feedback         *Feedback               `json:"feedback,omitempty"`
+	Catalogs         *CatalogsDTO            `json:"catalogs,omitempty"`
+}
+
+// BattleDispatchDTO announces the immediate outcome of a player-involved battle that just ended
+// during the campaigning season (victory/defeat banner, casualties, morale, and battle artwork).
+type BattleDispatchDTO struct {
+	Title        string                 `json:"title"`
+	Outcome      string                 `json:"outcome"` // won, lost, draw
+	Overwhelming bool                   `json:"overwhelming,omitempty"`
+	Summary      string                 `json:"summary"`
+	NavalReport  string                 `json:"naval_report,omitempty"`
+	RoundsFought int                    `json:"rounds_fought"`
+	Terrain      string                 `json:"terrain"`
+	Chart        *chronicle.BattleChart `json:"chart,omitempty"`
+	PictureKey   string                 `json:"picture_key,omitempty"`
 }
 
 // AccountDTO is the player whose games these are.
@@ -515,7 +531,8 @@ type NationReport struct {
 // PromptPayload describes an interactive mid-year prompt awaiting player input.
 type PromptPayload struct {
 	picture     art.Picture // the scene to show with it
-	Kind        string      `json:"kind"` // transit, militia, visit, tactic, post_visit, envoy
+	Kind        string      `json:"kind"`             // transit, militia, visit, tactic, post_visit, envoy
+	Season      string      `json:"season,omitempty"` // spring or summer
 	Title       string      `json:"title"`
 	Description string      `json:"description"`
 	// Envoy proposals (kind "envoy"): what is proposed, and what accepting and refusing are called.

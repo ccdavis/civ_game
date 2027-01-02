@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"kalyria/internal/art"
 	"kalyria/internal/game"
 	"kalyria/internal/web"
 )
@@ -55,6 +56,10 @@ type App struct {
 	armedAction    string // two-click confirmation for irreversible actions
 	lastInfoBanner string
 	dirty          bool // unsaved gameplay changes since start/load/save
+
+	// Interactive desktop polish (pre-end-year warnings, grave-order confirms, battle dispatches)
+	interactive       bool
+	pendingDispatches []web.BattleDispatchDTO
 }
 
 // NewApp constructs a desktop App, optionally loading an existing save file.
@@ -95,6 +100,76 @@ func (a *App) HasUnsavedProgress() bool {
 	return a.state.Player != nil && a.dirty
 }
 
+// SetInteractive enables interactive pre-end-year warnings, grave-order confirmations,
+// and immediate battle aftermath dispatch cards (used by the native desktop UIs).
+func (a *App) SetInteractive(enabled bool) {
+	a.interactive = enabled
+}
+
+// HasPendingDispatch reports whether an immediate battle aftermath dispatch is awaiting dismissal.
+func (a *App) HasPendingDispatch() bool {
+	return len(a.pendingDispatches) > 0
+}
+
+// SundialScreen builds the classical hemicycle sundial interlude screen shown as the seasons turn.
+func (a *App) SundialScreen(year, season, step int, stage string) Screen {
+	if season < 0 {
+		season = 0
+	}
+	if season > 3 {
+		season = 3
+	}
+	if stage == "" {
+		stage = art.SeasonStage[season]
+	}
+	nation := ""
+	if a.state.Player != nil {
+		nation = a.state.Player.ID
+	}
+	sd := art.Sundial{
+		Nation: nation,
+		Year:   year,
+		Season: season,
+		Step:   step,
+		Stage:  stage,
+	}
+	var seasonLine []string
+	for i, nm := range art.SeasonNames {
+		if i == season {
+			seasonLine = append(seasonLine, "["+strings.ToUpper(nm)+"]")
+		} else {
+			seasonLine = append(seasonLine, nm)
+		}
+	}
+	sc := Screen{
+		WindowTitle:    fmt.Sprintf("Kalyria — Year %d (%s)", year, art.SeasonNames[season]),
+		Title:          fmt.Sprintf("Year %d — %s", year, art.SeasonNames[season]),
+		Subtitle:       stage,
+		StatusBar:      strings.Join(seasonLine, "  >  "),
+		ShowMap:        false,
+		PictureSVG:     sd.SVG(),
+		PictureAlt:     sd.Words(),
+		World:          a.World(),
+		InGame:         a.state.Player != nil,
+		CanSave:        false,
+		PrimaryLabel:   "&Skip",
+		PrimaryAction:  "skip_sundial",
+		PrimaryDefault: true,
+		Widgets: []Widget{
+			{
+				Kind:  WidgetAlert,
+				Label: fmt.Sprintf("Turning of the Year — %s", art.SeasonNames[season]),
+				Text:  fmt.Sprintf("%s\n\n%s", stage, strings.Join(seasonLine, "  ›  ")),
+			},
+			{
+				Kind: WidgetText,
+				Text: sd.Words(),
+			},
+		},
+	}
+	return sc
+}
+
 // Refresh re-reads the current session state.
 func (a *App) Refresh() {
 	a.state = a.Session.State(a.catalogs == nil)
@@ -113,6 +188,14 @@ func (a *App) syncAfterState() {
 		a.sub = ""
 		a.envoyID = ""
 		a.armedAction = ""
+		if a.overlay == "end_year_warn" {
+			a.overlay = ""
+		}
+	}
+	if a.state.Phase == "council" || a.state.Phase == "title" {
+		a.pendingDispatches = nil
+	} else if a.interactive && len(a.state.BattleDispatches) > 0 {
+		a.pendingDispatches = append([]web.BattleDispatchDTO(nil), a.state.BattleDispatches...)
 	}
 	if a.state.Phase != "summary" {
 		a.battlePicIdx = 0
@@ -342,7 +425,9 @@ func (a *App) clearStaleFeedback() {
 func (a *App) Dispatch(action, arg, arg2 string) {
 	a.lastInfoBanner = ""
 	// Clear armed confirmation unless the user is clicking the same armed confirmation again.
-	if action != "diplomacy" && action != "military" && action != "religion" {
+	switch action {
+	case "diplomacy", "military", "religion", "domestic", "sell_grain", "launch_campaign", "field_camp":
+	default:
 		a.armedAction = ""
 	}
 
@@ -460,6 +545,15 @@ func (a *App) Dispatch(action, arg, arg2 string) {
 		}
 		a.syncAfterState()
 	case "domestic":
+		if a.interactive && arg == "enslave_prisoners" {
+			key := "domestic:enslave_prisoners"
+			if a.armedAction != key {
+				a.armedAction = key
+				a.lastInfoBanner = "Click 'CONFIRM ENSLAVE PRISONERS' again — this is irreversible, forfeits ransom, and raises foreign-slave unrest for years."
+				return
+			}
+		}
+		a.armedAction = ""
 		if arg2 != "" {
 			a.state = a.Session.DomesticAction(arg, arg2)
 		} else {
@@ -479,6 +573,19 @@ func (a *App) Dispatch(action, arg, arg2 string) {
 		}
 	case "sell_grain":
 		if v, err := strconv.ParseFloat(arg, 64); err == nil {
+			if a.interactive && a.state.Player != nil {
+				p := a.state.Player
+				projected := p.GrainStores - math.Min(v, p.GrainStores) + math.Min(0, p.GrainEstNet)
+				if projected < 15 {
+					key := "sell_grain:" + arg
+					if a.armedAction != key {
+						a.armedAction = key
+						a.lastInfoBanner = fmt.Sprintf("FAMINE RISK: Selling %.0fK grain leaves granaries dangerously thin before winter. Click again to confirm.", v)
+						return
+					}
+				}
+			}
+			a.armedAction = ""
 			a.state = a.Session.SellGrain(v)
 			if a.state.Feedback != nil && a.state.Feedback.OK {
 				a.dirty = true
@@ -552,6 +659,31 @@ func (a *App) Dispatch(action, arg, arg2 string) {
 	case "camp_force":
 		a.camp.ForcePassage = !a.camp.ForcePassage
 	case "launch_campaign":
+		if a.interactive && a.state.Player != nil {
+			tgt := a.nationByID(a.camp.TargetID)
+			counsel := a.Session.CampaignCounsel(a.camp.TargetID, a.camp.Objective, a.camp.TransitID, a.camp.Troops, a.camp.Fleet, a.camp.RulerLeads)
+			needsConfirm := false
+			warnMsg := ""
+			if tgt != nil && tgt.IsAllied {
+				needsConfirm = true
+				warnMsg = fmt.Sprintf("BETRAYAL WARNING: %s is our sworn ally! Attacking breaks the alliance and costs 10 Prestige. Click 'CONFIRM LAUNCH CAMPAIGN' again to proceed.", tgt.ShortName)
+			} else if a.camp.ForcePassage {
+				needsConfirm = true
+				warnMsg = "WARNING: Forcing passage triggers open war with the transit realm as well. Click 'CONFIRM LAUNCH CAMPAIGN' again to proceed."
+			} else if counsel.Level >= 2 {
+				needsConfirm = true
+				warnMsg = fmt.Sprintf("MARSHAL'S WARNING (%s): %s Click 'CONFIRM LAUNCH CAMPAIGN' again to override.", counsel.Verdict, counsel.Text)
+			}
+			if needsConfirm {
+				key := "launch_campaign:" + a.camp.TargetID
+				if a.armedAction != key {
+					a.armedAction = key
+					a.lastInfoBanner = warnMsg
+					return
+				}
+			}
+		}
+		a.armedAction = ""
 		a.state = a.Session.LaunchCampaign(
 			a.camp.TargetID,
 			a.camp.Objective,
@@ -572,10 +704,29 @@ func (a *App) Dispatch(action, arg, arg2 string) {
 			key := arg2 + ":" + arg
 			if a.armedAction != key {
 				a.armedAction = key
+				tgt := a.nationByID(arg)
 				if arg2 == "declare_war" {
-					a.lastInfoBanner = "Click 'CONFIRM DECLARATION OF WAR' again to commit the realm to open war."
+					var bits []string
+					if tgt != nil && tgt.IsAllied {
+						bits = append(bits, "BETRAYAL: breaks our sworn alliance (-10 Prestige)!")
+					}
+					if tgt != nil && tgt.HasTrade {
+						bits = append(bits, "Severs our active trade pact.")
+					}
+					if tgt != nil && len(tgt.AlliesWith) > 0 {
+						bits = append(bits, "Their allies ("+strings.Join(tgt.AlliesWith, ", ")+") may join the war against us.")
+					}
+					if len(bits) > 0 {
+						a.lastInfoBanner = "WARNING — " + strings.Join(bits, " ") + " Click 'CONFIRM DECLARATION OF WAR' again to proceed."
+					} else {
+						a.lastInfoBanner = "Click 'CONFIRM DECLARATION OF WAR' again to commit the realm to open war."
+					}
 				} else {
-					a.lastInfoBanner = "Click 'CONFIRM END TRADE PACT' again to halt trade convoys and cool relations."
+					extra := ""
+					if tgt != nil && tgt.TradeShortTag != "" {
+						extra = " (" + tgt.TradeShortTag + ")"
+					}
+					a.lastInfoBanner = "Click 'CONFIRM END TRADE PACT' again to halt bilateral trade" + extra + " and cool relations."
 				}
 				return
 			}
@@ -609,7 +760,15 @@ func (a *App) Dispatch(action, arg, arg2 string) {
 			key := "adopt:" + arg2
 			if a.armedAction != key {
 				a.armedAction = key
-				a.lastInfoBanner = "Click 'CONFIRM ADOPT STATE FAITH' again — changing the state religion causes major upheaval."
+				a.lastInfoBanner = "WARNING (-12 Stability): Click 'CONFIRM ADOPT STATE FAITH' again — changing the state religion causes severe upheaval and replaces the priesthood."
+				return
+			}
+		} else if a.interactive && arg == "answer_request" && arg2 == "refuse" && a.state.Player != nil &&
+			(a.state.Player.PriesthoodSatisfaction < 55 || a.state.Player.PriesthoodInfluence >= 60) {
+			key := "religion:refuse"
+			if a.armedAction != key {
+				a.armedAction = key
+				a.lastInfoBanner = "WARNING: Refusing the priesthood will sharply anger the temples and risks religious discord. Click 'CONFIRM REFUSE PETITION' again to refuse."
 				return
 			}
 		}
@@ -623,12 +782,39 @@ func (a *App) Dispatch(action, arg, arg2 string) {
 
 	// --- Turn Flow ---
 	case "end_year":
+		if a.interactive && a.state.Phase == "council" && len(a.state.EndYearWarnings) > 0 && a.overlay != "end_year_warn" {
+			a.overlay = "end_year_warn"
+			return
+		}
 		a.overlay = ""
 		a.battlePicIdx = 0
 		a.dirty = true
 		a.state = a.Session.EndYear()
 		a.syncAfterState()
+	case "confirm_end_year":
+		a.overlay = ""
+		a.battlePicIdx = 0
+		a.dirty = true
+		a.state = a.Session.EndYear()
+		a.syncAfterState()
+	case "next_dispatch":
+		if len(a.pendingDispatches) > 0 {
+			a.pendingDispatches = a.pendingDispatches[1:]
+		}
 	case "field_camp":
+		if a.interactive && (arg == "ride_home" || arg == "recall") {
+			key := "field_camp:" + arg
+			if a.armedAction != key {
+				a.armedAction = key
+				if arg == "ride_home" {
+					a.lastInfoBanner = "Click again to hand field command to your general and ride home to the capital."
+				} else {
+					a.lastInfoBanner = "Click again to abandon this campaign and bring the entire host home."
+				}
+				return
+			}
+		}
+		a.armedAction = ""
 		a.overlay = ""
 		a.battlePicIdx = 0
 		a.dirty = true

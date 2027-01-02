@@ -67,18 +67,36 @@
     const status = `The treasury holds ${int(p.treasury)} ${esc(p.currency_name)}. The granaries are ${words.granary(p.grain_stores, p.granary_capacity)}, ${p.grain_est_net >= 0 ? "gaining" : "losing"} about ${kilo(Math.abs(p.grain_est_net))} a year. The people are ${words.order(p.stability)}.`;
 
     if (state.sub === "taxes") {
+      const taxBanner = pol.tax_level === "punitive"
+        ? `<div class="said bad">Punitive taxation is in force: silver rises at steep cost to civic stability, smallholder farms, and soil health.</div>` : "";
+      const coinBanner = pol.coin_policy === "heavy_debase"
+        ? `<div class="said bad">Heavy debasement is in force: base alloy erodes coin purity, inflates grain prices, and strains trade and troop morale.</div>` : "";
+      const taxOpts = [
+        ["low", "Low", "Steadies the commons and spares smallholders from debt, at the cost of revenue."],
+        ["moderate", "Moderate", "A steady balance between revenue and civic quiet."],
+        ["heavy", "Heavy", "Swells the treasury, though indebted farmers sell their plots to the great estates."],
+        ["punitive", "Punitive", "Wrings emergency silver from the provinces at severe cost to civic order, smallholders, and soil."],
+      ];
+      const coinOpts = [
+        ["sound_coin", "Sound coin", "Trusted by merchants and hired troops alike; purity slowly recovers."],
+        ["mild_debase", "Mild debasement", "Stretches this year's silver slightly while trimming coin purity."],
+        ["heavy_debase", "Heavy debasement", "Floods the mint with base alloy; trade suffers, prices rise, and mercenaries chafe."],
+      ];
+      const renderRiskyOptions = (title, current, opts, field, riskyVal, flagText) => {
+        const id = K.uid();
+        return `<h2 class="group-title" id="${id}">${esc(title)}</h2><div role="group" aria-labelledby="${id}"><div role="list" class="choices">${opts.map(([val, label, note]) => {
+          const base = { key: key(), label, note, act: "policy", a: field, b: val, selected: val === current, toggle: true, cls: "opt" };
+          if (val === riskyVal && current !== val) {
+            return sureChoice({ ...base, flag: flagText }, `policy:${field}:${val}`);
+          }
+          return choice(base);
+        }).join("")}</div></div>`;
+      };
       return doorPage(ui, {
         title: "Taxes and coinage", who, status,
-        body: options("Taxes", key, pol.tax_level, [
-          ["low", "Low", "Steadies the commons and spares smallholders from debt, at the cost of revenue."],
-          ["moderate", "Moderate", "A steady balance between revenue and civic quiet."],
-          ["heavy", "Heavy", "Swells the treasury, though indebted farmers sell their plots to the great estates."],
-          ["punitive", "Punitive", "Wrings emergency silver from the provinces at the price of unrest and worn soil."],
-        ], "policy", "tax_level") + options("Coinage", key, pol.coin_policy, [
-          ["sound_coin", "Sound coin", "Trusted by merchants and hired troops alike; purity slowly recovers."],
-          ["mild_debase", "Mild debasement", "Stretches this year's silver slightly while trimming coin purity."],
-          ["heavy_debase", "Heavy debasement", "Floods the mint with base alloy; trade suffers and mercenaries chafe."],
-        ], "policy", "coin_policy"),
+        body: `${taxBanner}${coinBanner}`
+          + renderRiskyOptions("Taxes", pol.tax_level, taxOpts, "tax_level", "punitive", "Unrest risk")
+          + renderRiskyOptions("Coinage", pol.coin_policy, coinOpts, "coin_policy", "heavy_debase", "Debases coin"),
       });
     }
 
@@ -141,9 +159,11 @@
       const atCap = p.capital_level >= 160;
       const capTag = atCap ? " (at overall works ceiling: shifts lesser works into this network)" : "";
       const workDisabled = (id, extent) => built || (atCap && extent >= 90);
+      const expandWarn = w.tone === "bad" && pol.capital_stance === "expand"
+        ? `<div class="said bad">Warning: Civic upkeep already exceeds output while policy is set to “Build more”. Switch to “Keep what we have” or “Let some go”, or fund repairs to arrest decline.</div>` : "";
       return doorPage(ui, {
         title: "Roads and public works", who, status: esc(w.state),
-        body: `<p class="sentence">${esc(w.weighs)}</p>${highlightLine}${nets}${help}` + options("Overall stance", key, pol.capital_stance, [
+        body: `${expandWarn}<p class="sentence">${esc(w.weighs)}</p>${highlightLine}${nets}${help}` + options("Overall stance", key, pol.capital_stance, [
           ["expand", "Build more", `Every new work adds to future upkeep. ${w.stances.expand}`],
           ["maintain", "Keep what we have", `Keep existing works in repair and build nothing new. ${w.stances.maintain}`],
           ["retrench", "Let some go", `Relinquish lesser works each year to lighten upkeep. ${w.stances.retrench}`],
@@ -170,17 +190,27 @@
       const restiveBit = p.restive_slaves_k >= 0.05 ? ` (${kilo(p.restive_slaves_k)} newly enslaved and still restive)` : "";
       const unrestLine = `<p class="sentence">Unrest among the slaves is ${words.unrest(p.slave_unrest)} (${Math.round(p.slave_unrest)}/100).${holdsPrisoners ? ` The camps hold ${int(p.held_mil_prisoners)} captured soldiers and ${kilo(p.held_civ_prisoners_k)} civilians.` : ""}${p.foreign_slaves_k >= 0.05 ? ` ${kilo(p.foreign_slaves_k)} foreign captives are enslaved${restiveBit}.` : ""}</p>`;
       const acts = [
-        holdsPrisoners && choice({ key: key(), label: "Enslave the prisoners in the camps", note: "Ends camp upkeep while stirring servile unrest.", act: "domestic", a: "enslave_prisoners", cls: "opt" }),
+        holdsPrisoners && sureChoice({ key: key(), label: "Enslave the prisoners in the camps", flag: "Irreversible", note: "Ends camp upkeep, forfeits ransom or exchange, and raises servile unrest for years.", act: "domestic", a: "enslave_prisoners", cls: "opt" }, "enslave_prisoners"),
         canFree && choice({ key: key(), label: "Free prisoners as citizens", note: "Those held two years or more; integration brings brief unrest.", act: "domestic", a: "free_prisoners", cls: "opt" }),
         canManumit && choice({ key: key(), label: "Free foreign slaves as citizens", note: "Those held three years or more.", act: "domestic", a: "manumit_slaves", cls: "opt" }),
       ].filter(Boolean);
+      const slaveLawId = K.uid();
+      const slaveWarn = p.slave_unrest >= 45
+        ? `<div class="said ${p.slave_unrest >= 60 ? "bad" : "warn"}">Servile unrest is ${words.unrest(p.slave_unrest)} (${Math.round(p.slave_unrest)}/100); expanding bondage or enslaving captives risks an armed slave uprising.</div>` : "";
+      const slaveOpts = [
+        ["expand_slavery", "Expand bondage", "More hands for the great estates, at the cost of servile unrest and slower invention."],
+        ["status_quo", "Uphold customary law", "Leave the old statutes unchanged."],
+        ["restrict_manumit", "Restrict and manumit", "Admits bondmen into the citizenry, easing unrest and aiding scholarship."],
+      ];
       return doorPage(ui, {
         title: "Slavery and captives", who, status,
-        body: options("The law on slavery", key, pol.slavery_policy, [
-          ["expand_slavery", "Expand bondage", "More hands for the great estates, at the cost of servile unrest and slower invention."],
-          ["status_quo", "Uphold customary law", "Leave the old statutes unchanged."],
-          ["restrict_manumit", "Restrict and manumit", "Admits bondmen into the citizenry, easing unrest and aiding scholarship."],
-        ], "policy", "slavery_policy") + options("Captives taken in war", key, pol.captive_policy, [
+        body: `${slaveWarn}<h2 class="group-title" id="${slaveLawId}">The law on slavery</h2><div role="group" aria-labelledby="${slaveLawId}"><div role="list" class="choices">${slaveOpts.map(([val, label, note]) => {
+          const base = { key: key(), label, note, act: "policy", a: "slavery_policy", b: val, selected: val === pol.slavery_policy, toggle: true, cls: "opt" };
+          if (val === "expand_slavery" && pol.slavery_policy !== val && p.slave_unrest >= 45) {
+            return sureChoice({ ...base, flag: "Revolt risk" }, "policy:slavery_policy:expand_slavery");
+          }
+          return choice(base);
+        }).join("")}</div></div>` + options("Captives taken in war", key, pol.captive_policy, [
           ["enslave", "Put them in bondage", "Spares camp upkeep, though newly enslaved captives remain restive for years."],
           ["hold_prisoners", "Hold them in camps", "Costs coin and grain each year, keeping captives ready for ransom, exchange, or eventual release."],
         ], "policy", "captive_policy") + unrestLine + (acts.length ? `<div role="list" class="choices">${acts.join("")}</div>` : ""),
@@ -208,15 +238,28 @@
       const fullGranaryBanner = p.grain_stores >= p.granary_capacity * 0.90 && p.grain_est_net >= 15
         ? `<div class="said">Granaries are nearly full and surplus grain will spoil. Besides selling grain or building storehouses here, you can trade with grain-hungry realms, hold festivals, field larger forces, or shift labour out of farming under Land and farms (rest the fields or charter towns and workshops).</div>` : "";
       const granStatus = `The granaries hold ${kilo(p.grain_stores)} of ${kilo(p.granary_capacity)} (${p.granaries > 0 ? `${p.granaries} dedicated ${p.granaries === 1 ? "storehouse" : "storehouses"} built` : "no extra storehouses built yet"}), ${p.grain_est_net >= 0 ? "gaining" : "losing"} about ${kilo(Math.abs(p.grain_est_net))} a year.${p.grain_trade_pacts <= -2 ? ` Trade pacts currently carry ${kilo(-p.grain_trade_pacts)} surplus grain abroad for coin.` : p.grain_trade_pacts >= 2 ? ` Trade pacts currently bring in ${kilo(p.grain_trade_pacts)} grain.` : ""}`;
+      const sellRow = (amt, coin, minStores) => {
+        const disabled = tightBlockade || p.grain_stores < minStores;
+        const projected = p.grain_stores - Math.min(amt, p.grain_stores) + Math.min(0, p.grain_est_net);
+        const famineRisk = !disabled && projected < 15;
+        const base = {
+          key: key(),
+          label: `Sell ${amt}k grain`,
+          flag: famineRisk ? "Famine risk" : "",
+          note: `${sellNote(amt, coin)}${famineRisk ? " — leaves granaries dangerously low before winter!" : ""}`,
+          act: "sellGrain", a: amt, disabled, cls: "opt",
+        };
+        return famineRisk ? sureChoice(base, `sellGrain:${amt}`) : choice(base);
+      };
       return doorPage(ui, {
         title: "Granary and festival", who, status: granStatus,
         body: `${blockadeBanner}${fullGranaryBanner}${marketBanner}<h2 class="group-title">Storehouses and relief</h2><div role="list" class="choices">
           ${choice({ key: key(), label: "Build public granaries", note: builtGran ? "New granaries were already built this year." : maxGran ? "Public granaries have reached their fullest extent." : `${int(p.granary_build_coin || 40)} ${p.currency_name}${p.forests < 16 ? " plus imported timber surcharge" : " and 1.5 timber"}. Adds +${kilo(p.granary_build_gain || 60)} grain storage apart from other public works, with modest upkeep.`, act: "domestic", a: "build_granaries", disabled: builtGran || maxGran, cls: "opt" })}
           ${choice({ key: key(), label: "Hold a festival", note: used(p, "festival") ? "Held this year." : "55 coin and 12k grain. Restores civic spirit and eases servile unrest.", act: "domestic", a: "festival", disabled: used(p, "festival"), cls: "opt" })}
         </div><h2 class="group-title">Sell excess grain</h2><div role="list" class="choices">
-          ${choice({ key: key(), label: "Sell 20k grain", note: sellNote(20, p.grain_sell_20_coin), act: "sellGrain", a: 20, disabled: tightBlockade || p.grain_stores < 1, cls: "opt" })}
-          ${choice({ key: key(), label: "Sell 40k grain", note: sellNote(40, p.grain_sell_40_coin), act: "sellGrain", a: 40, disabled: tightBlockade || p.grain_stores < 20, cls: "opt" })}
-          ${choice({ key: key(), label: "Sell 80k grain", note: sellNote(80, p.grain_sell_80_coin), act: "sellGrain", a: 80, disabled: tightBlockade || p.grain_stores < 40, cls: "opt" })}
+          ${sellRow(20, p.grain_sell_20_coin, 1)}
+          ${sellRow(40, p.grain_sell_40_coin, 20)}
+          ${sellRow(80, p.grain_sell_80_coin, 40)}
         </div><h2 class="group-title">Buy grain</h2><div role="list" class="choices">
           ${choice({ key: key(), label: "Buy 20k grain", note: tightBlockade && ranBlockade ? "Blockade-runners already brought a cargo this year." : buyPrice(20), act: "buyGrain", a: 20, disabled: tightBlockade && ranBlockade, cls: "opt" })}
           ${choice({ key: key(), label: "Buy 40k grain", note: tightBlockade ? "Too large a convoy to slip past the naval blockade." : buyPrice(40), act: "buyGrain", a: 40, disabled: tightBlockade, cls: "opt" })}
@@ -405,6 +448,7 @@
 
     if (state.sub === "muster") {
       const canDismiss = (n) => p.home_troops >= n;
+      const atWarAny = living.some((n) => n.at_war);
       return doorPage(ui, {
         title: "Soldiers and ships", who, status,
         body: `
@@ -412,7 +456,11 @@
           <p class="sentence">A thousand soldiers cost ${int(p.recruit_coin_per_1k)} ${esc(p.currency_name)} and ${p.recruit_grain_per_1k.toFixed(1)}k grain to raise, then ${p.upkeep_coin_per_1k.toFixed(1)} coin and ${p.upkeep_grain_per_1k.toFixed(1)}k grain every year. The realm can sustain about ${int(p.sustainable_troops)} and could call up ${int(p.max_levy_pool)} at most.</p>
           <div role="list" class="choices">
             ${[500, 1000, 2000].map((n) => choice({ key: key(), label: `Raise ${int(n)} soldiers`, act: "military", a: "recruit", b: n })).join("")}
-            ${[500, 1000].map((n) => choice({ key: key(), label: `Dismiss ${int(n)} soldiers`, note: canDismiss(n) ? "" : "Not that many at home", act: "military", a: "disband", b: n, disabled: !canDismiss(n) })).join("")}
+            ${[500, 1000].map((n) => {
+              const risky = canDismiss(n) && atWarAny && p.home_troops - n < 1000;
+              const base = { key: key(), label: `Dismiss ${int(n)} soldiers`, flag: risky ? "At war" : "", note: canDismiss(n) ? (risky ? "Leaves fewer than 1,000 soldiers at home during wartime!" : "") : "Not that many at home", act: "military", a: "disband", b: n, disabled: !canDismiss(n) };
+              return risky ? sureChoice(base, `disband:${n}`) : choice(base);
+            }).join("")}
             ${[1, 5, 10].map((n) => choice({ key: key(), label: `Build ${n} ${n === 1 ? "warship" : "warships"}`, note: p.is_coastal ? `${n * 16} coin and timber. Can carry ${int(n * p.soldiers_per_ship)} soldiers${blockaded ? ". Helps deter and break the naval blockade" : ""}` : "We have no coast", act: "military", a: "build_ships", b: n, disabled: !p.is_coastal })).join("")}
           </div>`,
       });
@@ -527,6 +575,18 @@
       const blocked = route && !route.will_allow;
       const aim = objectives.find((o) => o[0] === c.objective)?.[1] || "";
       const steps = (list, current, act) => list.map(([label, v]) => ({ label: `${label} (${int(v)})`, a: v, act, on: v === current }));
+      const campWarns = [];
+      if (target.is_allied) campWarns.push({ tone: "bad", text: `Betrayal: ${target.short_name} is our sworn ally. Marching against them breaks the alliance and costs 10 Prestige.` });
+      if (target.has_trade) campWarns.push({ tone: "warn", text: `War will immediately sever our trade pact with ${target.short_name}.` });
+      if (!target.at_war && (target.allies_with || []).length > 0) {
+        const allyNames = target.allies_with.map((a) => a.replace(/ \(.*\)$/, ""));
+        campWarns.push({ tone: "warn", text: `${target.short_name} is allied with ${list(allyNames)}, who may enter the war against us.` });
+      }
+      const leftHome = Math.max(0, p.home_troops - c.troops);
+      if (leftHome < 1000) campWarns.push({ tone: "warn", text: `Homeland exposed: only ${int(leftHome)} soldiers will remain at home to guard our borders this season.` });
+      if (c.leads && way.distance >= 2) campWarns.push({ tone: "warn", text: `Distant march: leading a two-year campaign leaves ${K.titled(p.deputy)} governing ${p.capital} next spring.` });
+      const perilous = state.counsel && state.counsel.key === counselKey(c) && state.counsel.level >= 2;
+      const needSure = target.is_allied || perilous;
       return doorPage(ui, {
         title: `Against ${target.short_name}: with what?`, who,
         status: `${esc(aim)}. ${int(p.home_troops)} soldiers${bySea ? ` and ${p.home_fleet} warships` : ""} are at home.${bySea ? ` Each ship carries ${p.soldiers_per_ship} soldiers.` : ""} Whoever marches departs as soon as the council rises and cannot defend the homeland this season, however brief the campaign.${way.distance >= 2 ? ` ${esc(target.short_name)} lies a full year's march away; battle will not be joined before next year.` : ""}`,
@@ -538,10 +598,13 @@
             { label: "I will lead it myself", a: "1", act: "campLeads", on: c.leads },
           ])}
           ${counselHTML()}
+          ${campWarns.map((w) => `<div class="said ${w.tone}">${esc(w.text)}</div>`).join("")}
           ${blocked ? `<div class="said bad">${esc(route.transit_name)} will not let us cross. The army can only go by force, which means war with ${esc(route.transit_name)} as well.</div>` : ""}`,
         foot: blocked
           ? sure("force", `Force a way through ${route.transit_name}`, "dispatch", "force")
-          : `<button type="button" class="btn primary" data-act="dispatch" data-a="" data-primary>Send the army</button>`,
+          : needSure
+            ? sure("launch", target.is_allied ? `Betray ${target.short_name} & send the army` : "Send the army despite the marshal's warning", "dispatch", "")
+            : `<button type="button" class="btn primary" data-act="dispatch" data-a="" data-primary>Send the army</button>`,
       });
     }
 
@@ -613,9 +676,11 @@
     if (state.sub === "pickGeneral" || state.sub === "pickDeputy") {
       const isGen = state.sub === "pickGeneral";
       const pool = (isGen ? state.catalogs?.general_pool : state.catalogs?.deputy_pool) || [];
+      const grumbleWarn = isGen && p.general.battles_won >= 3 && p.general.loyalty < 55
+        ? `<div class="said warn">Warning: Dismissing victorious Gen. ${esc(p.general.name)} (${p.general.battles_won} victories) while loyalty is strained will cause veteran soldiers to grumble (−3.5 Stability).</div>` : "";
       return doorPage(ui, {
         title: isGen ? "Commission a new general" : "Appoint a new deputy", who, status,
-        body: `<div role="list" class="choices">${pool.map((o, i) => choice({
+        body: `${grumbleWarn}<div role="list" class="choices">${pool.map((o, i) => choice({
           key: key(), label: o.Name, note: `${o.RoleTrait}, skill ${o.Competence} of 10`,
           act: "military", a: isGen ? "appoint_general" : "appoint_deputy", b: i,
         })).join("")}</div>`,
@@ -788,15 +853,20 @@
         ];
       } else {
         const tradeBtn = t.has_trade
-          ? sureChoice({ key: key(), label: "End the trade pact", note: "Halts bilateral grain and merchant convoys and cools relations.", act: "diplomacy", a: "cancel_trade", cls: "opt" }, `cancel_trade:${t.id}`)
+          ? sureChoice({ key: key(), label: "End the trade pact", note: `Halts bilateral trade${t.trade_short_tag ? ` (${t.trade_short_tag})` : ""} and cools relations.`, act: "diplomacy", a: "cancel_trade", cls: "opt" }, `cancel_trade:${t.id}`)
           : choice({ key: key(), label: "Propose a trade pact", note: t.trade_short_tag ? `${K.cap(t.trade_short_tag)} (${K.signed(t.trade_net_coin)} ${p.currency_name}/yr est.).` : "Exchanges surplus grain and goods for coin.", act: "diplomacy", a: "trade", cls: "opt" });
+        const warBits = [];
+        if (t.is_allied) warBits.push("BETRAYAL: breaks our alliance (−10 Prestige)!");
+        if (t.has_trade) warBits.push("Severs our active trade pact.");
+        if ((t.allies_with || []).length > 0) warBits.push(`Their allies (${list(t.allies_with.map((a) => a.replace(/ \(.*\)$/, "")))}) may join them.`);
+        const warNote = warBits.length ? warBits.join(" ") : "Their allies may join them.";
         rows = [
           choice({ key: key(), label: "Send gifts", note: t.gift_used ? "Sent this year." : "40 coin. Warms them toward us.", act: "diplomacy", a: "gift", disabled: t.gift_used, cls: "opt" }),
           tradeBtn,
           choice({ key: key(), label: "Propose an alliance", note: t.is_allied ? "Already in force." : "Each defends the other. They must be friendly toward us first.", act: "diplomacy", a: "alliance", disabled: t.is_allied, cls: "opt" }),
           t.truce_years > 0
             ? choice({ key: key(), label: "Declare war", note: `A truce binds us for ${t.truce_years} more ${t.truce_years === 1 ? "year" : "years"}.`, disabled: true, cls: "opt" })
-            : sureChoice({ key: key(), label: "Declare war", note: "Their allies may join them.", act: "diplomacy", a: "declare_war", cls: "opt" }, `war:${t.id}`),
+            : sureChoice({ key: key(), label: t.is_allied ? `Betray ally & declare war` : "Declare war", flag: t.is_allied ? "Betrayal" : "", note: warNote, act: "diplomacy", a: "declare_war", cls: "opt" }, `war:${t.id}`),
         ];
       }
       const captives = [];
@@ -860,6 +930,7 @@
           <div role="list" class="choices">${ops.map((op) => choice({
             key: key(), stacked: true,
             label: `${op.name}${op.id === "undermine_alliance" && third ? ` with ${third.nation_name}` : ""}`,
+            flag: op.available && !t.covert_used && op.detect_fail_pct >= 60 ? "High exposure risk" : "",
             note: op.available
               ? `${plainDesc(op.desc)} ${int(op.cost)} coin. Succeeds ${Math.round(op.success_pct)} in 100. Exposed ${Math.round(op.detect_success_pct)} in 100 if it works, ${Math.round(op.detect_fail_pct)} if it fails.`
               : `Not possible: ${String(op.unavailable_note || "").toLowerCase()}.`,
@@ -898,9 +969,11 @@
     const rites = p.rites_held_this_year || done("sacred_rites");
 
     if (state.sub === "stance") {
+      const restrainWarn = p.priesthood_influence >= 60 && p.priesthood_satisfaction < 55
+        ? `<div class="said warn">Warning: The priesthood holds strong sway over the people and is already uneasy; restraining them risks religious discord or strife.</div>` : "";
       return doorPage(ui, {
         title: "The throne and the temple", who: p.priesthood_name, status,
-        body: options("How the throne treats the priests", key, p.religious_policy, [
+        body: restrainWarn + options("How the throne treats the priests", key, p.religious_policy, [
           ["patronize", "Support the temples", `${int(p.patronize_cost)} coin a year. Wins priestly favour and deepens temple sway.`],
           ["balanced", "Keep a respectful distance", "Costs nothing; upholds custom without royal stipends."],
           ["restrain", "Restrain the priests", "Curbs priestly sway over the people, at the cost of temple resentment."],
@@ -916,8 +989,8 @@
       body: `
         ${holder ? `<div class="said bad"><p>${p.captive_priests_total} of our priests are captives of ${esc(list(p.captive_priests_holders.map((h) => h.nation_name)))}. The priesthood grows angrier each year they are not ransomed.</p>
           <div class="btn-row" style="margin-top:6px"><button type="button" class="btn" data-act="door" data-a="envoys" data-b="audience" data-envoy="${esc(holder.nation_id)}">Send for the envoys of ${esc(holder.nation_name)}</button></div></div>` : ""}
-        ${req && !req.accepted ? `<div class="said warn"><p><strong>The priests ask: ${esc(req.title)}.</strong> ${esc(plainDesc(req.description))} They will wait ${req.years_left} more ${req.years_left === 1 ? "year" : "years"} for an answer.</p>
-          <div class="btn-row" style="margin-top:6px"><button type="button" class="btn" data-act="answerPriests" data-a="1">Grant it</button><button type="button" class="btn" data-act="answerPriests" data-a="">Refuse</button></div></div>` : ""}
+        ${req && !req.accepted ? `<div class="said warn"><p><strong>The priests ask: ${esc(req.title)}.</strong> ${esc(plainDesc(req.description))} They will wait ${req.years_left} more ${req.years_left === 1 ? "year" : "years"} for an answer.${req.kind === "conquest_urge" ? " Granting swears a binding holy vow to strike them within the deadline." : ""}</p>
+          <div class="btn-row" style="margin-top:6px"><button type="button" class="btn" data-act="answerPriests" data-a="1">Grant it</button>${p.priesthood_satisfaction < 55 || p.priesthood_influence >= 60 ? sure("refuse_priests", "Refuse (angers priests)", "answerPriests", "") : `<button type="button" class="btn" data-act="answerPriests" data-a="">Refuse</button>`}</div></div>` : ""}
         ${req && req.accepted ? `<div class="said"><strong>Sworn mandate: ${esc(req.title)}.</strong> ${esc(plainDesc(req.description))} ${req.years_left} ${req.years_left === 1 ? "year" : "years"} left to fulfil it.</div>` : ""}
         <div role="list" class="choices">
           ${choice({ key: key(), label: "Give to the temples", note: done("temple_donate") ? "Given this year." : "35 coin. Pleases the priests and steadies the people.", act: "religion", a: "donate", disabled: done("temple_donate"), cls: "opt" })}
@@ -925,7 +998,7 @@
           ${choice({ key: key(), label: "Hold sacred rites", note: rites ? "Held this year." : "25 coin and 6k grain. Heartens the army and calms fear of bad seasons.", act: "religion", a: "rites", disabled: rites, cls: "opt" })}
           ${choice({ key: key(), label: "Send out missionaries", note: done("missionary") ? "Sent this year." : alreadyUnified ? "The realm is already united in our state faith." : `45 coin. Slowly wins other faiths over to ${p.state_religion_short}.`, act: "religion", a: "missionary", disabled: done("missionary") || alreadyUnified, cls: "opt" })}
           ${choice({ key: key(), label: "The throne and the temple", note: `${stanceWords[p.religious_policy] || ""}.`, act: "sub", a: "stance", cls: "opt" })}
-          ${adoptable.map((f) => sureChoice({ key: key(), label: `Adopt ${f.short_name} as the state faith`, note: `${Math.round(f.share_pct)} in every hundred already follow it. A great upheaval.`, act: "religion", a: "adopt", b: f.religion_id, cls: "opt" }, `adopt:${f.religion_id}`)).join("")}
+          ${adoptable.map((f) => sureChoice({ key: key(), label: `Adopt ${f.short_name} as the state faith`, flag: "−12 Stability", note: `${Math.round(f.share_pct)} in every hundred already follow it. Causes severe upheaval and replaces the state priesthood.`, act: "religion", a: "adopt", b: f.religion_id, cls: "opt" }, `adopt:${f.religion_id}`)).join("")}
         </div>`,
     });
   }

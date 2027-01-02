@@ -25,9 +25,15 @@ window.K = (() => {
     mapVer: "",
     startMapSVG: "",
     mapOpen: false, // small windows only: the map shown full-screen on request
+    mapCaption: "",
     caption: "", // resting text under the map
     mapClick: null, // what clicking a realm on the map does on the current screen
     busy: false,
+    // Turning-of-the-year hemicycle sundial interlude & immediate battle aftermath dispatches.
+    sundial: null,
+    dispatches: [],
+    seasonReached: -1,
+    pendingSundialAfterDispatches: null,
   };
 
   const screens = {}; // filled in by the other files
@@ -223,6 +229,10 @@ window.K = (() => {
       state.camp = noCamp();
       state.form = {};
       state.startMapSVG = "";
+      state.dispatches = [];
+      state.seasonReached = -1;
+      state.pendingSundialAfterDispatches = null;
+      stopSundial();
     }
     if (addressed() !== state.game) {
       history.pushState(null, "", state.game ? `#game=${state.game}` : location.pathname);
@@ -237,11 +247,19 @@ window.K = (() => {
         state.door = null;
         state.sub = null;
       }
-      if (["menu", "save", "games"].includes(state.overlay)) state.overlay = null;
+      if (["menu", "save", "games", "end_year_warn"].includes(state.overlay)) state.overlay = null;
     }
     if (data.phase === "title" && (!prev || prev.phase !== "title")) {
       state.setup.view = "title";
       state.overlay = null;
+      state.dispatches = [];
+      state.seasonReached = -1;
+      stopSundial();
+    }
+    if (data.phase === "council" || data.phase === "field_camp") {
+      state.seasonReached = -1;
+      state.dispatches = [];
+      state.pendingSundialAfterDispatches = null;
     }
     if (data.phase === "login") screens.loginArrive(data);
 
@@ -249,6 +267,101 @@ window.K = (() => {
     if (ver !== state.mapVer) loadMap(ver);
     if (data.phase === "gameover" && !state.startMapSVG) loadStartMap();
     if (data.phase !== "gameover") state.startMapSVG = "";
+
+    // Queue immediate battle dispatches & seasonal sundial interlude when advancing through a year.
+    const incomingDispatches = Array.isArray(data.battle_dispatches) && data.battle_dispatches.length
+      ? data.battle_dispatches.slice()
+      : [];
+    const sundialPlan = !otherGame && prev ? planSundial(prev, data) : null;
+
+    if (incomingDispatches.length > 0) {
+      state.dispatches = incomingDispatches;
+      state.pendingSundialAfterDispatches = sundialPlan;
+      render();
+      return;
+    }
+    if (sundialPlan) {
+      startSundial(sundialPlan);
+      return;
+    }
+    render();
+  }
+
+  // Decide whether a seasonal sundial interlude should play for this phase transition.
+  function planSundial(prev, next) {
+    if (!prev || !next || !next.world_meta) return null;
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const fromSpring = prev.phase === "council" || prev.phase === "field_camp";
+    const fromPrompt = prev.phase === "prompt";
+    const year = next.phase === "summary" && next.last_summary
+      ? next.last_summary.year
+      : (prev.world_meta ? prev.world_meta.year : next.world_meta.year);
+
+    if (fromSpring && next.phase === "summary") {
+      state.seasonReached = 3;
+      if (reduced) { say(`Year ${year} has passed.`); return null; }
+      return { year, fromSeason: 0, toSeason: 3, interruptNote: "" };
+    }
+    if (fromSpring && next.phase === "prompt") {
+      const target = next.pending_prompt?.season === "spring" ? 0 : 1;
+      state.seasonReached = target;
+      if (reduced) return null;
+      const note = target === 0 ? "Envoys & dispatches arrive at court..." : "War horns sound across the frontier...";
+      return { year, fromSeason: 0, toSeason: target, interruptNote: note };
+    }
+    if (fromPrompt && next.phase === "prompt") {
+      const target = next.pending_prompt?.season === "spring" ? 0 : 1;
+      if (target > state.seasonReached) {
+        const start = Math.max(0, state.seasonReached + 1);
+        state.seasonReached = target;
+        if (reduced) return null;
+        return { year, fromSeason: start, toSeason: target, interruptNote: "Campaigns & battles join..." };
+      }
+      return null;
+    }
+    if (fromPrompt && next.phase === "summary") {
+      const start = Math.max(2, state.seasonReached + 1);
+      state.seasonReached = 3;
+      if (reduced) { say(`Year ${year} closes.`); return null; }
+      return { year, fromSeason: Math.min(start, 3), toSeason: 3, interruptNote: "" };
+    }
+    return null;
+  }
+
+  function stopSundial() {
+    if (state.sundial && state.sundial.timer) clearInterval(state.sundial.timer);
+    state.sundial = null;
+  }
+
+  function startSundial(plan) {
+    stopSundial();
+    const firstStep = plan.fromSeason * 3;
+    const lastStep = plan.toSeason * 3 + 2;
+    state.sundial = {
+      year: plan.year,
+      fromSeason: plan.fromSeason,
+      toSeason: plan.toSeason,
+      step: firstStep,
+      lastStep,
+      interruptNote: plan.interruptNote || "",
+      timer: 0,
+    };
+    say(`Year ${plan.year}: the seasons turn.`);
+    render();
+    state.sundial.timer = setInterval(() => {
+      if (!state.sundial) return;
+      if (state.sundial.step >= state.sundial.lastStep) {
+        finishSundial();
+        return;
+      }
+      state.sundial.step += 1;
+      if (screens.updateSundial) screens.updateSundial(state.sundial);
+      else render();
+    }, 170);
+  }
+
+  function finishSundial() {
+    stopSundial();
     render();
   }
 
@@ -350,7 +463,9 @@ window.K = (() => {
     const pageRoot = document.getElementById("page-root");
 
     let view;
-    if (ui.phase === "login") view = screens.login(ui);
+    if (state.sundial && screens.sundial) view = screens.sundial(ui, state.sundial);
+    else if (state.dispatches.length > 0 && screens.battleDispatch) view = screens.battleDispatch(ui, state.dispatches[0]);
+    else if (ui.phase === "login") view = screens.login(ui);
     else if (ui.phase === "title") view = screens.setup(ui);
     else if (ui.phase === "prompt") view = screens.prompt(ui);
     else if (ui.phase === "summary") view = screens.summary(ui);
@@ -367,7 +482,11 @@ window.K = (() => {
     uidCount = 0;
 
     // Keep the reader's place when the same screen is redrawn after an order.
-    const key = `${ui.phase}|${state.door}|${state.sub}|${state.setup.view}|${state.login.view}|${state.chapter}|${state.envoy}|${ui.pending_prompt ? `${ui.pending_prompt.kind} ${ui.pending_prompt.title}` : ""}`;
+    const key = state.sundial
+      ? `sundial|${state.sundial.year}|${state.sundial.fromSeason}|${state.sundial.toSeason}`
+      : state.dispatches.length > 0
+        ? `dispatch|${state.dispatches.length}|${state.dispatches[0].title}`
+        : `${ui.phase}|${state.door}|${state.sub}|${state.setup.view}|${state.login.view}|${state.chapter}|${state.envoy}|${ui.pending_prompt ? `${ui.pending_prompt.kind} ${ui.pending_prompt.title}` : ""}`;
     const oldBody = pageRoot.querySelector(".page-body");
     const keep = key === lastKey && oldBody ? oldBody.scrollTop : 0;
     pageRoot.innerHTML = view.html;
@@ -489,6 +608,13 @@ window.K = (() => {
     const typing = /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName);
     const layer = document.querySelector("#overlay-root .page") || document.getElementById("page-root");
 
+    if (state.sundial) {
+      if (e.key === "Escape" || e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        finishSundial();
+      }
+      return;
+    }
     if (e.key === "Escape") {
       e.preventDefault();
       actions.back();
@@ -567,6 +693,17 @@ window.K = (() => {
     render();
   }
 
+  actions.skipSundial = () => finishSundial();
+  actions.nextDispatch = () => {
+    state.dispatches.shift();
+    if (state.dispatches.length === 0 && state.pendingSundialAfterDispatches) {
+      const plan = state.pendingSundialAfterDispatches;
+      state.pendingSundialAfterDispatches = null;
+      startSundial(plan);
+      return;
+    }
+    render();
+  };
   actions.toggleMap = () => { state.mapOpen = !state.mapOpen; render(); };
   actions.back = () => {
     if (state.mapOpen) return actions.toggleMap();
@@ -583,6 +720,6 @@ window.K = (() => {
   return {
     state, screens, actions, esc, int, kilo, signed, list, cap, aOrAn, words, terrainWords,
     keys, uid, say, titled, choice, sure, page, frieze, resultLine, post, call, render, openRealm,
-    gamePath, goTitle, goToAddress, openGame,
+    gamePath, goTitle, goToAddress, openGame, startSundial, finishSundial,
   };
 })();

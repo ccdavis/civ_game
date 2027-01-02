@@ -48,15 +48,16 @@ type BattleStory struct {
 
 // Story is the year-end chronicle told as a story rather than a log.
 type Story struct {
-	Headline  string        `json:"headline"`
-	Climate   string        `json:"climate,omitempty"`
-	Deltas    []Delta       `json:"deltas,omitempty"`
-	Deputy    []string      `json:"deputy,omitempty"`
-	Battles   []BattleStory `json:"battles,omitempty"`
-	Realm     []StoryLine   `json:"realm,omitempty"`
-	Minor     []string      `json:"minor,omitempty"`
-	World     []StoryLine   `json:"world,omitempty"`
-	WorldMore []string      `json:"world_more,omitempty"`
+	Headline      string         `json:"headline"`
+	Climate       string         `json:"climate,omitempty"`
+	Announcements []Announcement `json:"announcements,omitempty"`
+	Deltas        []Delta        `json:"deltas,omitempty"`
+	Deputy        []string       `json:"deputy,omitempty"`
+	Battles       []BattleStory  `json:"battles,omitempty"`
+	Realm         []StoryLine    `json:"realm,omitempty"`
+	Minor         []string       `json:"minor,omitempty"`
+	World         []StoryLine    `json:"world,omitempty"`
+	WorldMore     []string       `json:"world_more,omitempty"`
 }
 
 // EpitaphRow compares one measure of the realm at accession and at the end.
@@ -926,6 +927,7 @@ func BuildStory(w *game.WorldState, p *game.Nation, ys *YearStart, sum game.Year
 	}
 
 	st.Headline = storyHeadline(w, p, ys, sum, st)
+	st.Announcements = buildAnnouncements(w, p, sum, st)
 	return st
 }
 
